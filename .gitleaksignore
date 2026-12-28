@@ -1,0 +1,15 @@
+# Known-benign findings, verified 2026-12-28 during import review:
+# tensor names containing 'key'/'token', /home/someone test fixtures,
+# and AWS's documented example key in a test. No real secrets.
+include/basalt/models/qwen4exp/kernels/q5k_head.hpp:generic-api-key:15
+scripts/audit-public-sanitization.sh:local-home-path:93
+serve/tests/test_image_sources.py:local-home-path:1641
+src/models/qwen4exp/decode/native_dense.cpp:generic-api-key:133
+tests/core/gguf_split_test.cpp:generic-api-key:100
+tests/core/native_dense_ple_key_test.cpp:generic-api-key:50
+tools/convert/dspark_graft.py:generic-api-key:71
+tools/convert/test_checkpoint.py:generic-api-key:485
+tools/convert/test_convert_deepseek41.py:generic-api-key:198
+tools/convert/test_convert_glm5next.py:generic-api-key:392
+tools/test_community_sync.py:known-token-prefix:90
+tools/test_community_sync.py:known-token-prefix:93

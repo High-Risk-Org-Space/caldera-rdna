@@ -1,0 +1,12 @@
+build
+dist
+.venv
+models
+**/__pycache__
+**/*.pyc
+*.caldera
+**/*.caldera
+*.basalt
+**/*.basalt
+**/*.tar.gz
+**/*.zip
