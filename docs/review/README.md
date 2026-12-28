@@ -44,3 +44,33 @@ definitions; issues found in uninventoried definitions are labelled as such.
 - Severity: critical = memory corruption / silent wrong results on plausible
   paths; high = crash, OOB, deadlock, or security boundary failure; medium =
   correctness/robustness under narrower conditions; low/info = hygiene.
+
+## Files
+
+- [FINDINGS.md](FINDINGS.md) — consolidated register
+- [batch1/serve-core-findings.md](batch1/serve-core-findings.md)
+- [batch1/serve-core.md](batch1/serve-core.md)
+- [batch1/serve-engine-models-findings.md](batch1/serve-engine-models-findings.md)
+- [batch1/serve-engine-models.md](batch1/serve-engine-models.md)
+- [batch2/convert-a-findings.md](batch2/convert-a-findings.md)
+- [batch2/convert-a.md](batch2/convert-a.md)
+- [batch2/convert-b-findings.md](batch2/convert-b-findings.md)
+- [batch2/convert-b.md](batch2/convert-b.md)
+- [batch2/native-parsing-findings.md](batch2/native-parsing-findings.md)
+- [batch2/native-parsing.md](batch2/native-parsing.md)
+- [batch3/engine-core-findings.md](batch3/engine-core-findings.md)
+- [batch3/engine-core.md](batch3/engine-core.md)
+- [batch3/engine-misc-findings.md](batch3/engine-misc-findings.md)
+- [batch3/engine-misc.md](batch3/engine-misc.md)
+- [batch4/kernels-a-findings.md](batch4/kernels-a-findings.md)
+- [batch4/kernels-a.md](batch4/kernels-a.md)
+- [batch4/kernels-b-prefill-findings.md](batch4/kernels-b-prefill-findings.md)
+- [batch4/kernels-b-prefill.md](batch4/kernels-b-prefill.md)
+- [batch5/models-a.md](batch5/models-a.md)
+- [batch5/models-b.md](batch5/models-b.md)
+- [batch5/qwen4exp-a.md](batch5/qwen4exp-a.md)
+- [batch5/qwen4exp-b.md](batch5/qwen4exp-b.md)
+- [batch6/tools-ui-build.md](batch6/tools-ui-build.md)
+- [batch7/tests-native-a.md](batch7/tests-native-a.md)
+- [batch7/tests-native-b.md](batch7/tests-native-b.md)
+- [batch7/tests-serve.md](batch7/tests-serve.md)
