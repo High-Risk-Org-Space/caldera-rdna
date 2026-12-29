@@ -60,7 +60,7 @@ jobs:
           cmake --version
       - name: Configure HIP for gfx1200 (RX 9060 XT) with tests
         run: |
-          ROCM_PATH=$(hipcc --hip-path)
+          ROCM_PATH=$(ls -d /opt/rocm-* /opt/rocm 2>/dev/null | head -n 1)
           echo "ROCM_PATH=$ROCM_PATH"
           cmake -S . -B build-hip -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -89,7 +89,7 @@ jobs:
             exit 0
           fi
           git worktree add /tmp/base-tree "$BASE_SHA"
-          ROCM_PATH=$(hipcc --hip-path)
+          ROCM_PATH=$(ls -d /opt/rocm-* /opt/rocm 2>/dev/null | head -n 1)
           cmake -S /tmp/base-tree -B /tmp/build-base -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
