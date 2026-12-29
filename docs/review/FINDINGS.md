@@ -69,7 +69,21 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    shrunk tail, PeerExperts raise on failed plan, staging-slot reuse after
    failed sync — memory corruption / wrong experts on plausible paths.
 2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.
-3. Pack offset/bytes section bounds across model families (theme 1).
+3. Pack offset/bytes section bounds across model families (theme 1). Status 2026-12-29: falsifier
+   infrastructure landed first in PR #12 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/12) (batch 7 native-tests-A F9) - synthetic malformed-pack builders
+   (`tests/common/malformed_pack.hpp`) and characterization suites for the glm5next / museglimmer /
+   qwen35 / inkling2 readers (`tests/models/<family>/malformed_pack_test.cpp`, cpu-labelled, built and
+   run in HIP CI), 135 cases total pinning today's accept/reject/crash per malformation beside the
+   desired clean rejection, each case in a bounded child process (timeout + memory/CPU caps) so a
+   crashing reader is evidence, not a hung runner. Current behaviour: glm5next 36 cases
+   (17 accept / 18 reject / 1 crash), museglimmer 34 (12/21/1), inkling2 34 (12/21/1), qwen35 31
+   (8/23/0); 47 of 135 are not yet at the desired outcome (tensor/expert offsets and bytes past their
+   section accepted in glm5next/museglimmer/inkling2, a missing tensor offset crashing glm5next and
+   museglimmer, inkling2 loop.count sizing a ~2.4 GB vector, duplicate sections/tensors silently
+   overwritten everywhere; qwen35's GGUF-view registration already bounds tensor offsets/bytes).
+   The bounds themselves are the next step: flip each case's expected outcome to clean rejection as
+   its family is fixed. Legitimate minimal packs load in all four suites. Proof limits: cpu-labelled
+   execution in HIP CI only; no AMD GPU runtime proof.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
 5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B).
