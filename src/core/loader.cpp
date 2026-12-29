@@ -694,12 +694,17 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
             }
             return devs.emplace(d, s).first->second;
         };
-        // the slot to use next, free of the copy that last read from it
+        // the slot to use next, free of the copy that last read from it; -1 when that copy's event cannot be
+        // waited on: the slot stays pending and is never reused under a copy that may still be reading it
         auto take_slot = [&]() -> int {
             const int s = turn;
             turn ^= 1;
             if (pending[s]) {
-                (void) cudaEventSynchronize(devs[pending_dev[s]]->ev[s]);
+                if (const cudaError_t e = cudaEventSynchronize(devs[pending_dev[s]]->ev[s]); e != cudaSuccess) {
+                    fail(std::string("staging copy to device ") + std::to_string(pending_dev[s]) +
+                         " did not finish: " + cudaGetErrorString(e));
+                    return -1;
+                }
                 pending[s] = false;
             }
             return s;
@@ -734,6 +739,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                     if (!read_direct(f, dst, pos, t.len, m.buffered_bytes)) { fail("short read at file offset " + std::to_string(pos)); break; }
                 } else {
                     const int s = take_slot();
+                    if (s < 0) break;
                     const uint8_t* src = read_staged(f, w.slot[s].raw, pos, t.len, m.buffered_bytes);
                     if (src == nullptr) { fail("short read at file offset " + std::to_string(pos)); break; }
                     convert(it.conv, src, t.len, dst);
@@ -742,6 +748,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                 DevState* ds = dev_state(it.device);
                 if (ds == nullptr) break;
                 const int s = take_slot();
+                if (s < 0) break;
                 const uint8_t* src = it.from != nullptr ? it.from + t.off : nullptr;
                 if (src == nullptr) {
                     src = read_staged(*handles[(size_t) it.file], w.slot[s].raw, pos, t.len, m.buffered_bytes);
@@ -756,7 +763,13 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
                                           : cudaMemcpyAsync((uint8_t*) it.dev + out_off, src, (size_t) out_len,
                                                             cudaMemcpyHostToDevice, ds->stream);
                 if (e != cudaSuccess) { fail(std::string("copy to device ") + std::to_string(it.device) + ": " + cudaGetErrorString(e)); break; }
-                (void) cudaEventRecord(ds->ev[s], ds->stream);
+                // the event is what a later take_slot waits on before reusing this slot: if it cannot be recorded
+                // the copy is unguarded, so the run fails instead of marking the slot pending on a stale event
+                if (const cudaError_t re = cudaEventRecord(ds->ev[s], ds->stream); re != cudaSuccess) {
+                    fail(std::string("copy to device ") + std::to_string(it.device) +
+                         ": cannot record its staging event: " + cudaGetErrorString(re));
+                    break;
+                }
                 pending[s] = true;
                 pending_dev[s] = it.device;
             }

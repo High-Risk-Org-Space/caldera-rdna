@@ -147,6 +147,10 @@ public:
     /// window: the places move only between windows.
     virtual const uint8_t* resident_blob(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return nullptr; }
 
+    /// Where `(layer, expert)` lands in RAM for queueing a copy that runs after a load plan's reads (the bytes may
+    /// not be there yet); resident_blob() is the immediate-read form. Sources without a planned copy answer the same.
+    virtual const uint8_t* landing_blob(int64_t layer, int64_t expert) const { return resident_blob(layer, expert); }
+
     /// Whether `blob(layer, expert)` lies in page-locked, CUDA-registered memory, so an asynchronous host-to-device
     /// copy can DMA it directly (no staging copy on the CPU).
     virtual bool pinned(int64_t layer, int64_t expert) const { (void) layer; (void) expert; return false; }
@@ -270,9 +274,11 @@ public:
         uint64_t headroom_bytes = 8ull << 30, uint64_t budget_bytes = 0,
         const std::vector<std::pair<int32_t, int32_t>>* rank = nullptr);
     /// pin_cache_complement in two steps, for a start's one pass: the copy is allocated and laid out and its reads are
-    /// queued in `reads` (complement_ready() is true, blob() points at where each expert lands); a step of `reads` pins
-    /// it once they have landed, before the pass copies from it, and finish_complement() reports it (`unbuffered`: the
-    /// pass read around the file cache).
+    /// queued in `reads` (complement_ready() is true and landing_blob() points at where each expert lands, for queueing
+    /// the pass's later copies; blob()/resident_blob() keep serving the file until complement_landed()); a step of
+    /// `reads` pins it once they have landed, before the pass copies from it, and finish_complement() reports it
+    /// (`unbuffered`: the pass read around the file cache). The plan must be run or discarded before close(): its
+    /// queued reads write the arena directly, and its after-reads step fails rather than touch a closed source.
     bool plan_cache_complement(
         LoadPlan& reads, const ExpertCache& cache, std::string& err, bool pin = true,
         const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs = {}, int64_t lend_from_slot = -1,
@@ -290,7 +296,13 @@ public:
     uint64_t resident_bytes() const { return complement_bytes_; }
     bool complement_pinned() const { return complement_pinned_; }
     bool complement_allocation_pinned() const { return complement_allocation_.allocation_pinned(); }
+    /// The copy is laid out (planned): offsets and landing addresses are valid for queueing.
     bool complement_ready() const { return complement_ready_; }
+    /// The planned reads have landed: blob()/resident_blob() serve the copy's bytes, and swaps/homes may mutate it.
+    bool complement_landed() const { return complement_landed_; }
+    /// Where `(layer, expert)` lands in the copy (planned or landed), for queueing a copy that runs after the reads;
+    /// nullptr when the copy does not hold it. The bytes are not there until complement_landed().
+    const uint8_t* landing_blob(int64_t layer, int64_t expert) const override;
     uint64_t locked_bytes() const { return complement_locked_; }
     /// SLEEP and WAKE: the RAM copy's registration with the driver.  `unpin_complement` drops it, so a process
     /// checkpoint does not map the whole copy into every context again on restore; false (nothing changed) when the
@@ -400,7 +412,10 @@ public:
 private:
     struct AdviseWorker;
     mutable std::unique_ptr<AdviseWorker> advise_worker_;
-    mutable std::once_flag advise_once_;
+    mutable std::mutex advise_mu_;   ///< guards advise_worker_ creation/enqueue against advise_stop() joining it
+    /// Stops and joins the read-ahead worker; close() runs it before any state the worker reads is reset, and a
+    /// later advise_cpu() starts a fresh worker (the open/close cycle, not the destructor, owns its lifetime).
+    void advise_stop();
     const uint8_t* mapped_blob(int64_t layer, int64_t expert) const;
     /// The blob's exact bytes, and its offset in the mapped section: per expert for a v8 layer, else the slot stride.
     uint64_t blob_bytes_at(int64_t layer, int64_t expert) const {
@@ -461,7 +476,13 @@ private:
     bool complement_partial_ = false;         ///< CS-T: only the first complement_pin_limit_ bytes are registered
     uint64_t complement_pin_limit_ = 0;
     uint64_t complement_lock_off_ = 0;        ///< the working-set lock covers [lock_off, lock_off + locked)
-    bool complement_ready_ = false;
+    bool complement_ready_ = false;    ///< laid out; landing addresses valid, bytes not necessarily there
+    bool complement_landed_ = false;   ///< the planned reads have landed; the bytes may be read and mutated
+    /// Lifetime token for the after-reads step queued in a LoadPlan: the step holds it weakly, so a destroyed
+    /// source makes it fail instead of dereferencing a dead `this`; complement_generation_ (bumped by close(),
+    /// release_complement() and each new plan) makes a step queued for an earlier copy fail on a live source.
+    std::shared_ptr<void> complement_lifetime_ = std::make_shared<char>(0);
+    std::atomic<uint64_t> complement_generation_{0};
     uint64_t complement_locked_ = 0;          ///< bytes held in the working set (pin refused)
     int64_t complement_lent_slots_ = 0;
     /// What finish_complement needs of plan_cache_complement's choices once the reads have landed.
