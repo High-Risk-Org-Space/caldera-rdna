@@ -122,6 +122,25 @@ static void test_left_recursion_and_utf8() {
         CHECK(!Grammar::parse(bad_rep, err) && err.find("repetition is too large") != std::string::npos);
     }
 
+    // Safety caps: nested groups must not exhaust the parser stack, and a long literal or class repeated
+    // {m,n} is charged the elements actually copied, not one item.
+    {
+        std::string deep = "root ::= " + std::string(1000, '(') + "\"a\"" + std::string(1000, ')');
+        err.clear();
+        CHECK(!Grammar::parse(deep, err) && err.find("nest too deeply") != std::string::npos);
+        std::string at_cap = "root ::= " + std::string(256, '(') + "\"a\"" + std::string(256, ')');
+        err.clear();
+        CHECK(Grammar::parse(at_cap, err) && err.empty());
+        std::string big_literal = "root ::= \"" + std::string(100000, 'a') + "\"{2000}";
+        err.clear();
+        CHECK(!Grammar::parse(big_literal, err) && err.find("repetition is too large") != std::string::npos);
+        err.clear();
+        CHECK(!Grammar::parse("root ::= [abcdefghijklmnopqrstuvwxyz]{2000}", err) &&
+              err.find("repetition is too large") != std::string::npos);
+        err.clear();
+        CHECK(Grammar::parse("root ::= \"ab\"{1000}", err) && err.empty());
+    }
+
     // Overlong, surrogate, and >U+10FFFF UTF-8 must be rejected in Grammar::parse literals & classes
     for (const char* bad : {"\xC0\xAF", "\xC1\xBF", "\xE0\x80\xAF", "\xE0\x9F\xBF", "\xED\xA0\x80", "\xED\xBF\xBF",
                             "\xF0\x80\x80\xAF", "\xF0\x8F\xBF\xBF", "\xF4\x90\x80\x80"}) {
