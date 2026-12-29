@@ -1415,6 +1415,18 @@ if(BUILD_TESTING)
   basalt_embed_manifest(file_expert_landed_test)
   basalt_cpu_test(NAME file_expert_landed_test COMMAND file_expert_landed_test)
   set_tests_properties(file_expert_landed_test PROPERTIES TIMEOUT 60)
+  add_executable(expert_cache_accounting_test tests/core/expert_cache_accounting_test.cpp)
+  if(NOT WIN32)   # host fake for the arena + VMM: GNU --wrap of the runtime symbols
+    target_link_options(expert_cache_accounting_test PRIVATE
+      -Wl,--wrap=cudaMalloc -Wl,--wrap=cudaFree -Wl,--wrap=cudaMemset
+      -Wl,--wrap=cudaMemcpy -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaDeviceSynchronize
+      -Wl,--wrap=cudaGetLastError -Wl,--wrap=cudaGetErrorString -Wl,--wrap=cudaGetDevice
+      -Wl,--wrap=cudaGetDriverEntryPoint -Wl,--wrap=cudaGetDriverEntryPointByVersion)
+  endif()
+  target_link_libraries(expert_cache_accounting_test PRIVATE model_qwen4exp_engine)
+  basalt_embed_manifest(expert_cache_accounting_test)
+  basalt_cpu_test(NAME expert_cache_accounting_test COMMAND expert_cache_accounting_test)
+  set_tests_properties(expert_cache_accounting_test PROPERTIES TIMEOUT 60)
   endif()
 
   add_executable(peer_reassign_test tests/core/peer_reassign_test.cpp)
@@ -3909,6 +3921,20 @@ if(BUILD_TESTING)
       target_link_libraries(file_expert_landed_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(file_expert_landed_test)
       basalt_cpu_test(NAME file_expert_landed_test COMMAND file_expert_landed_test)
+      add_executable(expert_cache_accounting_test tests/core/expert_cache_accounting_test.cpp)
+      if(NOT WIN32)   # host fake for the arena + VMM: GNU --wrap of the hip symbols the shim calls
+        target_link_options(expert_cache_accounting_test PRIVATE
+          -Wl,--wrap=hipMalloc -Wl,--wrap=hipFree -Wl,--wrap=hipMemset
+          -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipDeviceSynchronize
+          -Wl,--wrap=hipGetLastError -Wl,--wrap=hipGetErrorString -Wl,--wrap=hipGetDevice
+          -Wl,--wrap=hipDeviceGetAttribute -Wl,--wrap=hipMemGetAllocationGranularity
+          -Wl,--wrap=hipMemAddressReserve -Wl,--wrap=hipMemAddressFree -Wl,--wrap=hipMemCreate
+          -Wl,--wrap=hipMemMap -Wl,--wrap=hipMemUnmap -Wl,--wrap=hipMemRelease
+          -Wl,--wrap=hipMemSetAccess)
+      endif()
+      target_link_libraries(expert_cache_accounting_test PRIVATE model_qwen4exp_engine)
+      basalt_embed_manifest(expert_cache_accounting_test)
+      basalt_cpu_test(NAME expert_cache_accounting_test COMMAND expert_cache_accounting_test)
       add_executable(expert_profile_save_test tests/core/expert_profile_save_test.cpp)
       target_link_libraries(expert_profile_save_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(expert_profile_save_test)
