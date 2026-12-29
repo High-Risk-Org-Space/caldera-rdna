@@ -3,12 +3,15 @@
 // cycle. Its own process: it opens an ExpertCache, and a second cache open in the file_expert_source_test process
 // fails on a GPU-less HIP runner (sticky runtime state), which would mask the behaviour under test.
 #include "basalt/core/expert_source.hpp"
+#include "basalt/gpu/runtime.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +24,28 @@
 #include <vector>
 
 namespace fs = std::filesystem;
+
+// Host fake for the ExpertCache's device arena (GNU --wrap, as in checkpoint_deferral_test): the cache allocation,
+// its zeroing and the slot fill land in host memory, so the complement logic runs without a GPU.
+#if defined(BASALT_BACKEND_HIP)
+#define BASALT_WRAP(name) __wrap_hip##name
+#else
+#define BASALT_WRAP(name) __wrap_cuda##name
+#endif
+extern "C" {
+cudaError_t BASALT_WRAP(Malloc)(void** p, size_t n) {
+    *p = std::malloc(n);
+    return *p == nullptr ? cudaErrorMemoryAllocation : cudaSuccess;
+}
+cudaError_t BASALT_WRAP(Free)(void* p) { std::free(p); return cudaSuccess; }
+cudaError_t BASALT_WRAP(Memset)(void* p, int v, size_t n) { std::memset(p, v, n); return cudaSuccess; }
+cudaError_t BASALT_WRAP(MemcpyAsync)(void* dst, const void* src, size_t n, cudaMemcpyKind, cudaStream_t) {
+    std::memcpy(dst, src, n);
+    return cudaSuccess;
+}
+cudaError_t BASALT_WRAP(DeviceSynchronize)() { return cudaSuccess; }
+cudaError_t BASALT_WRAP(GetLastError)() { return cudaSuccess; }
+}  // extern "C"
 
 namespace {
 

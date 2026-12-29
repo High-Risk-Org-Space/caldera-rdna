@@ -1406,6 +1406,11 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME file_expert_source_test COMMAND file_expert_source_test)
   set_tests_properties(file_expert_source_test PROPERTIES TIMEOUT 60)
   add_executable(file_expert_landed_test tests/core/file_expert_landed_test.cpp)
+  if(NOT WIN32)   # host fake for the cache arena: GNU --wrap of the runtime symbols
+    target_link_options(file_expert_landed_test PRIVATE
+      -Wl,--wrap=cudaMalloc -Wl,--wrap=cudaFree -Wl,--wrap=cudaMemset
+      -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaDeviceSynchronize -Wl,--wrap=cudaGetLastError)
+  endif()
   target_link_libraries(file_expert_landed_test PRIVATE model_qwen4exp_engine)
   basalt_embed_manifest(file_expert_landed_test)
   basalt_cpu_test(NAME file_expert_landed_test COMMAND file_expert_landed_test)
@@ -2817,16 +2822,20 @@ basalt_cpu_test(NAME loader_test COMMAND loader_test)
 if(NOT WIN32)
   if(BASALT_BACKEND STREQUAL "HIP")
     set(_wrap_prefix hip)
+    set(_wrap_host_alloc hipHostMalloc)   # the shim's cudaHostAlloc/cudaFreeHost call these on HIP
+    set(_wrap_host_free hipHostFree)
   else()
     set(_wrap_prefix cuda)
+    set(_wrap_host_alloc cudaHostAlloc)
+    set(_wrap_host_free cudaFreeHost)
   endif()
   add_executable(checkpoint_deferral_test tests/core/checkpoint_deferral_test.cpp)
   target_link_options(checkpoint_deferral_test PRIVATE
     -Wl,--wrap=${_wrap_prefix}GetDevice -Wl,--wrap=${_wrap_prefix}SetDevice -Wl,--wrap=${_wrap_prefix}GetLastError
     -Wl,--wrap=${_wrap_prefix}StreamCreateWithFlags -Wl,--wrap=${_wrap_prefix}EventCreateWithFlags
     -Wl,--wrap=${_wrap_prefix}StreamDestroy -Wl,--wrap=${_wrap_prefix}EventDestroy
-    -Wl,--wrap=${_wrap_prefix}Malloc -Wl,--wrap=${_wrap_prefix}HostAlloc
-    -Wl,--wrap=${_wrap_prefix}Free -Wl,--wrap=${_wrap_prefix}FreeHost
+    -Wl,--wrap=${_wrap_prefix}Malloc -Wl,--wrap=${_wrap_host_alloc}
+    -Wl,--wrap=${_wrap_prefix}Free -Wl,--wrap=${_wrap_host_free}
     -Wl,--wrap=${_wrap_prefix}PointerGetAttributes -Wl,--wrap=${_wrap_prefix}MemcpyAsync
     -Wl,--wrap=${_wrap_prefix}EventRecord -Wl,--wrap=${_wrap_prefix}StreamWaitEvent
     -Wl,--wrap=${_wrap_prefix}StreamSynchronize -Wl,--wrap=${_wrap_prefix}EventSynchronize)
@@ -2838,9 +2847,10 @@ if(NOT WIN32)
     -Wl,--wrap=${_wrap_prefix}GetDevice -Wl,--wrap=${_wrap_prefix}SetDevice -Wl,--wrap=${_wrap_prefix}GetLastError
     -Wl,--wrap=${_wrap_prefix}StreamCreateWithFlags -Wl,--wrap=${_wrap_prefix}EventCreateWithFlags
     -Wl,--wrap=${_wrap_prefix}StreamDestroy -Wl,--wrap=${_wrap_prefix}EventDestroy
-    -Wl,--wrap=${_wrap_prefix}HostAlloc -Wl,--wrap=${_wrap_prefix}FreeHost
+    -Wl,--wrap=${_wrap_host_alloc} -Wl,--wrap=${_wrap_host_free}
     -Wl,--wrap=${_wrap_prefix}MemcpyAsync -Wl,--wrap=${_wrap_prefix}EventRecord
-    -Wl,--wrap=${_wrap_prefix}EventSynchronize -Wl,--wrap=${_wrap_prefix}StreamSynchronize)
+    -Wl,--wrap=${_wrap_prefix}EventSynchronize -Wl,--wrap=${_wrap_prefix}StreamSynchronize
+    -Wl,--wrap=${_wrap_prefix}DeviceSynchronize)
   target_link_libraries(loader_staging_test PRIVATE core ${_gpu_runtime_target})
   basalt_cpu_test(NAME loader_staging_test COMMAND loader_staging_test)
   set_tests_properties(loader_staging_test PROPERTIES TIMEOUT 60)
@@ -3891,6 +3901,11 @@ if(BUILD_TESTING)
       basalt_embed_manifest(file_expert_source_test)
       basalt_cpu_test(NAME file_expert_source_test COMMAND file_expert_source_test)
       add_executable(file_expert_landed_test tests/core/file_expert_landed_test.cpp)
+      if(NOT WIN32)   # host fake for the cache arena: GNU --wrap of the hip symbols the shim calls
+        target_link_options(file_expert_landed_test PRIVATE
+          -Wl,--wrap=hipMalloc -Wl,--wrap=hipFree -Wl,--wrap=hipMemset
+          -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipGetLastError)
+      endif()
       target_link_libraries(file_expert_landed_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(file_expert_landed_test)
       basalt_cpu_test(NAME file_expert_landed_test COMMAND file_expert_landed_test)

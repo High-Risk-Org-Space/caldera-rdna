@@ -15,8 +15,12 @@
 
 #if defined(BASALT_BACKEND_HIP)
 #define BASALT_WRAP(name) __wrap_hip##name
+#define BASALT_WRAP_HOST_ALLOC __wrap_hipHostMalloc   // the shim's cudaHostAlloc calls hipHostMalloc
+#define BASALT_WRAP_HOST_FREE __wrap_hipHostFree
 #else
 #define BASALT_WRAP(name) __wrap_cuda##name
+#define BASALT_WRAP_HOST_ALLOC __wrap_cudaHostAlloc
+#define BASALT_WRAP_HOST_FREE __wrap_cudaFreeHost
 #endif
 
 namespace {
@@ -54,12 +58,12 @@ cudaError_t BASALT_WRAP(Malloc)(void** p, size_t n) {
     std::memset(*p, 0xAB, n);   // the spare's known contents (the gather kernel does not run on the host fake)
     return cudaSuccess;
 }
-cudaError_t BASALT_WRAP(HostAlloc)(void** p, size_t n, unsigned int) {
+cudaError_t BASALT_WRAP_HOST_ALLOC(void** p, size_t n, unsigned int) {
     *p = std::malloc(n);
     return *p == nullptr ? cudaErrorMemoryAllocation : cudaSuccess;
 }
 cudaError_t BASALT_WRAP(Free)(void* p) { std::free(p); return cudaSuccess; }
-cudaError_t BASALT_WRAP(FreeHost)(void* p) { std::free(p); return cudaSuccess; }
+cudaError_t BASALT_WRAP_HOST_FREE(void* p) { std::free(p); return cudaSuccess; }
 cudaError_t BASALT_WRAP(PointerGetAttributes)(cudaPointerAttributes*, const void*) {
     return cudaErrorInvalidValue;   // nothing is page-locked on the host fake: ordinary segments take the bounce buffer
 }

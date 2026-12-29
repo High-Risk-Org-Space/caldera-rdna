@@ -19,8 +19,12 @@
 
 #if defined(BASALT_BACKEND_HIP)
 #define BASALT_WRAP(name) __wrap_hip##name
+#define BASALT_WRAP_HOST_ALLOC __wrap_hipHostMalloc   // the shim's cudaHostAlloc calls hipHostMalloc
+#define BASALT_WRAP_HOST_FREE __wrap_hipHostFree
 #else
 #define BASALT_WRAP(name) __wrap_cuda##name
+#define BASALT_WRAP_HOST_ALLOC __wrap_cudaHostAlloc
+#define BASALT_WRAP_HOST_FREE __wrap_cudaFreeHost
 #endif
 
 namespace {
@@ -47,11 +51,11 @@ cudaError_t BASALT_WRAP(EventCreateWithFlags)(cudaEvent_t* e, unsigned int) {
 }
 cudaError_t BASALT_WRAP(StreamDestroy)(cudaStream_t) { return cudaSuccess; }
 cudaError_t BASALT_WRAP(EventDestroy)(cudaEvent_t) { return cudaSuccess; }
-cudaError_t BASALT_WRAP(HostAlloc)(void** p, size_t n, unsigned int) {
+cudaError_t BASALT_WRAP_HOST_ALLOC(void** p, size_t n, unsigned int) {
     *p = std::malloc(n);
     return *p == nullptr ? cudaErrorMemoryAllocation : cudaSuccess;
 }
-cudaError_t BASALT_WRAP(FreeHost)(void* p) { std::free(p); return cudaSuccess; }
+cudaError_t BASALT_WRAP_HOST_FREE(void* p) { std::free(p); return cudaSuccess; }
 cudaError_t BASALT_WRAP(MemcpyAsync)(void*, const void*, size_t, cudaMemcpyKind, cudaStream_t) {
     ++copies;
     return cudaSuccess;
@@ -65,6 +69,7 @@ cudaError_t BASALT_WRAP(EventSynchronize)(cudaEvent_t) {
     return fail_event_sync ? cudaErrorUnknown : cudaSuccess;
 }
 cudaError_t BASALT_WRAP(StreamSynchronize)(cudaStream_t) { return cudaSuccess; }
+cudaError_t BASALT_WRAP(DeviceSynchronize)() { return cudaSuccess; }
 }  // extern "C"
 
 using namespace basalt::core;
@@ -102,7 +107,7 @@ int main() {
 
     {   // baseline: every copy queues, the third waits on the first slot's event, the run succeeds
         copies = event_records = event_syncs = 0;
-        check(run_three(path, err), "three device items load");
+        check(run_three(path, err), ("three device items load: " + err).c_str());
         check(copies == 3 && event_records == 3, "each copy recorded its staging event");
         check(event_syncs >= 1, "slot reuse waited on the previous copy's event");
     }
