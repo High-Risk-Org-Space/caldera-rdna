@@ -7,6 +7,7 @@
 // unchecked. Either failure must fail the run and queue no further copy from the unguarded slot.
 #include "basalt/core/loader.hpp"
 
+#include "basalt/gpu/runtime.hpp"
 #include "basalt/platform/file.hpp"
 
 #include <cstdio>
