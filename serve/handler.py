@@ -31,7 +31,7 @@ from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, ServerStarting)
 from serve.engine.process import WakeEvent
-from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
+from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY, check_gbnf
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.docs_api import INDEX as DOCS_INDEX, DocsError
@@ -1620,6 +1620,7 @@ def make_handler(target: Service | Router):
             if text is not None:
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("grammar: a GBNF string")
+                check_gbnf(text)
                 return {"kind": "gbnf", "bnf": text}
             if isinstance(schema, str):
                 try:

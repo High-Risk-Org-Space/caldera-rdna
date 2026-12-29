@@ -16,6 +16,119 @@ from serve.frontend import tool_choice_of
 REQUEST_KEY = "_grammar"        # in the request dict handed to the engine
 GPROMPT_KEY = "_gprompt"        # token count of the original prompt when generated/forced tokens follow it
 
+# Safety caps for a request's own GBNF text (not measured product limits): the native parser recurses once per
+# nested group and expands {m,n} by copying the repeated item, so one request must not be able to force
+# unbounded stack or allocation. The native parser enforces its own backstop caps for grammars from any source.
+MAX_GBNF_BYTES = 64 * 1024          # the GBNF text itself
+MAX_GBNF_DEPTH = 256                # nested groups
+MAX_GBNF_RULES = 4096               # rule definitions
+MAX_GBNF_EXPANDED = 1_048_576       # estimated rule elements after {m,n} expansion
+
+
+def check_gbnf(text: str) -> None:
+    """Raise ValueError when a request's GBNF text exceeds a safety cap above. Only the caps are checked here;
+    syntax is the engine parser's to judge, so a malformed grammar under the caps passes through to its error.
+    The expanded size is an estimate: a literal counts its characters, a class its members, a group the sum of
+    its contents, and {m,n} multiplies the item before it (an unbounded or over-2000 maximum expands like the
+    native parser: the minimum copies plus one recursive rule)."""
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_GBNF_BYTES:
+        raise ValueError(f"grammar: GBNF text is larger than {MAX_GBNF_BYTES} bytes")
+    frames = [[0, 0]]               # per group: [estimated elements so far, size of the last item]
+    rules = 0
+    i, n = 0, len(text)
+
+    def add(size: int) -> None:
+        frame = frames[-1]
+        frame[0] = min(frame[0] + size, MAX_GBNF_EXPANDED + 1)
+        frame[1] = size
+        if frame[0] > MAX_GBNF_EXPANDED:
+            raise ValueError(f"grammar: GBNF expands past {MAX_GBNF_EXPANDED} rule elements")
+
+    def escape_len(at: int) -> int:
+        """Characters a backslash escape at `at` spans (it counts as one element)."""
+        kind = text[at + 1] if at + 1 < n else ""
+        return {"x": 4, "u": 6, "U": 10}.get(kind, 2)
+
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n":
+            i += 1
+        elif c == "#":
+            while i < n and text[i] not in "\r\n":
+                i += 1
+        elif c == '"':
+            i += 1
+            size = 0
+            while i < n and text[i] != '"':
+                i += escape_len(i) if text[i] == "\\" else 1
+                size += 1
+            i += 1
+            add(size)
+        elif c == "[":
+            i += 1
+            if i < n and text[i] == "^":
+                i += 1
+            size = 0
+            while i < n and text[i] != "]":
+                i += escape_len(i) if text[i] == "\\" else 1
+                size += 1
+            i += 1
+            add(size)
+        elif c == "(":
+            if len(frames) > MAX_GBNF_DEPTH:
+                raise ValueError(f"grammar: GBNF groups nest deeper than {MAX_GBNF_DEPTH}")
+            frames.append([0, 0])
+            i += 1
+        elif c == ")":
+            if len(frames) > 1:
+                add(max(frames.pop()[0], 1))
+            i += 1
+        elif c == "|":
+            frames[-1][1] = 0
+            i += 1
+        elif c == ".":
+            add(1)
+            i += 1
+        elif c in "*+?":
+            i += 1                  # one recursive rule in the native parser: no element expansion
+        elif c == "{":
+            end = text.find("}", i)
+            if end < 0:
+                break
+            lo, _, hi = text[i + 1:end].partition(",")
+            try:
+                minimum = int(lo)
+                maximum = int(hi) if hi.strip() else None
+            except ValueError:
+                minimum, maximum = 0, None
+            if "," not in text[i + 1:end]:
+                maximum = minimum
+            multiplier = maximum if maximum is not None and maximum <= 2000 else min(minimum, 2001) + 1
+            frame = frames[-1]
+            if frame[1] and multiplier > 1:
+                add(frame[1] * (multiplier - 1))
+                frame[1] *= multiplier
+            i = end + 1
+        elif c == "<" or (c == "!" and text[i + 1:i + 2] == "<"):
+            end = text.find(">", i)
+            i = n if end < 0 else end + 1
+            add(1)
+        elif c.isalnum() or c in "_-":
+            start = i
+            while i < n and (text[i].isalnum() or text[i] in "_-"):
+                i += 1
+            rest = text[i:].lstrip(" \t")
+            if rest.startswith("::="):
+                rules += 1
+                if rules > MAX_GBNF_RULES:
+                    raise ValueError(f"grammar: GBNF has more than {MAX_GBNF_RULES} rules")
+                i = n - len(rest) + 3
+                frames[-1][1] = 0
+            else:
+                add(1)
+        else:
+            i += 1                  # anything else is the engine parser's syntax error to report
+
 
 def _strict(value) -> bool:
     """True when a tool list (any API shape, namespaces included) or a schema spec has strict: true."""
