@@ -1,7 +1,7 @@
 // The segmented expert cache (--vram-elastic).  A shrink gives the last segments' VRAM back to the driver and
 // keeps every slot left exactly as it was (same address, same bytes); a grow maps them again at the same addresses.
 // A slot at or past the live count rejects (null) until a grow maps it again.  Uniform and sized slots.
-// Needs a CUDA device with virtual memory management (exits 77 without one).
+// Needs a GPU device with virtual memory management (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 
@@ -49,7 +49,7 @@ bool check(const basalt::core::ExpertCache& c, int64_t to, int64_t blob) {
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no GPU device: skipped");
         return 77;
     }
     constexpr int64_t kBlob = 1 << 20, kSlots = 96, kSeg = 8ll << 20;

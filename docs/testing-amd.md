@@ -134,15 +134,20 @@ registered until it is:
 - Model/pack paths not yet ported: `qwen35_checkpoint_round_trip`,
   `qwen35_prompt_split_test`, `qwen35_split_test`,
   `qwen35_moe_parity_test`, `adapter_builtin_test`,
-  `expert_cache_per_layer_test`, `expert_cache_seg_start_test`,
-  `expert_cache_segmented_test`, `expert_tier_test`,
-  `file_expert_homes_test`, `file_expert_repin_test`, `kv_arena_test`,
+  `expert_tier_test`,
+  `file_expert_homes_test`, `file_expert_repin_test`,
   `conversation_snapshot_test`, `prompt_split_state_test`,
   `native_dense_ple_key_test`, `ple_key_rows_parity`.
-- `conversation_transfer_test`: fault-injects through GNU `--wrap` of
-  the `cudaMemcpy` symbols; the HIP shim does not provide those names,
-  so the wrap would never fire. Its non-transfer twin
-  `conversation_validation_test` runs on HIP.
+
+Ported since: `conversation_transfer_test` is cpu-labelled on HIP and
+runs in CI — it fault-injects through GNU `--wrap`, of the `hipMemcpy`
+symbols there (the runtime shim's inline `cuda*` wrappers call those
+names, so the wrap fires; on CUDA it wraps the `cuda*` names).
+`expert_cache_per_layer_test`, `expert_cache_segmented_test`,
+`expert_cache_seg_start_test` and `kv_arena_test` are gpu-labelled on
+HIP: they compile and register in CI and report Skipped on its
+GPU-less runner (device/virtual-memory probes exit 77); running them
+needs a real AMD card, so they are not AMD-runtime-proven yet.
 - Kernel parity not yet ported: `dec_commit_parity`,
   `dec_commit_finisher`, `dec_commit_lazy`, `dec_moe_parity_kq`,
   `dec_moe_parity_a3b_kq`, `dec_moe_parity_a3b_mxfp8`, `cvec_parity`,
@@ -155,11 +160,34 @@ registered until it is:
   `q80_proxy_parity`, `qsa_seg_parity`, `qsa_topk_active_parity`,
   `qsa_dec_fused_q4_parity`, `qsa_dec_fused_q4_split_parity`,
   `s2_expert_grouped_parity`, `s_gemv_q8k_parity`, `q4_attn_bench`
-  (bench, `BASALT_BUILD_BENCH` only), `hc_fp8_mix_ref_parity` (calls
-  `hc_fp8_mix_internal::read_on`/`stream_kernel`, compiled only under
-  `!BASALT_BACKEND_HIP` in `hc_fp8_mix.cu`; HIP link fails with
-  undefined symbol, CI run 52431395432 — HIP keeps the
-  invariance-only `hc_fp8_mix_parity`).
+  (bench, `BASALT_BUILD_BENCH` only), `hc_fp8_mix_ref_parity` (below).
+- `hc_fp8_mix_ref_parity`, the CPU-reference oracle twin, is blocked on
+  route semantics, not just missing symbols. Evidence, checked
+  2026-12-29: the test forces CUDA routes — its header says "the stream
+  and the encoded route forced at T 1..2" and "the encoded route with
+  down_small as the combine's programmatic dependent against its plain
+  launch", it includes `basalt/kernels/pdl.hpp`, captures chained reads
+  in CUDA graphs, and exits 77 unless `prop.major == 12` ("no sm_120
+  device"). The symbols it drives, `hc_fp8_mix_internal::read_on` /
+  `stream_kernel`, are defined only in the `!BASALT_BACKEND_HIP` half
+  of `src/models/qwen4exp/kernels/hc_fp8_mix.cu` (the `#else` at the
+  HIP/CUDA split; HIP link fails with undefined symbol, CI run
+  52431395432). The HIP half is one monolithic dispatch
+  (`hc_fp8_mix_read`: combine/norm kernel, then a T-templated down/up
+  launch, plus a fused T=1 path on gfx11) with no Stream/Encoded/
+  EncodedPlain routes and no separable stream down/up pair sharing a
+  scratch slot, which is what `stream_kernel` contracts ("the up
+  kernel reads what the down kernel last wrote there"). Defining the
+  symbols as aliases of the dispatch would make the cross-route
+  comparisons compare a path against itself — a vacuous pass — so they
+  are deliberately not defined. Unblock, either: (a) split the HIP
+  dispatch into named down/up phases with a scratch-slot contract and
+  define `read_on`/`stream_kernel` over them, then port the test's
+  route/graph sections (PDL has no HIP equivalent; those sections stay
+  CUDA-only), or (b) write a HIP oracle twin that drives the public
+  `hc_fp8_mix_read` against the same CPU reference, sharing the
+  reference code instead of duplicating it. Until then HIP keeps the
+  invariance-only `hc_fp8_mix_parity`, which has no CPU oracle.
 
 Registering any of these on HIP is the same re-registration pattern used
 in the HIP block at the end of `CMakeLists.txt`, once it compiles under

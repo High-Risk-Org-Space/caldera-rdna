@@ -1,7 +1,7 @@
 // ExpertCache::seg_start_below: the boundary a keep at `pos` would stop at - the largest mapped segment start
 // below `pos`, or -1 when there is none.  kv_fit's retry uses it to shrink once more to a boundary `shrink`
 // selects exactly, so this test pins the same `seg_off_[i] < pos` rule against shrink and slots_after_shrink,
-// including the keep-past-the-last-start case the retry exists for.  Needs a CUDA device with virtual memory
+// including the keep-past-the-last-start case the retry exists for.  Needs a GPU device with virtual memory
 // management (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
@@ -21,7 +21,7 @@ int fail(const char* what, const std::string& err = "") {
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no GPU device: skipped");
         return 77;
     }
     constexpr int64_t kBlob = 1 << 20, kSlots = 96, kSeg = 8ll << 20;

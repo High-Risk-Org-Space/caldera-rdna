@@ -1,5 +1,5 @@
 // Per-layer admission on a sized cache (open_sized, every native layout) - each layer admits into its own slot
-// range, as on the uniform cache, so no two layers write the same slot.  Needs a CUDA device (exits 77 without one).
+// range, as on the uniform cache, so no two layers write the same slot.  Needs a GPU device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
 
 #include <cuda_runtime.h>
@@ -11,7 +11,7 @@
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no GPU device: skipped");
         return 77;
     }
     std::string err;

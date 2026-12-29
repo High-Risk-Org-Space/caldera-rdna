@@ -13,27 +13,34 @@
 
 #if defined(CONVERSATION_TEST_TRANSFERS)
 // GNU/ELF link wrapping exercises the actual restore control flow without
-// initializing CUDA or deliberately poisoning a real device context. This is
+// initializing the GPU runtime or deliberately poisoning a real device context. This is
 // host-backend fault injection, not a claim of hardware-failure recovery.
+// The wrapped symbol names follow the backend: CUDA objects reference cudaMemcpy & co.,
+// HIP objects reference the hip* names the runtime shim's inline cuda* wrappers call.
+#if defined(BASALT_BACKEND_HIP)
+#define BASALT_WRAP(name) __wrap_hip##name
+#else
+#define BASALT_WRAP(name) __wrap_cuda##name
+#endif
 namespace {
 int copy_calls = 0, sync_calls = 0, fail_copy = 0, fail_sync = 0;
 size_t copied_bytes = 0;
 }
-extern "C" cudaError_t __wrap_cudaMemcpy(void* dst, const void* src, size_t n, cudaMemcpyKind) {
+extern "C" cudaError_t BASALT_WRAP(Memcpy)(void* dst, const void* src, size_t n, cudaMemcpyKind) {
     if (++copy_calls == fail_copy) return cudaErrorInvalidValue;
     copied_bytes += n;
     std::memcpy(dst, src, n);
     return cudaSuccess;
 }
 // the checkpoint transfer queues its copies and waits on the stream once: the same fault points as blocking copies
-extern "C" cudaError_t __wrap_cudaMemcpyAsync(void* dst, const void* src, size_t n, cudaMemcpyKind kind, cudaStream_t) {
-    return __wrap_cudaMemcpy(dst, src, n, kind);
+extern "C" cudaError_t BASALT_WRAP(MemcpyAsync)(void* dst, const void* src, size_t n, cudaMemcpyKind kind, cudaStream_t) {
+    return BASALT_WRAP(Memcpy)(dst, src, n, kind);
 }
-extern "C" cudaError_t __wrap_cudaStreamSynchronize(cudaStream_t) { return cudaSuccess; }
-extern "C" cudaError_t __wrap_cudaDeviceSynchronize() {
+extern "C" cudaError_t BASALT_WRAP(StreamSynchronize)(cudaStream_t) { return cudaSuccess; }
+extern "C" cudaError_t BASALT_WRAP(DeviceSynchronize)() {
     return ++sync_calls == fail_sync ? cudaErrorUnknown : cudaSuccess;
 }
-extern "C" cudaError_t __wrap_cudaGetLastError() { return cudaSuccess; }
+extern "C" cudaError_t BASALT_WRAP(GetLastError)() { return cudaSuccess; }
 #endif
 
 using namespace basalt::core;
@@ -181,19 +188,19 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     };
     reset(); fail_sync = 1;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "pre-transfer CUDA synchronization failure is fatal");
+          "pre-transfer GPU synchronization failure is fatal");
     check(copy_calls==0 && unchanged(), "pre-sync failure did not mutate state");
     reset(); fail_copy = 1;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "first CUDA transfer failure is fatal");
+          "first GPU transfer failure is fatal");
     check(unchanged(), "first-copy failure did not mutate state");
     reset(); fail_copy = 2;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "partial CUDA transfer failure is fatal, not an invalid-image fallback");
+          "partial GPU transfer failure is fatal, not an invalid-image fallback");
     check(!unchanged(), "fault fixture genuinely produced partial state");
     reset(); fail_sync = 2;
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::transfer_failed,
-          "post-transfer CUDA synchronization failure is fatal");
+          "post-transfer GPU synchronization failure is fatal");
     check(copy_calls>0 && !unchanged(), "post-sync failure occurred after state writes");
     reset();
     check(conversation_snapshot_restore(image,ss,g,draft.st,error)==ConversationRestore::restored,
@@ -230,7 +237,7 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     reuse.kv.back().k.pop_back();
     copy_calls = sync_calls = 0;
     check(!conversation_snapshot_capture_bytes(reuse,view,ss,g,draft.st,peak,error), "malformed retained draft rejected before admission");
-    check(!copy_calls && !sync_calls, "invalid retained storage performs no CUDA calls");
+    check(!copy_calls && !sync_calls, "invalid retained storage performs no GPU calls");
     reuse = {full.kv,9,9,{}};
     fail_copy = copy_calls + 1;
     SavedConversation unpublished;

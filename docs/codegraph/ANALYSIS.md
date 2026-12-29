@@ -4,7 +4,7 @@ Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25246 function definitions in 2060 source
 files; 36967 call edges resolved to a single definition,
-51845 ambiguous, 54478 external or
+51844 ambiguous, 54478 external or
 unresolved. 1826 functions are GPU kernels (`__global__` or launch
 sites); 7875 are test functions.
 

@@ -1,5 +1,5 @@
 // The elastic KV pools (kv_arena.hpp).  Mapping backs whole pages of every array, zeroed; unmapping gives the VRAM
-// back and keeps the cells below the cut exactly as they were; the addresses never move.  Needs a CUDA device with
+// back and keeps the cells below the cut exactly as they were; the addresses never move.  Needs a GPU device with
 // virtual memory management (exits 77 without one: the arena then allocates whole and gives nothing back).
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -35,7 +35,7 @@ bool all(const uint8_t* p, uint64_t bytes, uint8_t v) {
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        std::puts("no CUDA device: skipped");
+        std::puts("no GPU device: skipped");
         return 77;
     }
     // INT8 geometry of one QSA layer: per page of 64 cells, 4 KV heads x 128 codes (K, V) and 2 scales each (K, V)
