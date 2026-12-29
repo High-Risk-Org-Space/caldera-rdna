@@ -47,8 +47,6 @@ jobs:
       image: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
       - name: Install build tools and HIP header libraries
         run: |
           apt-get update
@@ -80,20 +78,14 @@ jobs:
           ctest --test-dir build-hip -N -L gpu | tail -n 1
       # Same configure on the base commit, so a registration change shows its
       # before/after counts in one log. Configure only; nothing is built.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          path: base-tree
       - name: Registered counts on base commit (before)
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          git config --global --add safe.directory '*'
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/tmp/cat-file.err; then
-            echo "base commit $BASE_SHA not in checkout, fetching it"
-            cat /tmp/cat-file.err || true
-            git fetch --no-tags origin "$BASE_SHA" || git fetch --no-tags origin dev
-          fi
-          git cat-file -e "$BASE_SHA^{commit}" 
-          git worktree add /tmp/base-tree "$BASE_SHA"
           ROCM_PATH=$(ls -d /opt/rocm-* /opt/rocm 2>/dev/null | head -n 1)
-          cmake -S /tmp/base-tree -B /tmp/build-base -G Ninja \
+          cmake -S base-tree -B /tmp/build-base -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
             -DCMAKE_HIP_COMPILER="$ROCM_PATH/lib/llvm/bin/clang++" \
