@@ -65,6 +65,12 @@ if(BUILD_TESTING)
     )
     target_link_libraries(ernie55_pack_test PRIVATE model_file platform)
     basalt_cpu_test(NAME ernie55_pack_test COMMAND ernie55_pack_test)
+  # malformed packs against the reader, each in a bounded child process (no GPU, no real pack)
+    add_executable(ernie55_malformed_pack_test tests/models/ernie55/malformed_pack_test.cpp src/models/ernie55/pack.cpp)
+    target_include_directories(ernie55_malformed_pack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+    target_link_libraries(ernie55_malformed_pack_test PRIVATE model_file warnings)
+    basalt_cpu_test(NAME ernie55_malformed_pack_test COMMAND ernie55_malformed_pack_test)
+    set_tests_properties(ernie55_malformed_pack_test PROPERTIES TIMEOUT 120)
 
     add_executable(ernie55_context_policy_test
         src/models/ernie55/context_policy_test.cpp

@@ -15,6 +15,8 @@ using namespace basalt::model::pack_json;
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    p.tensors.clear();
+    p.has_stq = false;
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
     if (!arch || !arch->is_string() || arch->s != "museglimmer") {

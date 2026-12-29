@@ -2,6 +2,7 @@
 #include "models/ernie55/pack.hpp"
 
 #include "basalt/ggml/ggml.h"
+#include "basalt/model/pack_json.hpp"
 #include "basalt/models/ernie55/cache_layout.hpp"
 #include "basalt/platform/file.hpp"
 
@@ -35,12 +36,11 @@ bool req_i64(const Json& obj, const std::string& key, int64_t& out, const std::s
 }
 
 bool req_u64(const Json& obj, const std::string& key, uint64_t& out, const std::string& path, std::string& err) {
-    const Json* j = obj.get(key);
-    if (!j || !j->is_number()) {
-        err = path + ": missing or non-numeric meta key " + key;
+    // an exact non-negative integer: u64() alone reads -16 as 16 and 1.5 as 0
+    if (!basalt::model::pack_json::nonneg_int(obj.get(key), out)) {
+        err = path + ": missing or non-integer meta key " + key;
         return false;
     }
-    out = j->u64();
     return true;
 }
 
@@ -93,11 +93,12 @@ bool req_unsigneds(const Json& obj, const std::string& key, std::vector<uint64_t
     out.clear();
     out.reserve(j->items.size());
     for (const Json& x : j->items) {
-        if (!x.is_number()) {
-            err = path + ": non-numeric element in meta key " + key;
+        uint64_t v = 0;
+        if (!basalt::model::pack_json::nonneg_int(&x, v) || v == 0) {
+            err = path + ": non-integer element in meta key " + key;
             return false;
         }
-        out.push_back(x.u64());
+        out.push_back(v);
     }
     return true;
 }
@@ -106,6 +107,15 @@ bool check_dim(int got, int want, const char* name, const std::string& path, std
     if (got == want) return true;
     err = path + ": unsupported " + name + "=" + std::to_string(got) + " (kernels require " + std::to_string(want) + ")";
     return false;
+}
+
+/// A stated shape must reconcile with the stated bytes: positive dimensions (req_unsigneds), an element
+/// count that does not overflow, and no more than 16 elements per byte (no stored format packs denser).
+bool shape_fits_bytes(const std::vector<uint64_t>& shape, uint64_t bytes) {
+    uint64_t elements = 1, cap = 0;
+    for (uint64_t d : shape)
+        if (!basalt::model::pack_json::mul_u64(elements, d, elements)) return false;
+    return basalt::model::pack_json::mul_u64(bytes, 16, cap) && elements <= cap;
 }
 
 }  // namespace
@@ -191,12 +201,13 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return false;
 
     g.n_vocab = 0;
-    if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
+    if (const Json* t = kv->get("tokenizer.ggml.tokens"))
+        g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;
     if (g.n_vocab <= 0 && !ri("vocab_size", g.n_vocab)) return false;
 
     // Validate general bounds and every dimension hard-coded in the CUDA kernels and KV cache layouts.
-    if (g.n_layers <= 0 || (int) g.compress_ratios.size() != g.n_layers || g.n_embd <= 0 || g.n_ff <= 0 ||
-        g.n_vocab <= 0 || g.context_length <= 0 || g.n_dense < 0 || g.n_dense > g.n_layers || g.window <= 0 ||
+    if (g.n_layers <= 0 || g.n_layers > 1024 || (int) g.compress_ratios.size() != g.n_layers || g.n_embd <= 0 ||
+        g.n_embd > 65536 || g.n_ff <= 0 || g.n_ff > 262144 || g.n_vocab <= 0 || g.n_vocab > 4194304 || g.context_length <= 0 || g.n_dense < 0 || g.n_dense > g.n_layers || g.window <= 0 ||
         g.hca_heads <= 0 || g.hca_o_groups <= 0 || (g.hca_heads % g.hca_o_groups) != 0 || g.mla_heads <= 0 ||
         g.n_used <= 0 || g.n_used > 32 || g.n_used > g.n_expert || g.n_ff_exp <= 0 || g.n_latent <= 0 ||
         g.idx_heads <= 0 || g.idx_heads > layout::kIdxMaxHeads || g.idx_top_k <= 0 || g.sinkhorn_iters <= 0) {
@@ -239,7 +250,10 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
 
     p.tensors.clear();
     for (const auto& [name, val] : tj->members) {
-        if (!val.is_object()) continue;
+        if (!val.is_object()) {
+            err = path + ": tensor " + name + " is not an object";
+            return false;
+        }
         TensorRef tr;
         tr.name = name;
         uint64_t rel = 0;
@@ -248,7 +262,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             !req_u64(val, "offset", rel, path + " tensor " + name, err) ||
             !req_u64(val, "bytes", tr.bytes, path + " tensor " + name, err))
             return false;
-        if (tr.type < 0 || tr.bytes == 0 || rel + tr.bytes > gguf->bytes) {
+        if (tr.type < 0 || tr.bytes == 0 || !shape_fits_bytes(tr.shape, tr.bytes) ||
+            !basalt::model::pack_json::range_in_section(rel, tr.bytes, gguf->bytes)) {
             err = path + ": malformed tensor entry " + name;
             return false;
         }
@@ -278,7 +293,12 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             err = path + ": ernie55 expects MXFP4 experts (type 39), got " + std::to_string(gu) + "/" + std::to_string(dn);
             return false;
         }
-        if (off + blob * (uint64_t) g.n_expert > p.experts_range.bytes) {
+        if (p.experts[(size_t) l].present) {
+            err = path + ": experts.layout duplicate layer " + std::to_string(l);
+            return false;
+        }
+        if (!basalt::model::pack_json::expert_region_in_section(off, blob, (uint64_t) g.n_expert,
+                                                                p.experts_range.bytes)) {
             err = path + ": experts.layout exceeds experts section at layer " + std::to_string(l);
             return false;
         }
@@ -312,7 +332,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         const Json* dtj = dj->get("tensors");
         const Json* dej = dj->get("experts");
-        if (dp.n_stages <= 0 || dp.block_size <= 0 || dp.window <= 0 || dp.markov_rank <= 0 ||
+        if (dp.n_stages <= 0 || dp.n_stages > 1024 || dp.block_size <= 0 || dp.block_size > 1024 || dp.window <= 0 ||
+            dp.markov_rank <= 0 ||
             dp.target_layers.empty() || !dtj || !dtj->is_object() || !dej || !dej->is_object()) {
             err = path + ": malformed meta.dspark";
             return false;
@@ -324,7 +345,10 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             }
         }
         for (const auto& [name, val] : dtj->members) {
-            if (!val.is_object()) continue;
+            if (!val.is_object()) {
+                err = path + ": dspark tensor " + name + " is not an object";
+                return false;
+            }
             TensorRef tr;
             tr.name = name;
             uint64_t rel = 0;
@@ -333,7 +357,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
                 !req_u64(val, "offset", rel, dctx + " tensor " + name, err) ||
                 !req_u64(val, "bytes", tr.bytes, dctx + " tensor " + name, err))
                 return false;
-            if (tr.type < 0 || tr.bytes == 0 || rel + tr.bytes > dsec->bytes) {
+            if (tr.type < 0 || tr.bytes == 0 || !shape_fits_bytes(tr.shape, tr.bytes) ||
+                !basalt::model::pack_json::range_in_section(rel, tr.bytes, dsec->bytes)) {
                 err = path + ": malformed dspark tensor " + name;
                 return false;
             }
@@ -351,9 +376,13 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             !req_int(*dej, "gu_type", gu, dectx, err) ||
             !req_int(*dej, "d_type", dn, dectx, err))
             return false;
+        uint64_t want_stride = 0, want_bytes = 0;
         if (gu != GGML_TYPE_MXFP4 || dn != GGML_TYPE_MXFP4 || dp.n_expert != g.n_expert || dp.blob_bytes == 0 ||
-            dp.stage_stride != (uint64_t) dp.n_expert * dp.blob_bytes ||
-            dp.experts_bytes != (uint64_t) dp.n_stages * dp.stage_stride || erel + dp.experts_bytes > dsec->bytes) {
+            !basalt::model::pack_json::mul_u64((uint64_t) dp.n_expert, dp.blob_bytes, want_stride) ||
+            dp.stage_stride != want_stride ||
+            !basalt::model::pack_json::mul_u64((uint64_t) dp.n_stages, dp.stage_stride, want_bytes) ||
+            dp.experts_bytes != want_bytes ||
+            !basalt::model::pack_json::range_in_section(erel, dp.experts_bytes, dsec->bytes)) {
             err = path + ": malformed meta.dspark.experts";
             return false;
         }

@@ -41,6 +41,8 @@ bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& 
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    p.tensors.clear();
+    p.experts.clear();
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
     if (!arch || !arch->is_string() || arch->s != "mistral5") {
@@ -122,30 +124,32 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     int n_moe = 0;
     if (!parse_pattern(g.pattern, g.blocks, n_moe, err)) return false;
     g.n_moe = n_moe;
-    if (g.n_embd % 256 || g.n_vocab <= 0 || g.n_ff % 256 || streams != kStreams || gk != kGdpK || gv != kGdpV ||
-        g.gdp.n < 1 || g.gdp.n > kGdpMaxN || g.head_dim != kSdsaHeadDim || g.n_head > kSdsaMaxHeads ||
-        g.idx_dim != kIdxDim || g.idx_heads > kIdxMaxHeads || g.n_expert > 512 || g.n_used > 16 || g.n_latent % 256 ||
-        g.n_ff_exp % 256 || g.top_k <= 0 || g.top_k % 128) {
+    if (g.blocks.empty() || g.blocks.size() > 4096 || g.n_embd <= 0 || g.n_embd > 65536 || g.n_embd % 256 ||
+        g.n_vocab <= 0 || g.n_vocab > 4194304 || g.n_ff <= 0 || g.n_ff > 262144 || g.n_ff % 256 ||
+        streams != kStreams || gk != kGdpK || gv != kGdpV || g.gdp.heads < 1 || g.gdp.conv < 1 ||
+        g.gdp.n < 1 || g.gdp.n > kGdpMaxN || g.head_dim != kSdsaHeadDim || g.n_head < 1 || g.n_head > kSdsaMaxHeads ||
+        g.idx_dim != kIdxDim || g.idx_heads < 1 || g.idx_heads > kIdxMaxHeads || g.n_expert < 1 || g.n_expert > 512 ||
+        g.n_used < 1 || g.n_used > 16 || g.n_used > g.n_expert || g.n_latent <= 0 || g.n_latent % 256 ||
+        g.n_ff_exp <= 0 || g.n_ff_exp % 256 || g.top_k <= 0 || g.top_k % 128 || g.mtp_layers < 0 ||
+        g.mtp_layers > 1024 || g.mtp_depth < 0) {
         err = path + ": a Mistral 5 geometry this engine does not run";
         return false;
     }
-    if (g.vision && (g.v_width % 256 || g.v_heads <= 0 || g.v_width / g.v_heads != 128 || g.v_merge != 2)) {
+    if (g.vision && (g.v_layers < 1 || g.v_layers > 1024 || g.v_width <= 0 || g.v_width > 65536 || g.v_width % 256 ||
+                     g.v_ff <= 0 || g.v_heads <= 0 || g.v_width / g.v_heads != 128 || g.v_patch < 1 || g.v_image < 1 ||
+                     g.v_merge != 2)) {
         err = path + ": a vision tower this engine does not run";
         return false;
     }
     for (const auto& [name, t] : tj->members) {
+        TensorRange tr;
+        if (!tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
-        if (const Json* sh = t.get("shape"))
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
-        const core::ModelFile::Section* sec = p.file.find("gguf");
-        if (!sec || !t.get("offset")) {
-            err = path + ": tensor " + name + " has no place in the gguf section";
-            return false;
-        }
-        r.offset = sec->offset + t.get("offset")->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -163,8 +167,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         long long l, gu, dt;
         unsigned long long off, by;
         if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= n_layers || seen[(size_t) l] || gu != kTypeMxfp4 ||
-            dt != kTypeMxfp4) {
-            err = "experts.layout: bad line '" + line + "'";
+            dt != kTypeMxfp4 ||
+            !expert_region_in_section(off, by, (uint64_t) g.n_expert, p.experts_range.bytes)) {
+            err = "experts.layout: bad line '" + line + "' (or its experts run past the experts section)";
             return false;
         }
         p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};

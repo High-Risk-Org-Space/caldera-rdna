@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -61,7 +62,7 @@ inline bool int_array(const std::string& text, const char* key, std::vector<int3
         if (p >= text.size() || s[p] == ']') break;
         char* end = nullptr;
         const long long v = std::strtoll(s + p, &end, 10);
-        if (end == s + p) return false;
+        if (end == s + p || v < INT32_MIN || v > INT32_MAX) return false;
         out.push_back((int32_t) v);
         p = (size_t) (end - s);
     }

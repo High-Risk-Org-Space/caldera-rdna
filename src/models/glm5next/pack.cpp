@@ -180,6 +180,10 @@ bool read_pool_index(const core::ModelFile& file, const char* section, const cha
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    p.tensors.clear();
+    p.experts.clear();
+    p.mtp_experts.clear();
+    p.mtp_tensors.clear();
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
     if (!arch || !arch->is_string() || arch->s != "glm5next") {
