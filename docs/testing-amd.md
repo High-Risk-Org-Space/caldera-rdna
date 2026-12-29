@@ -104,7 +104,9 @@ registered until it is:
   (TMA/FP4 tensor cores), `decode_cluster_parity` (thread-block
   clusters), `doorbell_abort_test`, `pdl_order` (programmatic dependent
   launch), `red_control` (compute-sanitizer control),
-  `batch_graph_memory_test` (CUDA graph capture), `nvfp4_planes_test`.
+  `batch_graph_memory_test` (CUDA graph capture), `nvfp4_planes_test`,
+  `narrow_bf16_parity` (checks PTX inline asm `mul.rn.bf16x2`; HIP
+  rejects it with `error: invalid instruction`, CI run 52429296696).
 - Multi-GPU / peer tier: `window_gemm_two_gpu`, `peer_tile_parity`,
   `ds41_peer_parity`, `dec_moe_peer_tile_parity`, `pair_snapshot_parity`.
 - Prefill MMQ/fused paths not yet ported: `prefill_mmq_iq1s_test`,

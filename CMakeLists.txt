@@ -3788,11 +3788,8 @@ if(BUILD_TESTING)
     target_link_libraries(gqa_window_parity PRIVATE kernels ${_gpu_runtime_target})
     basalt_gpu_test(NAME gqa_window_parity COMMAND gqa_window_parity)
 
-    basalt_mark_hip_sources(tests/kernels/narrow_bf16_parity.cu tests/kernels/silu_parity.cu)
-    add_executable(narrow_bf16_parity tests/kernels/narrow_bf16_parity.cu)
-    target_include_directories(narrow_bf16_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_libraries(narrow_bf16_parity PRIVATE ${_gpu_runtime_target})
-    basalt_gpu_test(NAME narrow_bf16_parity COMMAND narrow_bf16_parity)
+    # narrow_bf16_parity stays CUDA-only: it checks PTX inline asm (mul.rn.bf16x2), which HIP rejects.
+    basalt_mark_hip_sources(tests/kernels/silu_parity.cu)
     add_executable(silu_parity tests/kernels/silu_parity.cu)
     target_include_directories(silu_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(silu_parity PRIVATE ${_gpu_runtime_target})

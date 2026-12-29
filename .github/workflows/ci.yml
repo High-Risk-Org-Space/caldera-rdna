@@ -84,6 +84,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          git config --global --add safe.directory "$PWD"
           if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             echo "no base commit available, skipping before-counts"
             exit 0
@@ -114,7 +115,7 @@ jobs:
             grammar_tests qwen4exp_dflash2_vocab_test shipped_profiles_test \
             model_registry_test iq1s_parity native_expert_parity \
             route_tail_skip_parity sampler_parity logprobs_parity \
-            gqa_attn_parity narrow_bf16_parity silu_parity \
+            gqa_attn_parity silu_parity \
             cls_encoder_parity pool_encoder_parity vision_cuda_parity \
             qwen4exp_dmtp_ops_test file_expert_source_test \
             conversation_validation_test ple_bf16_parity route_prior_parity \
