@@ -80,7 +80,17 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    cpu-labelled falsifiers executing in HIP CI (`expert_cache_accounting_test`,
    spare-ownership cases in `file_expert_landed_test`; red on unfixed code run
    52503330369, green run 52505619548; registration 376 total 203 cpu/173 gpu before,
-   377 total 204 cpu/173 gpu after). #4/#6 remain (group C). Proof limits: no AMD GPU in CI, so these
+   377 total 204 cpu/173 gpu after). #4/#6 remain (group C). Status 2026-12-30 (phase 2 step 4,
+   group C, final): #4 PeerExperts raise releasing an armed kernel after plan failure and #6 ExpertTier
+   residency after a failed land sync fixed in PR #19
+   (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/19) with the cpu-labelled falsifier
+   `land_failure_test` executing in HIP CI (red on unfixed code run 52524014062, 7 failures across both
+   criticals; green run 52527956476; registration 377 total 204 cpu/173 gpu before, 378 total
+   205 cpu/173 gpu after; codegraph 25,383). Final sweep: all 9 engine-core criticals now carry a
+   status in batch3/engine-core-findings.md — #1/#5/#7/#8 fixed PR #17, #2/#3/#9 fixed PR #18,
+   #4/#6 fixed PR #19 — each cpu/compile-proven with AMD runtime unproven (exact 9060 XT commands in
+   docs/testing-amd.md; #7's race additionally needs its TSan run). No engine-core critical remains
+   open or blocked. Proof limits: no AMD GPU in CI, so these
    are cpu/compile-proven only; AMD runtime commands in docs/testing-amd.md, and
    #7's race proof needs the TSan run recorded there.
 2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.

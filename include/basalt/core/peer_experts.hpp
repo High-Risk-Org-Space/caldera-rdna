@@ -85,7 +85,8 @@ public:
     /// `grid_groups` of them side by side, and the scatter of the rows into open_plain's rows, each reading the plan's
     /// counts on the card.  `raise` writes the plan, entry t * k + j computing ids[t * k + j] of `layer` over row t
     /// where kind says so (kind null: nothing to do), then the word.  An armed share is raised before the card is
-    /// waited for (finish, close).
+    /// waited for (finish, close).  A raise whose plan fails still releases the word, with an explicit empty
+    /// abort plan (zero counts) so the queued kernels compute nothing instead of a partial share.
     bool arm(const kernels::NativeExpertLayout& L, const float* x, int64_t n_tok, int64_t k, int64_t grid_groups,
              std::string& err);
     bool raise(int64_t layer, const int32_t* ids, const int32_t* kind, std::string& err);

@@ -234,3 +234,24 @@ ctest --test-dir build-hip --output-on-failure -R '^(expert_cache_segmented_test
 `expert_cache_segmented_test`/`expert_cache_per_layer_test`/
 `expert_cache_seg_start_test` are gpu-labelled and report Skipped in CI
 (run 52505619548); they must report Passed, not Skipped, on the card.
+
+## Engine-core criticals group C (PR #19): runtime-unproven parts
+
+The #4/#6 fixes are cpu/compile-proven in CI only (host fault injection:
+wrapped runtime and kernel launches, no device copy or armed kernel ran).
+On the RX 9060 XT, after the configure/build above, the exact runtime
+checks are:
+
+```bash
+# #6 tier land/promotion copies on device (gpu-labelled; must report Passed,
+# not Skipped, on the card), plus the cpu falsifier rebuilt on this machine
+cmake --build build-hip --parallel --target expert_tier_test land_failure_test peer_reassign_test
+ctest --test-dir build-hip --output-on-failure -R '^(expert_tier_test|land_failure_test|peer_reassign_test)$'
+```
+
+#4's abort release additionally needs a second card (the armed share runs
+on the peer device): with a peer GPU fitted, run a peer-mode session
+(`--peer-device 1`) through a share whose fetched plan fails and confirm
+the peer stream drains (no hang) and no rows are written for the aborted
+share; there is no single-card runtime proof for that path. Until then
+#4/#6 are fixed-but-runtime-unproven, like groups A/B.

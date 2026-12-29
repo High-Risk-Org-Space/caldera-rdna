@@ -419,6 +419,7 @@ private:
         const uint8_t* from;
         uint64_t in_bytes, out_bytes, out_off = 0, in_off = 0;
         int64_t in_mark = -1;   ///< the second card's mark behind its last piece
+        int gslot = -1;         ///< the slot in peer_owner_'s global numbering (slot is the card's local one)
     };
     /// Issues what is left of `layer`'s queued copies (>= 0), then up to `pieces` pieces of the others, oldest first:
     /// the main card's and the second card's.
@@ -429,6 +430,12 @@ private:
     void land_all();
     void apply(const Pending& p);
     void apply(const PeerMove& m);
+    /// A land that could not be proven: residency is not applied, the slot/place the copy may still be
+    /// writing is poisoned (never reused), and the failure is sticky -- lookup/attach surface it and no
+    /// new copy is claimed, instead of serving an expert from bytes that may not have landed.
+    void fail_land(const std::string& what);
+    void poison(const Pending& p);
+    void poison(const PeerMove& m);
     bool load_ram(core::LoadPlan& reads, std::string& err);
     bool land_ram(std::string& err);
     bool open_share(size_t card, std::string& err);
@@ -545,6 +552,9 @@ private:
     std::vector<PeerMove> peer_moves_;      ///< second card exchanges not landed yet, oldest first
     cudaEvent_t peer_after_ = nullptr;      ///< issue_after's last event with second card moves behind it; land_all waits for it
     std::vector<int32_t> peer_owner_;       ///< [second card slot] expert it holds or is receiving
+    std::vector<uint8_t> peer_poisoned_;   ///< [second card slot] a failed land may still be writing it: never reused
+    bool land_failed_ = false;              ///< a land could not be proven (fail_land): the tier serves nothing more
+    std::string land_err_;                  ///< the first failed land, surfaced by lookup/attach
     std::vector<cudaEvent_t> events_;       ///< [event] behind a copy's last piece in
     std::vector<cudaEvent_t> out_events_;   ///< [event] behind the last piece out of the home a promotion replaces
     std::vector<int> free_events_;

@@ -507,6 +507,22 @@ bool PeerExperts::raise(int64_t layer, const int32_t* ids, const int32_t* kind, 
     int groups = 0, rows = 0;
     bool ok = plan(layer, ids, armed_tok_, armed_k_, kind, groups, rows, err);
     if (ok && scratch_used_ > 0) ok = plan_fetched(ids, armed_tok_ * armed_k_, kind, err);
+    if (!ok) {
+        // The armed kernels are already queued behind the go word: leaving it unwritten would hang the
+        // stream, and releasing it with a partial plan (the direct plan staged before plan_fetched
+        // failed) would run a share the caller was told had failed. Release an explicit empty abort
+        // plan instead: the counts the kernels read are zero, so the share computes nothing, and the
+        // entries plan() counted are rolled back.
+        Meta& m = *(Meta*) h_meta_;
+        m.start[0] = 0;
+        m.count[0] = 0;
+        m.count[1] = 0;
+        row_of_.clear();
+        experts_ -= groups;
+        entries_ -= rows;
+        groups = rows = 0;
+        fetched_groups_ = fetched_rows_ = 0;
+    }
     std::atomic_thread_fence(std::memory_order_release);   // the plan before the word
     *(volatile uint32_t*) go_ = go_seq_;
     armed_ = false;
