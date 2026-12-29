@@ -7,6 +7,12 @@ import math
 import struct
 
 DEFAULT_EMBEDDING_DIM = 128
+# Safety caps, not measured product limits: they bound the allocation one
+# request can force (fallback/padding). Raise MAX_EMBEDDING_DIM if a model
+# with a larger native dimension is ever targeted.
+MAX_EMBEDDING_DIM = 8192
+MAX_EMBEDDING_INPUTS = 1024
+MAX_EMBEDDING_VALUES = 1_048_576  # inputs * dimensions
 SUPPORTED_ENCODING_FORMATS = frozenset({"float", "base64"})
 
 
@@ -33,6 +39,8 @@ def parse_embeddings_request(req: dict) -> dict:
             raise ValueError("input: expected a non-empty string or list of strings")
         inputs = [raw_input]
     elif isinstance(raw_input, list) and raw_input:
+        if len(raw_input) > MAX_EMBEDDING_INPUTS:
+            raise ValueError(f"input: expected at most {MAX_EMBEDDING_INPUTS} inputs, not {len(raw_input)}")
         inputs = []
         for idx, item in enumerate(raw_input):
             if not isinstance(item, str) or not item:
@@ -49,8 +57,16 @@ def parse_embeddings_request(req: dict) -> dict:
 
     dimensions = req.get("dimensions")
     if dimensions is not None:
-        if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
-            raise ValueError(f"dimensions: expected a positive integer, not {dimensions!r}")
+        if isinstance(dimensions, bool) or not isinstance(dimensions, int) or not 1 <= dimensions <= MAX_EMBEDDING_DIM:
+            raise ValueError(
+                f"dimensions: expected an integer from 1 to {MAX_EMBEDDING_DIM}, not {dimensions!r}"
+            )
+    effective_dim = dimensions if dimensions is not None else DEFAULT_EMBEDDING_DIM
+    if len(inputs) * effective_dim > MAX_EMBEDDING_VALUES:
+        raise ValueError(
+            f"input/dimensions: {len(inputs)} inputs at {effective_dim} dimensions exceeds "
+            f"the {MAX_EMBEDDING_VALUES}-value request limit"
+        )
 
     return {
         "inputs": inputs,
@@ -89,9 +105,18 @@ def compute_embeddings(svc, parsed: dict) -> dict:
     else:
         target_dim = dim if dim is not None else DEFAULT_EMBEDDING_DIM
         raw_vecs = [_fallback_embed(ids, target_dim) for ids in tokenized]
+    if len(raw_vecs) != len(inputs):
+        raise ValueError(
+            f"embeddings: engine returned {len(raw_vecs)} vectors for {len(inputs)} inputs"
+        )
 
     data = []
     for index, vec in enumerate(raw_vecs):
+        if len(vec) > MAX_EMBEDDING_DIM:
+            raise ValueError(
+                f"embeddings: engine returned a {len(vec)}-dimension vector, "
+                f"over the {MAX_EMBEDDING_DIM} limit"
+            )
         v = [float(x) for x in vec]
         if dim is not None:
             if len(v) > dim:
