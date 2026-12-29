@@ -613,6 +613,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
     if (homes_.main > 0 || homes_.peer > 0) device_home.assign((size_t) n_layers_ * n_expert_, -1);
     if (!peers_.empty()) {   // peer_owner_ keeps the global slot l * homes_.peer + n; each card numbers its own from 0
         peer_owner_.assign((size_t) n_layers_ * homes_.peer, -1);
+        peer_poisoned_.assign((size_t) n_layers_ * homes_.peer, 0);
         for (size_t c = 0; c < peers_.size(); ++c) {
             std::vector<int64_t> sizes;
             for (int l = blocks_.lo[c]; l < blocks_.hi[c]; ++l)
@@ -742,6 +743,7 @@ bool ExpertTier::load_ram(core::LoadPlan& plan, std::string& err) {
 bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
     if (homes_.main == 0) seed_copies(0, /*base_shares=*/true);
+    if (land_failed_) { err = land_err_; return false; }   // a seed copy that did not land is not resident
     promoted_ = 0;
     if (!plan_ext(err) || !open_route(err)) return false;   // after the RAM tier is pinned: its registration takes VRAM too
     open_fetch_scratch();
@@ -1123,8 +1125,37 @@ void ExpertTier::apply(const PeerMove& m) {
     ram_idx_[base + m.in] = -1;
 }
 
+void ExpertTier::fail_land(const std::string& what) {
+    basalt::log::error(s_.area.c_str(), "%s", what.c_str());
+    if (!land_failed_) {
+        land_failed_ = true;
+        land_err_ = s_.name + ": " + what;
+    }
+}
+
+// The copy into p.slot could not be proven landed, so residency is not applied: the incoming expert
+// keeps its RAM/file place (ram_idx_ untouched, the home swap not made), and the slot stays busy with
+// no owner -- poisoned, never handed out again under a copy that may still be writing it. Its event
+// is not returned to the free pool either. The victim claim() already evicted keeps its RAM/file
+// place the same way; the spare place the home was copied to stays taken (spare_ stays -1).
+void ExpertTier::poison(const Pending& p) {
+    owner_[(size_t) p.slot] = -1;
+    busy_[(size_t) p.slot] = 1;
+}
+
+// As poison(Pending), on the second card: neither expert is resident in the slot afterwards (its
+// bytes are the incoming copy, proven or not, so the outgoing expert must not be served from it),
+// the RAM swap is not made, and the slot is poisoned against reuse as a later move's victim.
+void ExpertTier::poison(const PeerMove& m) {
+    core::PeerExperts* p = peer_for(m.layer);
+    if (m.out >= 0) p->admit(m.layer, m.out, -1);
+    p->admit(m.layer, m.in, -1);
+    if (m.gslot >= 0 && (size_t) m.gslot < peer_poisoned_.size()) peer_poisoned_[(size_t) m.gslot] = 1;
+}
+
 // A layer's copies were claimed after its last lookup and before anything else reads its places: they land together,
-// in the order they were claimed, before its next lookup.
+// in the order they were claimed, before its next lookup. Residency is applied only for a copy whose land
+// sync succeeded; a failed sync poisons the slot instead (poison) and fails the tier (fail_land).
 void ExpertTier::land(int layer) {
     issue(layer, 0);
     size_t keep = 0;
@@ -1134,13 +1165,15 @@ void ExpertTier::land(int layer) {
             pending_[keep++] = p;
             continue;
         }
-        if (const cudaError_t ce = cudaEventSynchronize(events_[(size_t) p.event]); ce != cudaSuccess)
-            basalt::log::error(s_.area.c_str(), "tier land layer %d sync: %s", layer, cudaGetErrorString(ce));
-        apply(p);
+        if (const cudaError_t ce = cudaEventSynchronize(events_[(size_t) p.event]); ce != cudaSuccess) {
+            fail_land("tier land layer " + std::to_string(layer) + " sync: " + cudaGetErrorString(ce));
+            poison(p);
+        } else {
+            apply(p);
+        }
     }
     pending_.resize(keep);
     if (peer_moves_.empty()) return;
-    std::string err;
     keep = 0;
     for (size_t i = 0; i < peer_moves_.size(); ++i) {
         const PeerMove m = peer_moves_[i];
@@ -1148,30 +1181,58 @@ void ExpertTier::land(int layer) {
             peer_moves_[keep++] = m;
             continue;
         }
-        peer_for(m.layer)->read_until(m.in_mark, err);
-        apply(m);
+        std::string err;
+        if (!peer_for(m.layer)->read_until(m.in_mark, err)) {
+            fail_land("tier land layer " + std::to_string(layer) + " second card: " + err);
+            poison(m);
+        } else {
+            apply(m);
+        }
     }
     peer_moves_.resize(keep);
 }
 
 void ExpertTier::land_all() {
+    bool peer_proven = true;
     if (peer_after_ != nullptr) {
-        if (const cudaError_t ce = cudaEventSynchronize(peer_after_); ce != cudaSuccess)
-            basalt::log::error(s_.area.c_str(), "tier land_all second card wait: %s", cudaGetErrorString(ce));
+        if (const cudaError_t ce = cudaEventSynchronize(peer_after_); ce != cudaSuccess) {
+            fail_land(std::string("tier land_all second card wait: ") + cudaGetErrorString(ce));
+            peer_proven = false;   // the moves behind it were never proven free to issue, let alone landed
+        }
         peer_after_ = nullptr;
     }
-    issue(-1, kAllPieces);
+    if (peer_proven) {
+        issue(-1, kAllPieces);
+    } else {
+        std::vector<PeerMove> held;
+        held.swap(peer_moves_);
+        issue(-1, kAllPieces);   // the main card's copies still issue; the second card's do not
+        held.swap(peer_moves_);
+    }
     for (const Pending& p : pending_) {
-        if (const cudaError_t ce = cudaEventSynchronize(events_[(size_t) p.event]); ce != cudaSuccess)
-            basalt::log::error(s_.area.c_str(), "tier land_all layer %d sync: %s", p.layer, cudaGetErrorString(ce));
-        apply(p);
+        if (const cudaError_t ce = cudaEventSynchronize(events_[(size_t) p.event]); ce != cudaSuccess) {
+            fail_land("tier land_all layer " + std::to_string(p.layer) + " sync: " + cudaGetErrorString(ce));
+            poison(p);
+        } else {
+            apply(p);
+        }
     }
     pending_.clear();
     claims_ = 0;
     if (peer_moves_.empty()) return;
     std::string err;
-    for (const auto& p : peers_) p->read_wait(err);
-    for (const PeerMove& m : peer_moves_) apply(m);
+    if (!peer_proven) {
+        for (const PeerMove& m : peer_moves_) poison(m);
+    } else {
+        bool read_ok = true;
+        for (const auto& p : peers_) read_ok = p->read_wait(err) && read_ok;
+        if (!read_ok) {
+            fail_land("tier land_all second card: " + err);
+            for (const PeerMove& m : peer_moves_) poison(m);
+        } else {
+            for (const PeerMove& m : peer_moves_) apply(m);
+        }
+    }
     peer_moves_.clear();
 }
 
@@ -1201,6 +1262,7 @@ void ExpertTier::forget_use() { std::fill(looks_.begin(), looks_.end(), (uint16_
 
 bool ExpertTier::lookup(int layer, const int32_t* ids, int k, Lookup& lk, std::string& err) {
     land(layer);
+    if (land_failed_) { err = land_err_; return false; }   // never serve residency a failed land left unproven
     const uint64_t now = ++tick_;
     lk.k = k;
     if (reads_.is_open() && !read_misses(layer, ids, k, lk.reading, err)) return false;
@@ -1522,11 +1584,12 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
 }
 
 bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
-    if (homes_.peer == 0 || spare_[(size_t) layer] < 0) return false;
+    if (land_failed_ || homes_.peer == 0 || spare_[(size_t) layer] < 0) return false;
     const size_t base = (size_t) layer * n_expert_;
     int32_t slot = -1;
     uint64_t oldest = ~0ull;
     for (int64_t s = (int64_t) layer * homes_.peer; s < (int64_t) (layer + 1) * homes_.peer; ++s) {
+        if ((size_t) s < peer_poisoned_.size() && peer_poisoned_[(size_t) s]) continue;   // a failed land's slot
         const uint64_t st = stamp_[base + peer_owner_[(size_t) s]];
         if (st != tick_ && st < oldest) {   // not in use by this very lookup
             oldest = st;
@@ -1548,12 +1611,14 @@ bool ExpertTier::move_to_peer(int layer, int e, const uint8_t* src) {
     const int32_t local = core::policy::local_slot(blocks_, homes_.peer, layer, (int) (slot - (int64_t) layer * homes_.peer));
     peer_moves_.push_back({layer, e, out_e, local, place, ram_[(size_t) layer] + (size_t) place * slot_stride, src,
                            in_bytes, out_bytes});
+    peer_moves_.back().gslot = slot;
     peer_owner_[(size_t) slot] = e;
     ++promoted_;
     return true;
 }
 
 int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t stream, bool homes_too, bool whole, bool later) {
+    if (land_failed_) return -1;   // no new copy is claimed into a tier whose last land was not proven
     if (claims_ >= claim_cap_ || free_events_.empty()) {
         ++dropped_;
         return -1;
