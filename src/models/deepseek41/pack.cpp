@@ -3,6 +3,8 @@
 
 #include "models/deepseek41/engram_rows.hpp"
 
+#include "basalt/model/pack_json.hpp"
+
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -30,29 +32,6 @@ std::vector<uint64_t> unsigneds(const Json* j) {
     if (j && j->is_array())
         for (const Json& x : j->items) v.push_back(x.u64());
     return v;
-}
-
-// The meta parser keeps only the head of long arrays; the Engram token map (one entry per vocabulary id) is read
-// from the raw text.
-bool read_int_array(const std::string& text, const char* key, std::vector<int32_t>& out) {
-    const std::string needle = std::string("\"") + key + "\"";
-    size_t p = text.find(needle);
-    if (p == std::string::npos) return false;
-    p = text.find('[', p);
-    if (p == std::string::npos) return false;
-    ++p;
-    out.clear();
-    const char* s = text.c_str();
-    while (p < text.size()) {
-        while (p < text.size() && (s[p] == ' ' || s[p] == ',' || s[p] == '\n')) ++p;
-        if (p >= text.size() || s[p] == ']') break;
-        char* end = nullptr;
-        const long long v = std::strtoll(s + p, &end, 10);
-        if (end == s + p) return false;
-        out.push_back((int32_t) v);
-        p = (size_t) (end - s);
-    }
-    return !out.empty();
 }
 
 }  // namespace
@@ -112,7 +91,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     for (double d : numbers(member(*gj, "swiglu_clamp_exp"))) g.clamp_exp.push_back((float) d);
     for (double d : numbers(member(*gj, "swiglu_clamp_shexp"))) g.clamp_shexp.push_back((float) d);
     for (double d : numbers(member(*gj, "attention.compress_ratios"))) g.compress_ratio.push_back((int) d);
-    if (g.n_layers <= 0 || g.n_embd <= 0 || g.n_embd % 32 != 0 || g.n_expert <= 0 || g.n_used <= 0 || g.n_used > 8 ||
+    if (g.n_layers <= 0 || g.n_layers > 1024 || g.n_embd <= 0 || g.n_embd > 65536 || g.n_embd % 32 != 0 ||
+        g.n_expert <= 0 || g.n_expert > 4096 || g.n_used <= 0 || g.n_used > 8 ||
         g.n_used > g.n_expert || g.n_ff_exp <= 0 || g.n_ff_exp % 32 != 0 || g.n_shared < 0) {
         err = path + ": meta.geometry is incomplete or invalid";
         return false;
@@ -127,7 +107,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.clamp_exp.resize((size_t) g.n_layers, 10.0f);
     g.clamp_shexp.resize((size_t) g.n_layers, 10.0f);
     if (const Json* gk = meta.get("gguf_kv"))
-        if (const Json* t = gk->get("tokenizer.ggml.tokens"); t && t->is_array() && t->count <= (uint64_t) INT_MAX)
+        if (const Json* t = gk->get("tokenizer.ggml.tokens"); t && t->is_array() && t->count <= 4194304)
             g.n_vocab = (int) t->count;
     if (g.n_vocab <= 0) {
         err = path + ": meta has no vocabulary size";
@@ -173,42 +153,18 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return true;
     };
 
-    // tensors; offsets are relative to the section a tensor names (the GGUF section by default)
+    // tensors; offsets are relative to the section a tensor names (the GGUF section by default), bound
+    // against that section by the shared validation this family originated
     for (const auto& [name, t] : tj->members) {
-        if (!t.is_object()) {
-            err = path + ": tensor " + name + " is not an object";
-            return false;
-        }
-        const Json* off_j = t.get("offset");
-        if (!off_j || off_j->type != Json::Type::Int || off_j->neg) {
-            err = path + ": tensor " + name + " has no valid offset";
-            return false;
-        }
+        basalt::model::pack_json::TensorRange tr;
+        if (!basalt::model::pack_json::tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
+        if (!validate_tensor_type(name, tr.type)) return false;
         TensorRef r;
         r.name = name;
-        r.type = (int) num_or(t.get("type_id"), 0);
-        if (!validate_tensor_type(name, r.type)) return false;
-        if (const Json* sh = t.get("shape"); sh && sh->is_array())
-            for (const Json& d : sh->items) r.shape.push_back(d.u64());
-        const Json* bytes_j = t.get("bytes");
-        if (bytes_j && (bytes_j->type != Json::Type::Int || bytes_j->neg)) {
-            err = path + ": tensor " + name + " has an invalid byte size";
-            return false;
-        }
-        r.bytes = bytes_j ? bytes_j->u64() : 0;
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
-        const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
-        const uint64_t rel_off = off_j->u64();
-        if (rel_off > sec->bytes || r.bytes > sec->bytes - rel_off) {
-            err = path + ": tensor " + name + " runs past the end of section " + section;
-            return false;
-        }
-        r.offset = sec->offset + rel_off;
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -411,8 +367,10 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         }
         std::vector<uint8_t> raw;
         if (!p.file.read("meta", raw, err)) return false;
-        if (!read_int_array(std::string(raw.begin(), raw.end()), "deepseek41.engram.token_map", h.token_map)) {
-            err = path + ": the Engram token map is missing";
+        if (!basalt::model::pack_json::int_array(std::string(raw.begin(), raw.end()),
+                                                 "deepseek41.engram.token_map", h.token_map) ||
+            h.token_map.size() < (size_t) g.n_vocab) {
+            err = path + ": the Engram token map is missing or shorter than the vocabulary";
             return false;
         }
         if (h.pad_token_id < 0 || (size_t) h.pad_token_id >= h.token_map.size()) {

@@ -80,8 +80,8 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.n_ff = (int) opt("feed_forward_length", 0.0);
     g.n_vocab = (int) opt("vocab_size", 0.0);
     if (g.n_vocab == 0) {
-        if (const Json* toks = kv->get("tokenizer.ggml.tokens"); toks && toks->is_array())
-            g.n_vocab = (int) toks->items.size();
+        if (const Json* toks = kv->get("tokenizer.ggml.tokens"); toks && toks->is_array() && toks->count <= 4194304)
+            g.n_vocab = (int) toks->count;
     }
     g.context_length = (int64_t) opt("context_length", 131072.0);
     g.rms_eps = (float) opt("attention.layer_norm_rms_epsilon", 1e-5);
@@ -113,31 +113,29 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!parse_pattern(g.pattern, g.blocks, n_ssm, n_attn, n_moe, err)) return false;
     g.n_moe = n_moe;
 
-    if (g.n_layers != (int) g.blocks.size() || g.n_embd <= 0 || g.n_vocab <= 0 || g.ssm_state <= 0 ||
+    if (g.n_layers < 1 || g.n_layers > 1024 || g.n_layers != (int) g.blocks.size() || g.n_embd <= 0 ||
+        g.n_embd > 65536 || g.n_vocab <= 0 || g.n_vocab > 4194304 || g.ssm_state <= 0 ||
         g.ssm_state > 128 || g.ssm_groups <= 0 || g.ssm_heads <= 0 || (g.ssm_heads % g.ssm_groups) != 0 ||
         g.ssm_head_dim <= 0 || g.ssm_conv != 4 || g.n_head <= 0 || g.n_kv <= 0 || (g.n_head % g.n_kv) != 0) {
         err = path + ": unsupported nemotron_h geometry";
         return false;
     }
-    if (g.n_moe > 0 && (g.n_expert <= 0 || g.n_used <= 0 || g.n_ff_exp <= 0)) {
+    if (g.n_moe > 0 && (g.n_expert <= 0 || g.n_expert > 4096 || g.n_used <= 0 || g.n_used > g.n_expert ||
+                        g.n_ff_exp <= 0)) {
         err = path + ": nemotron_h MoE layers require expert_count, expert_used_count, expert_feed_forward_length";
         return false;
     }
 
     p.tensors.clear();
-    const core::ModelFile::Section* gguf_sec = p.file.find("gguf");
     for (const auto& [name, t] : tj->members) {
+        TensorRange tr;
+        if (!tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
-        if (const Json* sh = t.get("shape"))
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
-        if (!gguf_sec || !t.get("offset")) {
-            err = path + ": tensor " + name + " has no place in the gguf section";
-            return false;
-        }
-        r.offset = gguf_sec->offset + t.get("offset")->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -149,15 +147,24 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         }
         p.experts_range = p.file.range("experts");
         const Json* el = meta.get("experts_layout");
-        if (el && el->is_array()) {
-            for (const Json& item : el->items) {
-                ExpertLayer ex;
-                ex.gu_type = (int) num_or(item.get("gu_type"), 0.0);
-                ex.d_type = (int) num_or(item.get("d_type"), 0.0);
-                ex.offset = (uint64_t) num_or(item.get("offset"), 0.0);
-                ex.blob_bytes = (uint64_t) num_or(item.get("blob_bytes"), 0.0);
-                p.experts.push_back(ex);
+        if (!el || !el->is_array() || el->count != (uint64_t) g.n_moe || el->items.size() != el->count) {
+            err = path + ": meta.experts_layout does not list every MoE layer";
+            return false;
+        }
+        for (const Json& item : el->items) {
+            ExpertLayer ex;
+            uint64_t gu = 0, d = 0;
+            if (!item.is_object() || !nonneg_int(item.get("gu_type"), gu) || !nonneg_int(item.get("d_type"), d) ||
+                gu > 100000 || d > 100000 || !nonneg_int(item.get("offset"), ex.offset) ||
+                !nonneg_int(item.get("blob_bytes"), ex.blob_bytes) ||
+                !expert_region_in_section(ex.offset, ex.blob_bytes, (uint64_t) g.n_expert,
+                                          p.experts_range.bytes)) {
+                err = path + ": meta.experts_layout holds a layer outside the experts section";
+                return false;
             }
+            ex.gu_type = (int) gu;
+            ex.d_type = (int) d;
+            p.experts.push_back(ex);
         }
     }
     return true;

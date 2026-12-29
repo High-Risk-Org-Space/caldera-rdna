@@ -1,12 +1,15 @@
 // src/models/gemma4/pack.cpp - reads the Gemma 4 pack's meta section.
 #include "models/gemma4/pack.hpp"
 
+#include "basalt/model/pack_json.hpp"
+
 #include <sstream>
 
 namespace basalt::models::gemma4 {
 namespace {
 
 using core::Json;
+namespace pack_json = basalt::model::pack_json;
 
 std::vector<bool> bools(const Json* j) {
     std::vector<bool> v;
@@ -19,6 +22,8 @@ std::vector<bool> bools(const Json* j) {
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    p.tensors.clear();
+    p.experts.clear();
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
     if (!arch || !arch->is_string() || arch->s != "gemma4") {
@@ -77,12 +82,14 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         d.draft_tokens = (int) num("assistant.draft_tokens");
         d.swa = bools(k("assistant.attention.sliding_window_pattern"));
     }
-    if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
+    if (const Json* t = kv->get("tokenizer.ggml.tokens"))
+        g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;
     if (!missing.empty()) {
         err = path + ": meta.gguf_kv lacks " + missing;
         return false;
     }
-    if (g.n_layers <= 0 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd % 128 || g.window <= 0 ||
+    if (g.n_layers <= 0 || g.n_layers > 1024 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd <= 0 ||
+        g.n_embd > 65536 || g.n_embd % 128 || g.n_ff <= 0 || g.n_ff > 262144 || g.n_head < 1 || g.window <= 0 ||
         g.softcap <= 0.f || g.embed_scale <= 0.f) {
         err = path + ": meta.gguf_kv's gemma4 geometry is incomplete";
         return false;
@@ -97,11 +104,15 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
     }
-    if (g.moe() && (g.n_expert > 256 || g.n_used > 16 || g.n_ff_exp % 64)) {
+    if (g.moe() && (g.n_expert > 256 || g.n_used < 1 || g.n_used > 16 || g.n_used > g.n_expert || g.n_ff_exp <= 0 ||
+                    g.n_ff_exp % 64)) {
         err = path + ": a Gemma 4 expert layout this engine does not run (up to 256 experts, 16 a token, widths of 64s)";
         return false;
     }
-    if (g.drafter.present && ((int) g.drafter.swa.size() != g.drafter.n_layers || g.drafter.n_embd % 128)) {
+    if (g.drafter.present && (g.drafter.n_layers < 1 || g.drafter.n_layers > 1024 ||
+                              (int) g.drafter.swa.size() != g.drafter.n_layers || g.drafter.n_embd <= 0 ||
+                              g.drafter.n_embd > 65536 || g.drafter.n_embd % 128 || g.drafter.n_ff <= 0 ||
+                              g.drafter.n_head < 1 || g.drafter.draft_tokens < 1)) {
         err = path + ": the assistant drafter's geometry is incomplete";
         return false;
     }
@@ -112,20 +123,14 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         g.image_cells = n && n->is_number() ? (int) n->num() : 0;
     }
     for (const auto& [name, t] : tj->members) {
+        pack_json::TensorRange tr;
+        if (!pack_json::tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
-        if (const Json* sh = t.get("shape"))
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
-        const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
-        r.offset = sec->offset + t.get("offset")->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -142,8 +147,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         std::istringstream ls(line);
         long long l, gu, dt;
         unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= g.n_layers || seen[(size_t) l]) {
-            err = "experts.layout: bad line '" + line + "'";
+        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= g.n_layers || seen[(size_t) l] ||
+            !pack_json::expert_region_in_section(off, by, (uint64_t) g.n_expert, p.experts_range.bytes)) {
+            err = "experts.layout: bad line '" + line + "' (or its experts run past the experts section)";
             return false;
         }
         p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};

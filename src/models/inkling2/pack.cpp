@@ -40,6 +40,7 @@ std::vector<Visit> loop_visits(int layers, int start, int end, int passes) {
 
 bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (!p.file.open(path, err) || !p.file.load_meta(err)) return false;
+    p.tensors.clear();
     const Json& meta = p.file.meta();
     const Json* arch = meta.get("arch");
     if (!arch || !arch->is_string() || arch->s != "inkling2") {

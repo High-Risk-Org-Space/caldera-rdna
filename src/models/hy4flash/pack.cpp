@@ -1,6 +1,8 @@
 // src/models/hy4flash/pack.cpp - reads the Hy4-flash pack's meta section.
 #include "models/hy4flash/pack.hpp"
 
+#include "basalt/model/pack_json.hpp"
+
 #include <cstdlib>
 #include <sstream>
 
@@ -8,6 +10,7 @@ namespace basalt::models::hy4flash {
 namespace {
 
 using core::Json;
+namespace pack_json = basalt::model::pack_json;
 
 double num_or(const Json* j, double d) { return j && j->is_number() ? j->num() : d; }
 
@@ -30,29 +33,6 @@ std::vector<bool> bools(const Json* j) {
     if (j && j->is_array())
         for (const Json& x : j->items) v.push_back(x.is_number() ? x.num() != 0 : x.b);
     return v;
-}
-
-// The meta parser keeps only the head of long arrays; the Engram token map (one entry per vocabulary id) is read from
-// the raw text.
-bool read_int_array(const std::string& text, const char* key, std::vector<int32_t>& out) {
-    const std::string needle = std::string("\"") + key + "\"";
-    size_t p = text.find(needle);
-    if (p == std::string::npos) return false;
-    p = text.find('[', p);
-    if (p == std::string::npos) return false;
-    ++p;
-    out.clear();
-    const char* s = text.c_str();
-    while (p < text.size()) {
-        while (p < text.size() && (s[p] == ' ' || s[p] == ',' || s[p] == '\n')) ++p;
-        if (p >= text.size() || s[p] == ']') break;
-        char* end = nullptr;
-        const long long v = std::strtoll(s + p, &end, 10);
-        if (end == s + p) return false;
-        out.push_back((int32_t) v);
-        p = (size_t) (end - s);
-    }
-    return !out.empty();
 }
 
 }  // namespace
@@ -108,9 +88,11 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.indexed = bools(gj->get("attention.indexer.types"));
     for (double d : numbers(gj->get("swiglu_clamp_exp"))) g.clamp_exp.push_back((float) d);
     if (const Json* kv = meta.get("gguf_kv"))
-        if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
+        if (const Json* t = kv->get("tokenizer.ggml.tokens"))
+            g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;
     if (g.n_vocab == 0) g.n_vocab = u("vocab_size");
-    if (g.n_layers <= 0 || g.n_embd <= 0 || g.n_embd % 32 != 0 || g.n_vocab <= 0 || g.n_expert <= 0 ||
+    if (g.n_layers <= 0 || g.n_layers > 1024 || g.n_embd <= 0 || g.n_embd > 65536 || g.n_embd % 32 != 0 ||
+        g.n_vocab <= 0 || g.n_vocab > 4194304 || g.n_expert <= 0 ||
         g.n_dense < 0 || g.n_dense >= g.n_layers || (g.n_dense > 0 && g.n_ff <= 0) || g.q_lora <= 0 ||
         g.n_used <= 0 || g.n_used > g.n_expert || g.window <= 0 ||
         (int) g.heads.size() < g.n_layers || (int) g.swa.size() < g.n_layers || (int) g.indexed.size() < g.n_layers) {
@@ -150,26 +132,16 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     }
 
     p.vision = p.file.range("vision/mmproj");
+    p.tensors.clear();
     for (const auto& [name, t] : tj->members) {
+        pack_json::TensorRange tr;
+        if (!pack_json::tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = (int) num_or(t.get("type_id"), 0);
-        if (const Json* sh = t.get("shape"))
-            for (const Json& d : sh->items) r.shape.push_back(d.u64());
-        r.bytes = (uint64_t) num_or(t.get("bytes"), 0);
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
-        const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
-        const Json* off = t.get("offset");
-        if (!off || !off->is_number() || off->neg) {
-            err = path + ": tensor " + name + " has no offset";
-            return false;
-        }
-        r.offset = sec->offset + off->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -188,8 +160,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             long long l, gu, d, up = -1;
             unsigned long long off, by;
             if (!(ls >> l >> gu >> d >> off >> by) || l < g.n_dense || l >= g.n_layers || by == 0 ||
-                p.experts[(size_t) l].present || (version >= 7 && !(ls >> up))) {
-                err = "experts.layout: bad line '" + line + "'";
+                p.experts[(size_t) l].present || (version >= 7 && !(ls >> up)) ||
+                !pack_json::expert_region_in_section(off, by, (uint64_t) g.n_expert, p.experts_range.bytes)) {
+                err = "experts.layout: bad line '" + line + "' (or its experts run past the experts section)";
                 return false;
             }
             if (version >= 7 && up != gu) {   // v7: the up rows' type; this model's kernels take one gate/up type
@@ -211,15 +184,16 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         const Json* sj = ej->get("section");
         const core::ModelFile::Section* sec = p.file.find(sj && sj->is_string() ? sj->s : "engram");
         const Json *rj = ej->get("rows"), *rbj = ej->get("row_bytes"), *rvj = ej->get("row_values");
-        if (!sec || num_or(ej->get("type_id"), 0) != 43 || !rj || !rj->is_number() || rj->neg ||
-            !rbj || !rbj->is_number() || rbj->neg || !rvj || !rvj->is_number() || rvj->neg) {
+        uint64_t rows_u = 0, rb_u = 0, rv_u = 0;
+        if (!sec || num_or(ej->get("type_id"), 0) != 43 || !pack_json::nonneg_int(rj, rows_u) ||
+            !pack_json::nonneg_int(rbj, rb_u) || !pack_json::nonneg_int(rvj, rv_u)) {
             err = path + ": meta.engram has no section, missing table geometry, or is not F8_E4M3 rows";
             return false;
         }
         e.present = true;
         e.file_offset = sec->offset;
-        e.rows = rj->u64();
-        const uint64_t rb = rbj->u64(), rv = rvj->u64();
+        e.rows = rows_u;
+        const uint64_t rb = rb_u, rv = rv_u;
         e.row_bytes = (uint32_t) rb;
         e.row_values = (int) rv;
         for (double d : numbers(ej->get("ple.layers"))) e.layers.push_back((int) d);
@@ -230,7 +204,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         e.primes = unsigneds(ej->get("ple.head_vocab_sizes"));
         e.offsets = unsigneds(ej->get("ple.head_offsets"));
         const size_t ne = e.layers.size();
-        if (e.rows == 0 || rv == 0 || rv > (uint64_t) g.n_embd || rb != rv ||
+        if (e.rows == 0 || rv == 0 || rv > (uint64_t) g.n_embd || rb != rv || e.rows > sec->bytes / rb ||
             e.n_gram < 2 || e.n_gram > 3 || e.n_head <= 0 || e.n_head > g.n_embd ||
             (int64_t) e.n_cols() * e.row_values > g.n_embd ||
             e.mult.size() != ne * (size_t) e.n_gram ||
@@ -252,8 +226,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         }
         std::vector<uint8_t> raw;
         if (!p.file.read("meta", raw, err)) return false;
-        if (!read_int_array(std::string(raw.begin(), raw.end()), "hy_v4_flash.engram.token_map", e.token_map) ||
-            e.pad_token_id < 0 || (size_t) e.pad_token_id >= e.token_map.size()) {
+        if (!pack_json::int_array(std::string(raw.begin(), raw.end()), "hy_v4_flash.engram.token_map", e.token_map) ||
+            e.token_map.size() < (size_t) g.n_vocab || e.pad_token_id < 0 ||
+            (size_t) e.pad_token_id >= e.token_map.size()) {
             err = path + ": the Engram token map is missing";
             return false;
         }
