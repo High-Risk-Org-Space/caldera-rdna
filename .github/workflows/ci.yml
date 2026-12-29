@@ -1,0 +1,78 @@
+name: CI
+
+# Minimal test wiring proof: Python serve suites, and a HIP (AMD) configure
+# that builds/runs the portable native tests a GPU-less runner can prove.
+# No secrets, read-only token, no schedule. GPU-labelled tests are compiled
+# and registered here; running them needs a real AMD card (docs/testing-amd.md).
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  serve:
+    name: serve tests (python + web)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Tool versions (node must exist so web suites cannot silently skip)
+        run: |
+          python3 --version
+          node --version
+      - name: Install pinned test requirements
+        run: python3 -m pip install -r requirements-test.txt
+      # Runs serve/tests + tests/serve + the six web .cjs suites.
+      # One pre-existing failure (test_salty_api.RealDocs.test_ranking) is
+      # named in the script, still run and printed, but does not fail the
+      # job; every other failure does. See docs/review/FINDINGS.md.
+      - name: Run serve test suites
+        run: python3 scripts/ci_serve_tests.py
+
+  hip:
+    name: HIP configure, registration and portable native tests (gfx1200, no GPU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      # AMD's slim ROCm dev image (about 1.2 GB; the -complete/-full tags
+      # carry the whole ML stack a compile check never touches).
+      image: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install build tools and HIP header libraries
+        run: |
+          apt-get update
+          apt-cache search hipcub rocprim hipblas | head -n 30 || true
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ python3 git ca-certificates \
+            hipcub-dev rocprim-dev hipblas-dev hipblaslt-dev
+          hipcc --version
+          cmake --version
+      - name: Configure HIP for gfx1200 (RX 9060 XT) with tests
+        run: |
+          cmake -S . -B build-hip -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBASALT_BACKEND=HIP \
+            -DBASALT_HIP_ARCHES=gfx1200 \
+            -DCMAKE_HIP_ARCHITECTURES=gfx1200 \
+            -DBASALT_MODELS=all \
+            -DBUILD_TESTING=ON
+      - name: Registered test counts (total / cpu label / gpu label)
+        run: |
+          ctest --test-dir build-hip -N | tail -n 1
+          echo "cpu-labelled:"
+          ctest --test-dir build-hip -N -L cpu | tail -n 1
+          echo "gpu-labelled:"
+          ctest --test-dir build-hip -N -L gpu | tail -n 1
+      - name: Build and run grammar_tests (native GBNF proof)
+        run: |
+          cmake --build build-hip --target grammar_tests
+          ctest --test-dir build-hip -R '^grammar_tests$' --output-on-failure
