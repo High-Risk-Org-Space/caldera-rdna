@@ -73,14 +73,14 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
 5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B).
-6. GBNF parser recursion/expansion DoS from request grammar. Status 2026-12-29: fixed in PR #10 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/10) — request GBNF capped at 64 KiB, 256 nested groups, 4096 rules and an estimated 1,048,576 expanded rule elements (`serve/api/grammar.py` `check_gbnf`, regression test `serve/tests/test_gbnf_bounds.py`); native parser backstop caps (256 depth, 100,000 rules, 16,777,216 elements, repetition charged the elements copied) with cases in `tests/program/grammar_test.cpp`, native compile/run proof pending test wiring (item 10).
+6. GBNF parser recursion/expansion DoS from request grammar. Status 2026-12-29: fixed in PR #10 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/10) — request GBNF capped at 64 KiB, 256 nested groups, 4096 rules and an estimated 1,048,576 expanded rule elements (`serve/api/grammar.py` `check_gbnf`, regression test `serve/tests/test_gbnf_bounds.py`); native parser backstop caps (256 depth, 100,000 rules, 16,777,216 elements, repetition charged the elements copied) with cases in `tests/program/grammar_test.cpp`; native compile/run proof landed with test wiring (item 10, PR #11: `grammar_tests` built and passed in the HIP CI job).
 7. weight_map traversal + delete; trust_remote_code in converters.
 8. deepseek41 KV restore OOB device write from oversized parked conversation.
 9. Kernel arch-dispatch caching across mixed gfx11+gfx12 devices; unguarded
    device index into [64] arrays; expert ids as unchecked smem atomic indices.
 10. Test wiring: make HIP actually build/run the portable suite, kill
     skip-as-pass, register orphan suites — otherwise fixes above can't be
-    proven on AMD.
+    proven on AMD. Status 2026-12-29: fixed in PR #11 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/11) — `SKIP_RETURN_CODE 77` set unconditionally by the registration helpers and whole-test skip paths return 77 instead of 0; portable/cpu-labelled tests re-registered for HIP (registration in a gfx1200/all-models HIP configure: 296 total, 168 cpu / 128 gpu before, 358 total, 189 cpu / 169 gpu after); orphan suites registered (`qwen4exp_dflash2_vocab_test`, pack-gated prompt cancel/yield/cache-resume + DeepSeek admission, opt-in DMTP parity, web `.cjs` + `tests/serve` via `scripts/ci_serve_tests.py`); one read-only SHA-pinned CI workflow (serve suites + HIP compile/registration in AMD's ROCm container, cpu-labelled subset run, gpu tests verified Skipped on a GPU-less runner). Remaining CUDA-only tests are listed with reasons in `docs/testing-amd.md` (including `narrow_bf16_parity` PTX asm and `hc_fp8_mix_ref_parity` HIP-excluded internal symbols, both found by CI). Proof limits: CI has no AMD GPU, so gpu-labelled tests are compile/registration-proven only, not run on AMD; serve suite has one known pre-existing failure (`test_salty_api.RealDocs.test_ranking`) named in the runner and still reported.
 
 ## Recommended fix order
 
