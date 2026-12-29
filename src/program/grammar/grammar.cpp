@@ -222,6 +222,7 @@ private:
     const char* src_ = nullptr;
     int depth_ = 0;
     size_t elements_ = 0;
+    size_t open_elements_ = 0;   // elements in ancestor rules still being built, not yet set
 
     std::string name_of(uint32_t id) const {
         for (const auto& kv : ids) if (kv.second == id) return kv.first;
@@ -395,7 +396,7 @@ private:
             if (total > 1 && total > kMaxRepetition / (std::max<uint64_t>)(1, charged))
                 throw std::runtime_error("repetition is too large");
             uint64_t copies = (no_max ? min_t + 1 : max_t);
-            if (elements_ + rule.size() + copies * (uint64_t) prev.size() > kMaxGrammarElements)
+            if (elements_ + open_elements_ + rule.size() + copies * (uint64_t) prev.size() > kMaxGrammarElements)
                 throw std::runtime_error("grammar expands to too many rule elements");
             if (min_t == 0) {
                 rule.resize(last_start);
@@ -419,7 +420,7 @@ private:
         };
 
         while (*pos) {
-            if (elements_ + rule.size() > kMaxGrammarElements)
+            if (elements_ + open_elements_ + rule.size() > kMaxGrammarElements)
                 throw std::runtime_error("grammar expands to too many rule elements");
             if (*pos == '"') {
                 ++pos;
@@ -430,7 +431,7 @@ private:
                     auto c = character(pos);
                     pos = c.second;
                     rule.push_back({ElemType::Char, c.first});
-                    if (elements_ + rule.size() > kMaxGrammarElements)
+                    if (elements_ + open_elements_ + rule.size() > kMaxGrammarElements)
                         throw std::runtime_error("grammar expands to too many rule elements");
                 }
                 pos = space(pos + 1, nested);
@@ -454,7 +455,7 @@ private:
                         pos = hi.second;
                         rule.push_back({ElemType::CharRngUpper, hi.first});
                     }
-                    if (elements_ + rule.size() > kMaxGrammarElements)
+                    if (elements_ + open_elements_ + rule.size() > kMaxGrammarElements)
                         throw std::runtime_error("grammar expands to too many rule elements");
                 }
                 pos = space(pos + 1, nested);
@@ -481,7 +482,9 @@ private:
                 pos = space(pos + 1, true);
                 size_t before = ids.size();
                 uint32_t sub = fresh(rule_name);
+                open_elements_ += rule.size();
                 pos = alternates(pos, rule_name, sub, true);
+                open_elements_ -= rule.size();
                 --depth_;
                 n_prev = (std::max<uint64_t>)(1, ids.size() - before);
                 last_start = rule.size();

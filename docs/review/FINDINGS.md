@@ -73,7 +73,7 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
 5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B).
-6. GBNF parser recursion/expansion DoS from request grammar.
+6. GBNF parser recursion/expansion DoS from request grammar. Status 2026-12-29: fixed in PR #10 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/10) — request GBNF capped at 64 KiB, 256 nested groups, 4096 rules and an estimated 1,048,576 expanded rule elements (`serve/api/grammar.py` `check_gbnf`, regression test `serve/tests/test_gbnf_bounds.py`); native parser backstop caps (256 depth, 100,000 rules, 16,777,216 elements, repetition charged the elements copied) with cases in `tests/program/grammar_test.cpp`, native compile/run proof pending test wiring (item 10).
 7. weight_map traversal + delete; trust_remote_code in converters.
 8. deepseek41 KV restore OOB device write from oversized parked conversation.
 9. Kernel arch-dispatch caching across mixed gfx11+gfx12 devices; unguarded
