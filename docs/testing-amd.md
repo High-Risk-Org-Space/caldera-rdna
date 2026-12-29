@@ -91,6 +91,22 @@ silently skip). One pre-existing failure,
 script: it still runs and is printed as a known failure, but does not
 fail the job. Every other failure does.
 
+## Malformed-pack characterization tests
+
+`glm5next_malformed_pack_test`, `museglimmer_malformed_pack_test`,
+`qwen35_malformed_pack_test` and `inkling2_malformed_pack_test` are
+cpu-labelled, need no pack and no GPU, and are built and run by the HIP CI
+job (they are in its named target list). Each feeds synthetic malformed
+packs (truncation, overflowing/duplicate offsets, bad counts, wrap-around
+sizes; `tests/common/malformed_pack.hpp`) to the family's real reader in a
+bounded child process and pins today's outcome per case - accept, clean
+rejection, crash or timeout - beside the desired clean rejection, so the
+pack-bounds fix flips expectations instead of inventing its falsifier.
+Run one directly with e.g.
+`ctest --test-dir build-hip -R malformed_pack --output-on-failure`.
+A case pinned as accept/crash is a documented defect, not a pass; the
+legitimate minimal pack in each suite must load.
+
 ## What is still CUDA-only, and why
 
 Portable synthetic and CPU-labelled tests are registered on HIP. These
