@@ -77,8 +77,15 @@ inline std::string validate_meta(const GgufFile& g) {
     }
     if (expert_ff_len(g) == 0)
         return std::string("missing or zero ") + arch->s + ".expert_feed_forward_length";
+    if (key_u(g, "block_count") > 1024) return "block_count is out of range";
+    if (key_u(g, "embedding_length") > 65536) return "embedding_length is out of range";
+    if (key_u(g, "attention.head_count") > 1024) return "attention.head_count is out of range";
+    if (expert_ff_len(g) > 262144) return "expert_feed_forward_length is out of range";
+    if (const MetaValue* t = g.get("tokenizer.ggml.tokens"); t && t->count > 4194304)
+        return "tokenizer.ggml.tokens is out of range";
     const uint64_t ne = key_u(g, "expert_count");
     const uint64_t nu = key_u(g, "expert_used_count");
+    if (ne > 4096) return "expert_count is out of range";
     if (nu > ne)
         return "invalid expert_used_count (" + std::to_string(nu) + ") > expert_count (" + std::to_string(ne) + ")";
     const uint64_t nh = key_u(g, "attention.head_count");

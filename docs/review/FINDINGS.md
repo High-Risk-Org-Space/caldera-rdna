@@ -91,10 +91,21 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    museglimmer heads/embedding, inkling2 loop.count and dspark/dflash2 completeness, qwen35 meta counts).
    All 135 cases in the four suites are now at the desired outcome (0 not yet desired; legitimate and
    STQ packs still load). Remaining families (hy4flash, mistral5, gemma4, nemotron_h, ernie55, deepseek41
-   verification, qwen4exp PLE) follow in the same step.
+   verification, qwen4exp PLE) follow in the same step. Status update 2026-12-29 (pack-bounds step 2,
+   second group): hy4flash, mistral5, gemma4, nemotron_h and ernie55 moved onto the same shared helper
+   (ernie55 keeps its reader, with the same checks), deepseek41 verified onto it, geometry counts capped,
+   nemotron_h's MoE experts_layout now required and bound, hy4flash Engram rows/token-map bound; six new
+   malformed-pack suites (164 cases, 0 not yet desired, legitimate packs load) join the four above.
+   Status update 2026-12-29 (pack-bounds step 2, third group): the GGUF reader refuses tensors whose
+   stated extent leaves the data section, duplicate metadata keys and non-power-of-two alignment, and
+   `elements()` returns 0 on a wrapping shape; llama_qwen3/qwen3_moe meta counts capped like qwen35.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
-5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B).
+5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B). Status 2026-12-29
+   (pack-bounds step 2): `PleTable::open`'s need/offset arithmetic is checked, pack-stated hash constants
+   are validated (`ple_consts_error`: zero head vocab and offset+vocab wrapping uint32 refused at meta
+   read, table open and device-gather setup, which also refuses an unknown fmt / EXL3 rate), and
+   `ngram_rows` no longer divides by a zero vocab. Proof limits: cpu tests only; no AMD GPU runtime proof.
 6. GBNF parser recursion/expansion DoS from request grammar. Status 2026-12-29: fixed in PR #10 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/10) — request GBNF capped at 64 KiB, 256 nested groups, 4096 rules and an estimated 1,048,576 expanded rule elements (`serve/api/grammar.py` `check_gbnf`, regression test `serve/tests/test_gbnf_bounds.py`); native parser backstop caps (256 depth, 100,000 rules, 16,777,216 elements, repetition charged the elements copied) with cases in `tests/program/grammar_test.cpp`; native compile/run proof landed with test wiring (item 10, PR #11: `grammar_tests` built and passed in the HIP CI job).
 7. weight_map traversal + delete; trust_remote_code in converters.
 8. deepseek41 KV restore OOB device write from oversized parked conversation.

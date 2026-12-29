@@ -313,10 +313,15 @@ struct TensorInfo {
     std::vector<uint64_t> shape; // GGUF order: dim 0 varies fastest
     uint32_t type = 0;
     uint64_t offset = 0;
+    /// Element count; 0 when a dimension is 0 or the product overflows (matching tensor_payload_bytes,
+    /// so a wrapped count can never size a copy smaller than the payload it reads).
     uint64_t elements() const {
         uint64_t n = 1;
-        for (auto d : shape) n *= d;
-        return n;
+        for (auto d : shape) {
+            if (d == 0 || n > (std::numeric_limits<uint64_t>::max)() / d) return 0;
+            n *= d;
+        }
+        return shape.empty() ? 0 : n;
     }
     const char* type_name() const { return ggml_type_name(type); }
 };
@@ -489,6 +494,9 @@ inline void gguf_register_virtual(const std::string& path, std::shared_ptr<const
     gguf_virtual_registry()[path] = std::move(v);
 }
 
+/// Bytes of a tensor's payload from its shape and block geometry; 0 when unknown or overflowing (defined below).
+inline uint64_t tensor_payload_bytes(const TensorInfo& t);
+
 class GgufFile {
 public:
     explicit GgufFile(const std::string& path) : path_(path) {
@@ -581,7 +589,8 @@ private:
         for (uint64_t i = 0; i < n_kv; ++i) {
             std::string key = c.str();
             MetaType t = (MetaType)c.read<uint32_t>();
-            meta_.emplace(std::move(key), read_value(c, t));
+            if (!meta_.emplace(key, read_value(c, t)).second)
+                throw std::runtime_error("GGUF: duplicate metadata key '" + key + "' in " + path_);
         }
         if (n_tensors > (size_ - c.pos()) / 32)
             throw std::runtime_error("GGUF: unexpected end of file in tensor directory");
@@ -609,6 +618,8 @@ private:
             }
             if (a->u) align = a->u;
         }
+        if (align == 0 || align > (1ull << 21) || (align & (align - 1)) != 0)
+            throw std::runtime_error("GGUF: invalid general.alignment " + std::to_string(align));
         alignment_ = align;
         const uint64_t pos = c.pos();
         const uint64_t rem = pos % align;
@@ -616,6 +627,22 @@ private:
             throw std::runtime_error("GGUF: data section starts past EOF");
         data_start_ = rem == 0 ? pos : pos + (align - rem);
         if (data_start_ > size_) throw std::runtime_error("GGUF: data section starts past EOF");
+        // Every tensor's stated extent must lie in the data section: an offset past it (or a shape whose
+        // payload wraps) is refused at open, not discovered by a later copy. Unknown types carry no
+        // payload size here, so only their offset is bound; known types bind offset+payload.
+        const uint64_t payload = size_ - data_start_;
+        for (const TensorInfo& t : tensors_) {
+            if (t.offset > payload)
+                throw std::runtime_error("GGUF: tensor '" + t.name + "' lies outside the data section of " + path_);
+            int be = 0, bb = 0;
+            if (block_geometry(t.type, be, bb)) {
+                const uint64_t bytes = tensor_payload_bytes(t);
+                if (bytes == 0 || bytes > payload - t.offset)
+                    throw std::runtime_error("GGUF: tensor '" + t.name + "' lies outside the data section of " + path_);
+            } else if (t.elements() == 0) {
+                throw std::runtime_error("GGUF: tensor '" + t.name + "' has an invalid shape in " + path_);
+            }
+        }
     }
 
     std::string path_;

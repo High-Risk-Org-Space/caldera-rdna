@@ -87,6 +87,19 @@ PleConsts ple_artifact_consts();
 /// `ple.eos_token_id` when it names one),
 /// which are the n-gram hash of that model: another config hashes into another table. Empty string on success.
 std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out);
+/// Why these constants cannot hash at all: a zero head vocab (the modulo's divisor), or offset+vocab
+/// wrapping past uint32 row indices into a valid-looking row. Empty when they can. (Rows past a given
+/// table read as zeros by design, so the table's size is not part of this.)
+inline std::string ple_consts_error(const PleConsts& c) {
+    for (int h = 0; h < PLE_N_HEADS; ++h) {
+        if (c.vocab[h] == 0)
+            return "ple head " + std::to_string(h) + " has a zero vocab size (the hash's modulo divisor)";
+        // the row index is uint32: offset+vocab must fit it without wrapping into a valid-looking row
+        if (c.offset[h] > UINT32_MAX || c.vocab[h] > (uint64_t) UINT32_MAX - c.offset[h])
+            return "ple head " + std::to_string(h) + "'s offset+vocab wraps the row index";
+    }
+    return {};
+}
 
 /// `mixed_n = (ctx[0]*m[0]) ^ (ctx[1]*m[1]) ^ ... ^ (ctx[n-1]*m[n-1])` in uint64.
 ///

@@ -191,6 +191,52 @@ int main() {
             expect_reject(b, "negative signed general.alignment rejected");
         }
     }
+    {
+        // Pack bounds: a tensor's stated extent must lie in the data section, duplicate keys are refused,
+        // and a wrapping shape reports no elements instead of a small count.
+        auto expect_reject = [&](const std::vector<uint8_t>& raw, const char* label) {
+            const auto path = std::filesystem::temp_directory_path() / "gguf_reader_bad_test.gguf";
+            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(raw.data()), (std::streamsize) raw.size());
+            bool rejected = false;
+            try {
+                basalt::GgufFile g(path.string());
+            } catch (const std::runtime_error&) {
+                rejected = true;
+            }
+            std::filesystem::remove(path);
+            check(rejected, label);
+        };
+        auto one_tensor = [&](uint64_t dim0, uint64_t dim1, uint64_t offset) {
+            std::vector<uint8_t> b;
+            put<uint32_t>(b, 0x46554747u); put<uint32_t>(b, 3);
+            put<uint64_t>(b, 1); put<uint64_t>(b, 0);
+            put_str(b, "blk.0.w");
+            put<uint32_t>(b, 2); put<uint64_t>(b, dim0); put<uint64_t>(b, dim1);
+            put<uint32_t>(b, 0);  // F32
+            put<uint64_t>(b, offset);
+            b.resize((b.size() + 31) / 32 * 32 + 64, 0);
+            return b;
+        };
+        expect_reject(one_tensor(8, 1, 4096), "tensor offset past the data section rejected");
+        expect_reject(one_tensor(1ull << 32, 1ull << 32, 0), "tensor shape [2^32, 2^32] (wrapping elements) rejected");
+        expect_reject(one_tensor(0, 8, 0), "tensor shape with a zero dimension rejected");
+        expect_reject(one_tensor(8, 1, ~0ull), "tensor offset 2^64-1 rejected");
+        {   // duplicate metadata key: first-match would silently win
+            std::vector<uint8_t> b;
+            put<uint32_t>(b, 0x46554747u); put<uint32_t>(b, 3);
+            put<uint64_t>(b, 0); put<uint64_t>(b, 2);
+            put_str(b, "general.architecture"); put<uint32_t>(b, (uint32_t) basalt::MetaType::STRING); put_str(b, "llama");
+            put_str(b, "general.architecture"); put<uint32_t>(b, (uint32_t) basalt::MetaType::STRING); put_str(b, "qwen3");
+            b.resize((b.size() + 31) / 32 * 32, 0);
+            expect_reject(b, "duplicate metadata key rejected");
+        }
+        basalt::TensorInfo wrap;
+        wrap.shape = {1ull << 32, 1ull << 32};
+        check(wrap.elements() == 0, "elements() of [2^32, 2^32] is 0, not a wrapped 0-size copy");
+        basalt::TensorInfo ok;
+        ok.shape = {8, 4};
+        check(ok.elements() == 32, "elements() of [8, 4] is 32");
+    }
     std::printf(g_fail ? "gguf_reader_test: %d FAILED\n" : "gguf_reader_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
