@@ -41,10 +41,10 @@
 namespace {
 bool fail_event_sync = false;
 const void* plan_staging = nullptr;   // the meta block quantize_q8_1_rows_copy would copy to the card
-int checks = 0;
+int checks = 0, failures = 0;
 void check(bool ok, const std::string& what) {
     ++checks;
-    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what.c_str()); std::exit(1); }
+    if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what.c_str()); ++failures; }   // keep going: both criticals report
 }
 uintptr_t next_handle = 0x1000;
 }  // namespace
@@ -278,6 +278,6 @@ void test_tier_land_failure() {
 int main() {
     test_peer_raise_abort();
     test_tier_land_failure();
-    std::printf("land_failure_test: %d checks passed\n", checks);
-    return 0;
+    std::printf("land_failure_test: %d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
 }
