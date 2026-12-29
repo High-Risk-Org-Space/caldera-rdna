@@ -111,7 +111,12 @@ if(BUILD_TESTING)
   add_executable(vision_cpu_parity ${VISION_ROOT}/tests/vision/cpu_parity.cpp)
   target_link_libraries(vision_cpu_parity PRIVATE vision_core)
   if(BASALT_BACKEND STREQUAL "HIP")
-    set_source_files_properties(${VISION_ROOT}/tests/vision/cuda_parity.cu PROPERTIES LANGUAGE HIP)
+    # The parity .cpp files include vision_kernels.cuh, whose __half/__nv_bfloat16
+    # types exist only under __HIPCC__ on HIP, so compile them as HIP too.
+    set_source_files_properties(${VISION_ROOT}/tests/vision/cuda_parity.cu
+      ${VISION_ROOT}/tests/vision/hy4_encoder_parity.cpp
+      ${VISION_ROOT}/tests/vision/cls_encoder_parity.cpp
+      ${VISION_ROOT}/tests/vision/pool_encoder_parity.cpp PROPERTIES LANGUAGE HIP)
   endif()
   add_executable(vision_cuda_parity ${VISION_ROOT}/tests/vision/cuda_parity.cu)
   target_link_libraries(vision_cuda_parity PRIVATE vision_cuda)
