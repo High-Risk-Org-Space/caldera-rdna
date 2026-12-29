@@ -26,6 +26,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: Async D2H copies can still be writing host bytes while pending()/finish() report nothing, so caller may free/reuse the destination.
 - Fix: Track pending with a bool separate from key; reject null key or make finish wait whenever a save was queued.
+- Status 2026-12-29: fixed in PR #17 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/17) — in-flight tracked separately from the key (`in_flight()`), and a null-key save is made at once so its bytes have landed on return; `pending()` is null exactly when nothing is writing the host bytes. Falsifier `checkpoint_deferral_test` (cpu-labelled, host fault injection: queued copies land only on synchronize) passes in HIP CI (run 52496530111); null-key case added to gpu `checkpoint_transfer_test`. AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 2. [Critical] ExpertCache::admit can admit into shrunk unmapped tail
 
@@ -130,6 +131,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: cudaEventSynchronize result is discarded and pending cleared; next read can overwrite staging while H2D copy still reads it.
 - Fix: Propagate sync failure and do not reuse slot; also check event record that marks slot pending.
+- Status 2026-12-29: fixed in PR #17 — a failed staging-event synchronize fails the run and the slot stays pending (never reused); a failed event record fails the run instead of marking the slot pending on a stale event. Falsifier `loader_staging_test` (cpu-labelled, injected event sync/record failures; no copy queued from the unguarded slot) passes in HIP CI (run 52496530111). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 6. [Critical] ExpertTier applies residency after failed land sync
 
@@ -176,6 +178,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 - Fix: Stop/join advise worker at start of close() and before any state reset in open().
 
 - Unverified: Unverified: exact test — open source, queue advise_pairs, call close()/open() repeatedly under TSan/ASan and check no race/UAF.
+- Status 2026-12-29: fixed in PR #17 — `close()` stops/joins the advise worker before any state it reads is reset, and `advise_cpu` recreates it after reopen (mutex-guarded creation/enqueue replacing the one-shot `call_once`, which could not restart). Host close/reopen cycles in `file_expert_landed_test` pass in HIP CI (run 52496530111). The race itself is TSan-unproven: exact command in docs/testing-amd.md.
 
 ## 8. [Critical] Complement marked ready before reads land; after-reads callback captures this
 
@@ -210,6 +213,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: blob() can expose uninitialized arena bytes; LoadPlan callback can UAF if source closes/dies or plan runs late.
 - Fix: Set ready only in finish/pin step after reads; tie callback lifetime to source ownership or cancel on close.
+- Status 2026-12-29: fixed in PR #17 — `complement_ready()` (laid out, landing addresses valid for queueing) split from `complement_landed()` (reads landed): `blob()`/`resident_blob()`/`copy_blob()` serve the file until landed, `landing_blob()` names the landing address for queued copies, swaps/homes/spares/top-up/unpin require landed, and the after-reads step holds a weak lifetime token plus a generation counter so it fails after close/destruction instead of dereferencing a dead source. The queued reads themselves still write the arena directly, so the plan must be run or discarded before `close()` (documented in the header). Host cases in `file_expert_landed_test` pass in HIP CI (run 52496530111). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 9. [Critical] Spare places can be landed/returned twice and alias experts
 

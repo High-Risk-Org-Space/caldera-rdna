@@ -68,6 +68,15 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 1. Engine core criticals (batch 3a): deferred-save UAF, ExpertCache admit into
    shrunk tail, PeerExperts raise on failed plan, staging-slot reuse after
    failed sync — memory corruption / wrong experts on plausible paths.
+   Status 2026-12-29 (phase 2 step 4, group A): #1 deferred-save, #5 staging-slot
+   reuse, #7 advise-worker close/open and #8 complement-ready-before-landed
+   fixed in PR #17 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/17)
+   with cpu-labelled falsifiers executing in HIP CI (`checkpoint_deferral_test`,
+   `loader_staging_test`, `file_expert_landed_test`; registration 373 total
+   200 cpu/173 gpu before, 376 total 203 cpu/173 gpu after, CI run 52496530111).
+   #2/#3/#4/#6/#9 remain (groups B/C). Proof limits: no AMD GPU in CI, so these
+   are cpu/compile-proven only; AMD runtime commands in docs/testing-amd.md, and
+   #7's race proof needs the TSan run recorded there.
 2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.
 3. Pack offset/bytes section bounds across model families (theme 1). Status 2026-12-29: falsifier
    infrastructure landed first in PR #12 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/12) (batch 7 native-tests-A F9) - synthetic malformed-pack builders

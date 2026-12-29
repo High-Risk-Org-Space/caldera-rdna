@@ -189,6 +189,28 @@ needs a real AMD card, so they are not AMD-runtime-proven yet.
   reference code instead of duplicating it. Until then HIP keeps the
   invariance-only `hc_fp8_mix_parity`, which has no CPU oracle.
 
+## Engine-core criticals group A (PR #17): runtime-unproven parts
+
+The #1/#5/#7/#8 fixes are cpu/compile-proven in CI only. On the RX 9060 XT,
+after the configure/build above, the exact runtime checks are:
+
+```bash
+# #1 null-key deferred save on real hardware (gpu-labelled; also the whole
+# checkpoint transfer suite), #5 loader device path, #8 complement landing
+ctest --test-dir build-hip --output-on-failure -R '^(checkpoint_transfer_test|loader_test|file_expert_landed_test|file_expert_source_test|file_expert_repin_test|file_expert_homes_test)$'
+```
+
+#7's race proof is a host TSan run (no GPU needed), not yet executed:
+
+```bash
+cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DBASALT_BACKEND=HIP -DBASALT_HIP_ARCHES=gfx1200 -DCMAKE_HIP_ARCHITECTURES=gfx1200 \
+  -DBASALT_MODELS=all -DBUILD_TESTING=ON \
+  -DCMAKE_CXX_FLAGS='-fsanitize=thread -g' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=thread'
+cmake --build build-tsan --parallel --target file_expert_landed_test
+./build-tsan/file_expert_landed_test
+```
+
 Registering any of these on HIP is the same re-registration pattern used
 in the HIP block at the end of `CMakeLists.txt`, once it compiles under
 HIP and its skip path returns 77.
