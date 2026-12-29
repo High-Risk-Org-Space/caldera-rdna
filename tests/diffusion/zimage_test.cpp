@@ -209,7 +209,8 @@ void test_gpu_dit_and_vae() {
     std::vector<uint8_t> png;
     check(pipe.generate_png(42, 8, 8, 8, d_cap, text_len, png, nullptr), "ZImagePipeline::generate_png");
     check(png.size() > 24, "PNG non-empty");
-    check(png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature");
+    if (png.size() > 24)
+        check(png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature");
 
     (void) cudaFree(d_cap);
 }
@@ -218,6 +219,12 @@ void test_gpu_dit_and_vae() {
 
 int main() {
     test_config_and_patchify();
+    if (g_fail != 0) return 1;
+    int n_dev = 0;
+    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        std::printf("zimage_test: CPU checks passed, GPU section SKIPPED (no device)\n");
+        return 77;
+    }
     test_gpu_dit_and_vae();
     if (g_fail == 0) {
         std::printf("zimage_test: all checks passed\n");

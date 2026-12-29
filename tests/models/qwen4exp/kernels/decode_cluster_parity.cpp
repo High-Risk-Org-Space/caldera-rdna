@@ -11,7 +11,7 @@
 // from below the selection width (the identity) to the kernel's reach (65,535 blocks a CTA), every tail weight
 // (n_kv mod 4), 1-16 queries; and one CUDA graph that captures both cluster launches, replayed with new inputs.
 //
-//   decode_cluster_parity --selftest     parity (exit 0 = identical everywhere); skipped (exit 0) without cluster support
+//   decode_cluster_parity --selftest     parity (exit 0 = identical everywhere); skipped (exit 77) without cluster support
 //   decode_cluster_parity --bench        per-call times, old vs new, at 32K / 128K / 262K
 //
 // The one-CTA references are qsa_block_topk_ref and the one-block greedy kernel (greedy_one_block).
@@ -389,7 +389,7 @@ int main(int argc, char** argv) {
     const int gfails = run_graph_case(rng);
     if (gfails < 0) {
         std::printf("SKIP: no thread-block clusters on this card / build (compute capability %d)\n", major);
-        return 0;
+        return 77;
     }
     if (do_bench) return bench();
     int fails = 0, cases = 0;

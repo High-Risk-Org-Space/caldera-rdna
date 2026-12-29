@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
     }
     if (!cpu::cpu_avx2_ok()) {
         std::printf("CPU lacks AVX2: pool_shared_test SKIPPED\n");
-        return 0;
+        return 77;
     }
     cpu::NativeFmt fmt;
     std::string err;

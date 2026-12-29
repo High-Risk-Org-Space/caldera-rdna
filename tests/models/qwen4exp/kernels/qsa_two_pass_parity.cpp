@@ -333,7 +333,7 @@ int main(int argc, char** argv) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
         std::printf("SKIP: no CUDA device\n");
-        return 0;
+        return 77;
     }
     {   // the 3xTF32 scorer is the reference: without it there is nothing to compare
         const auto s = k::qsa_real_shapes();
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
         release(d);
         if (!tc) {
             std::printf("SKIP: the 3xTF32 scorer does not run on this card\n");
-            return 0;
+            return 77;
         }
     }
     if (do_bench) {

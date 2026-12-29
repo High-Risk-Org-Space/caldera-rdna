@@ -578,7 +578,7 @@ int main(int argc, char** argv) {
 
     if (!mmq::built()) {
         std::printf("glm5next_prompt_moe_parity: MMQ not built, skipping\n");
-        return 0;
+        return 77;
     }
     cudaStream_t st = nullptr;
     if (!ck(cudaStreamCreate(&st), "stream create")) return 1;

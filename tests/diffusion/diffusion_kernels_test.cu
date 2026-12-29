@@ -595,6 +595,11 @@ void test_png_encoder() {
 }  // namespace
 
 int main() {
+    int n_dev = 0;
+    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        std::printf("diffusion_kernels_test: SKIPPED (no device)\n");
+        return 77;
+    }
     std::printf("Running diffusion_kernels_test...\n");
     std::mt19937 rng(2026);
 

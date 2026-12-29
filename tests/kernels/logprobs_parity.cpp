@@ -145,7 +145,7 @@ int run_width(int n_vocab) {
 
 int main() {
     int n_dev = 0;
-    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) { std::printf("logprobs_parity: no GPU, skipped\n"); return 0; }
+    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) { std::printf("logprobs_parity: no GPU, skipped\n"); return 77; }
     if (run_width(151936) || run_width(129280)) return 1;
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("logprobs_parity: ok\n");
