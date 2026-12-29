@@ -2,6 +2,7 @@
 #include "models/glm5next/pack.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"   // ggml_type_name, for what a pack's experts are
+#include "basalt/model/pack_json.hpp"
 
 #include <cstdlib>
 #include <sstream>
@@ -10,8 +11,8 @@ namespace basalt::models::glm5next {
 namespace {
 
 using core::Json;
+namespace pack_json = basalt::model::pack_json;
 
-double num_or(const Json* j, double d) { return j && j->is_number() ? j->num() : d; }
 const Json* member(const Json& o, const char* k) { return o.get(k); }
 
 // A per-block float array of the geometry (the SwiGLU clamps). Absent: an empty vector, which the model reads as "no
@@ -36,8 +37,13 @@ bool clamp_array(const Json& geo, const char* key, int n, std::vector<float>& ou
 // the offsets' spacing says and what the header's `total` counts. That is also the number everything downstream
 // indexes by - the tier's places, the card's grouped kernels, the copy of one expert into a slot - so it is stored as
 // the file gives it, and a reader that wants a layer's whole region multiplies it by n_expert itself.
-bool read_expert_layout(const core::ModelFile& file, const char* section, int n_layers, int n_expert,
-                        std::vector<ExpertLayer>& out, std::string& err) {
+bool read_expert_layout(const core::ModelFile& file, const char* section, const char* experts_section,
+                        int n_layers, int n_expert, std::vector<ExpertLayer>& out, std::string& err) {
+    const core::ModelFile::Section* experts = file.find(experts_section);
+    if (!experts) {
+        err = std::string(experts_section) + ": the pack holds " + section + ", but no experts section for it";
+        return false;
+    }
     std::vector<uint8_t> text;
     if (!file.read(section, text, err)) return false;
     std::istringstream in(std::string(text.begin(), text.end()));
@@ -70,7 +76,16 @@ bool read_expert_layout(const core::ModelFile& file, const char* section, int n_
             err = std::string(section) + ": the layout has experts but the geometry has no expert count";
             return false;
         }
+        if (!pack_json::expert_region_in_section(off, by, (uint64_t) n_expert, experts->bytes)) {
+            err = std::string(section) + ": layer " + std::to_string(l) + "'s experts run past the end of " +
+                  experts_section;
+            return false;
+        }
         if ((size_t) l >= out.size()) out.resize((size_t) l + 1);
+        if (out[(size_t) l].blob_bytes != 0) {
+            err = std::string(section) + ": duplicate layer " + std::to_string(l);
+            return false;
+        }
         out[(size_t) l] = {(int) gu, (int) d, off, by};
     }
     return true;
@@ -127,7 +142,7 @@ bool read_pool_index(const core::ModelFile& file, const char* section, const cha
                   "; glm5next reads the drafter's pool tensors as fp32 rows";
             return false;
         }
-        if (ne0 <= 0 || off + bytes > s->bytes) {
+        if (ne0 <= 0 || !pack_json::range_in_section(off, bytes, s->bytes)) {
             err = std::string(section) + ": " + name + " (" + std::to_string(off) + " +" + std::to_string(bytes) +
                   ") lies outside the " + std::string(pool) + " section's " + std::to_string(s->bytes) + " bytes";
             return false;
@@ -139,7 +154,10 @@ bool read_pool_index(const core::ModelFile& file, const char* section, const cha
         if (ne1 > 0) r.shape.push_back((uint64_t) ne1);
         r.offset = s->offset + (uint64_t) off;
         r.bytes = (uint64_t) bytes;
-        out.emplace(name, std::move(r));
+        if (!out.emplace(name, std::move(r)).second) {
+            err = std::string(section) + ": duplicate tensor " + name;
+            return false;
+        }
     }
     if (version != 3) {
         err = std::string(section) + ": index version " + std::to_string(version) + ", expected 3";
@@ -217,7 +235,16 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.rms_eps = f("attention.layer_norm_rms_epsilon");
     g.context_length = (int64_t) at("context_length");
     if (const Json* kj = member(*gj, "attention.head_count_kv"); kj && kj->is_array())
-        for (const Json& x : kj->items) g.kinds.push_back((int) x.u64());
+        for (const Json& x : kj->items) {
+            uint64_t kind = 0;
+            // per block: 0 linear attention (KDA), 1 sparse MLA; anything else (a 2^64-1 casting to -1 and
+            // reading as MLA) is a pack this engine does not run
+            if (!pack_json::nonneg_int(&x, kind) || kind > 1) {
+                err = path + ": meta.geometry attention.head_count_kv holds a value that is not 0 or 1";
+                return false;
+            }
+            g.kinds.push_back((int) kind);
+        }
     else
         missing.emplace_back("attention.head_count_kv");
     if (!missing.empty()) {
@@ -250,8 +277,12 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
 
-    if (g.n_layers <= 0 || g.n_embd <= 0 || (int) g.kinds.size() != g.n_layers) {
-        err = path + ": meta.geometry is incomplete (block_count / embedding_length / attention.head_count_kv)";
+    if (g.n_layers <= 0 || g.n_layers > 1024 || g.n_embd <= 0 || g.n_embd > 65536 ||
+        (int) g.kinds.size() != g.n_layers || g.n_vocab <= 0 || g.n_vocab > 4194304 || g.n_expert <= 0 ||
+        g.n_expert > 4096 || g.n_used <= 0 || g.n_used > g.n_expert || g.nextn < 0 || g.nextn >= g.n_layers ||
+        g.leading_dense < 0 || g.leading_dense > g.n_layers) {
+        err = path + ": meta.geometry is incomplete or out of range (block_count / embedding_length / "
+                     "attention.head_count_kv / vocab_size / expert_count)";
         return false;
     }
     // What this port's kernels are: the shared router's sigmoid gate with the chosen weights renormalised, and MLA heads
@@ -284,28 +315,23 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     if (const Json* j = member(*gj, "attention.indexer.index_share_mtp"); j && j->type == Json::Type::Bool)
         g.index_share_mtp = j->b;
 
-    // tensors; offsets are relative to the section a tensor names (dense/quantized/experts per the converter)
+    // tensors; offsets are relative to the section a tensor names (dense/quantized/experts per the converter),
+    // bound against that section by the shared validation
     for (const auto& [name, t] : tj->members) {
+        pack_json::TensorRange tr;
+        if (!pack_json::tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = (int) num_or(t.get("type_id"), 0);
-        if (const Json* sh = t.get("shape"))
-            for (const Json& d : sh->items) r.shape.push_back(d.u64());
-        r.bytes = (uint64_t) num_or(t.get("bytes"), 0);
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
-        const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
-        r.offset = sec->offset + t.get("offset")->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
     // routed experts (main), then the drafter's own section
     p.experts_range = p.file.range("experts");
-    if (!read_expert_layout(p.file, "experts.layout", g.n_layers, g.n_expert, p.experts, err)) return false;
+    if (!read_expert_layout(p.file, "experts.layout", "experts", g.n_layers, g.n_expert, p.experts, err)) return false;
     p.mtp_experts_range = p.file.range("mtp/experts");
     p.mtp_dense_range = p.file.range("mtp/dense");
     // Half a drafter is a pack that was cut short: its block needs both its experts and its float pool.
@@ -316,7 +342,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         return false;
     }
     if (!p.mtp_experts_range.empty()) {
-        if (!read_expert_layout(p.file, "mtp/experts.layout", g.n_layers, g.n_expert, p.mtp_experts, err)) return false;
+        if (!read_expert_layout(p.file, "mtp/experts.layout", "mtp/experts", g.n_layers, g.n_expert, p.mtp_experts, err)) return false;
         if (!read_pool_index(p.file, "mtp/dense.index", "mtp/dense", p.mtp_tensors, err)) return false;
     }
     return true;

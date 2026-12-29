@@ -1,12 +1,14 @@
 // basalt/model/pack_json.hpp - the small readers every model's pack shares: a meta JSON array as a vector (a missing or
-// non-array node reads as empty), a number with its default, a long integer array out of the meta's raw text, and the
-// layer a tensor's name says.
+// non-array node reads as empty), a number with its default, a long integer array out of the meta's raw text, the
+// layer a tensor's name says, and the pack-bounds validation every family applies to the offsets, sizes and counts a
+// pack states (the deepseek41 pattern, shared so a family cannot drift back to trusting them).
 #pragma once
 
 #include "basalt/core/model_file.hpp"
 
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -73,6 +75,117 @@ inline int tensor_layer(const std::string& name) {
     int l = 0;
     while (i < name.size() && name[i] >= '0' && name[i] <= '9') l = l * 10 + (name[i++] - '0');
     return i < name.size() && name[i] == '.' && i > 4 ? l : -1;
+}
+
+/// A non-negative integer node (exact JSON integer, no sign, no fraction); false for anything else. Json::u64()
+/// alone ignores the sign and reads a string/float as its magnitude, so offsets and sizes go through here.
+inline bool nonneg_int(const core::Json* j, uint64_t& out) {
+    if (!j || j->type != core::Json::Type::Int || j->neg) return false;
+    out = j->u;
+    return true;
+}
+
+/// Checked a*b; false on overflow.
+inline bool mul_u64(uint64_t a, uint64_t b, uint64_t& out) {
+    if (a != 0 && b > std::numeric_limits<uint64_t>::max() / a) return false;
+    out = a * b;
+    return true;
+}
+
+/// Whether [off, off+bytes) lies inside a section of `section_bytes`, without wrapping.
+inline bool range_in_section(uint64_t off, uint64_t bytes, uint64_t section_bytes) {
+    return off <= section_bytes && bytes <= section_bytes - off;
+}
+
+/// One tensor record of meta.tensors, validated against the section it names: the offset is a required
+/// non-negative integer, `bytes` (when stated) likewise, offset+bytes inside the section, the shape (when
+/// stated) positive integer dimensions whose element count neither overflows nor claims more elements than
+/// 16 per stated byte (no stored format packs denser; a shape beside a tiny byte count is a lie either way),
+/// and type_id (when stated) a non-negative integer that fits an int. `section` is the record's own section
+/// name or `default_section`; a non-string section is refused rather than silently defaulted.
+struct TensorRange {
+    int type = 0;
+    std::vector<uint64_t> shape;
+    uint64_t offset = 0;   ///< absolute file offset
+    uint64_t bytes = 0;
+    std::string section;
+};
+inline bool tensor_range(const core::ModelFile& file, const std::string& path, const std::string& name,
+                         const core::Json& t, const char* default_section, TensorRange& out, std::string& err) {
+    if (!t.is_object()) {
+        err = path + ": tensor " + name + " is not an object";
+        return false;
+    }
+    out = TensorRange{};
+    uint64_t type_id = 0;
+    if (const core::Json* tj = t.get("type_id")) {
+        if (!nonneg_int(tj, type_id) || type_id > (uint64_t) std::numeric_limits<int>::max()) {
+            err = path + ": tensor " + name + " has no valid type_id";
+            return false;
+        }
+        out.type = (int) type_id;
+    }
+    if (const core::Json* sh = t.get("shape")) {
+        if (!sh->is_array() || sh->count != sh->items.size() || sh->items.empty() || sh->items.size() > 8) {
+            err = path + ": tensor " + name + " has no valid shape";
+            return false;
+        }
+        uint64_t elements = 1;
+        for (const core::Json& d : sh->items) {
+            uint64_t dim = 0;
+            if (!nonneg_int(&d, dim) || dim == 0 || !mul_u64(elements, dim, elements)) {
+                err = path + ": tensor " + name + " has an invalid shape";
+                return false;
+            }
+            out.shape.push_back(dim);
+        }
+        uint64_t bytes = 0;
+        if (const core::Json* bj = t.get("bytes"); bj && nonneg_int(bj, bytes)) {
+            uint64_t cap = 0;
+            if (!mul_u64(bytes, 16, cap) || elements > cap) {
+                err = path + ": tensor " + name + "'s shape claims more elements than its bytes hold";
+                return false;
+            }
+        }
+    }
+    uint64_t rel = 0;
+    if (!nonneg_int(t.get("offset"), rel)) {
+        err = path + ": tensor " + name + " has no valid offset";
+        return false;
+    }
+    if (const core::Json* bj = t.get("bytes")) {
+        if (!nonneg_int(bj, out.bytes)) {
+            err = path + ": tensor " + name + " has an invalid byte size";
+            return false;
+        }
+    }
+    out.section = default_section;
+    if (const core::Json* s = t.get("section")) {
+        if (!s->is_string()) {
+            err = path + ": tensor " + name + " names a non-string section";
+            return false;
+        }
+        out.section = s->s;
+    }
+    const core::ModelFile::Section* sec = file.find(out.section);
+    if (!sec) {
+        err = path + ": tensor " + name + " names a missing section " + out.section;
+        return false;
+    }
+    if (!range_in_section(rel, out.bytes, sec->bytes)) {
+        err = path + ": tensor " + name + " runs past the end of section " + out.section;
+        return false;
+    }
+    out.offset = sec->offset + rel;
+    return true;
+}
+
+/// Whether one experts.layout layer region - `n_expert` blobs of `blob` bytes at `off` - lies inside the
+/// experts section, without the multiplication or the addition wrapping.
+inline bool expert_region_in_section(uint64_t off, uint64_t blob, uint64_t n_expert, uint64_t section_bytes) {
+    uint64_t region = 0;
+    return blob != 0 && n_expert != 0 && mul_u64(blob, n_expert, region) &&
+           range_in_section(off, region, section_bytes);
 }
 
 }  // namespace basalt::model::pack_json

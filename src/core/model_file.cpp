@@ -243,7 +243,10 @@ struct JsonParser {
                 ++p;
                 Json child;
                 if (!value(child, depth + 1)) return false;
-                v.members[std::move(key)] = std::move(child);
+                // A repeated key would silently overwrite the first value (a second tensor or KV entry
+                // replacing the first); a pack that states a name twice is malformed, not last-wins.
+                if (!v.members.emplace(std::move(key), std::move(child)).second)
+                    return fail("duplicate object key");
                 ws();
                 if (p < end && *p == ',') { ++p; continue; }
                 if (p < end && *p == '}') { ++p; return true; }
@@ -333,6 +336,19 @@ bool ModelFile::open(const std::string& path, std::string& err) {
             s.bytes > file_bytes_ - s.offset) {
             err = path + ": section '" + s.name + "' lies outside the file or is misaligned";
             return false;
+        }
+        // find() answers with the first section of a name, so a second one would be silently ignored, and
+        // two sections claiming the same bytes make every offset into them ambiguous: refuse both.
+        for (const Section& prev : sections_) {
+            if (prev.name == s.name) {
+                err = path + ": duplicate section '" + s.name + "'";
+                return false;
+            }
+            if (s.bytes != 0 && prev.bytes != 0 && s.offset < prev.offset + prev.bytes &&
+                prev.offset < s.offset + s.bytes) {
+                err = path + ": sections '" + prev.name + "' and '" + s.name + "' overlap";
+                return false;
+            }
         }
         sections_.push_back(std::move(s));
     }
@@ -429,7 +445,11 @@ bool ModelFile::register_gguf_view(std::string& err) const {
         ti.type = (uint32_t) type_id->u64();
         // a tensor may name another section (the Engram table); its offset is relative to that section
         const Section* sec = gg;
-        if (const Json* sn = t.get("section"); sn != nullptr && sn->is_string()) {
+        if (const Json* sn = t.get("section")) {
+            if (!sn->is_string()) {
+                err = path_ + ": tensor " + name + " names a non-string section";
+                return false;
+            }
             sec = find(sn->s);
             if (sec == nullptr) {
                 err = path_ + ": tensor " + name + " names a missing section " + sn->s;
@@ -440,8 +460,23 @@ bool ModelFile::register_gguf_view(std::string& err) const {
             err = path_ + ": tensor " + name + " runs past the end of its section";
             return false;
         }
-        if (const Json* nb = t.get("bytes")) {
-            if (!is_nonneg_int(nb) || nb->u64() > sec->bytes - off->u64()) {
+        // The shape must reconcile with the stated bytes (and, bytes or not, with the section): a shape
+        // claiming more elements than the bytes can hold at any stored density is refused here, where the
+        // offset is bound, instead of sizing a later allocation or copy.
+        {
+            uint64_t elements = 1;
+            for (uint64_t d : ti.shape) {
+                if (d == 0 || elements > std::numeric_limits<uint64_t>::max() / d) {
+                    err = path_ + ": tensor " + name + " has an invalid shape";
+                    return false;
+                }
+                elements *= d;
+            }
+            const Json* nb = t.get("bytes");
+            const uint64_t room = sec->bytes - off->u64();
+            const uint64_t stated = nb != nullptr && is_nonneg_int(nb) ? nb->u64() : room;
+            if ((nb != nullptr && (!is_nonneg_int(nb) || nb->u64() > room)) ||
+                elements / 16 > stated || (elements % 16 != 0 && elements / 16 == stated)) {
                 err = path_ + ": tensor " + name + " runs past the end of its section";
                 return false;
             }
@@ -520,7 +555,11 @@ bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::stri
         }
         c.data.resize((size_t) want);
         if (!read_range_at(r, e.offset, c.data.data(), want, err)) return false;
-        out[c.name] = std::move(c);
+        const std::string entry_name = c.name;
+        if (!out.emplace(entry_name, std::move(c)).second) {
+            err = "hc8: duplicate entry " + entry_name;
+            return false;
+        }
     }
     return true;
 }

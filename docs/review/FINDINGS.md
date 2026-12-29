@@ -83,7 +83,15 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    overwritten everywhere; qwen35's GGUF-view registration already bounds tensor offsets/bytes).
    The bounds themselves are the next step: flip each case's expected outcome to clean rejection as
    its family is fixed. Legitimate minimal packs load in all four suites. Proof limits: cpu-labelled
-   execution in HIP CI only; no AMD GPU runtime proof.
+   execution in HIP CI only; no AMD GPU runtime proof. Status update 2026-12-29 (pack-bounds step 2,
+   first group): the shared validation landed - duplicate JSON keys and duplicate/overlapping sections
+   refused in the container reader, tensor offset/bytes/shape bound against their section by one helper
+   (`include/basalt/model/pack_json.hpp` `tensor_range`, the deepseek41 pattern), expert-layout regions
+   bound without wrap, and the geometry counts the cases named capped (glm5next vocab/experts/kinds,
+   museglimmer heads/embedding, inkling2 loop.count and dspark/dflash2 completeness, qwen35 meta counts).
+   All 135 cases in the four suites are now at the desired outcome (0 not yet desired; legitimate and
+   STQ packs still load). Remaining families (hy4flash, mistral5, gemma4, nemotron_h, ernie55, deepseek41
+   verification, qwen4exp PLE) follow in the same step.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
 5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B).
