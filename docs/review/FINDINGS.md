@@ -68,7 +68,7 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 1. Engine core criticals (batch 3a): deferred-save UAF, ExpertCache admit into
    shrunk tail, PeerExperts raise on failed plan, staging-slot reuse after
    failed sync — memory corruption / wrong experts on plausible paths.
-2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM.
+2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.
 3. Pack offset/bytes section bounds across model families (theme 1).
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
