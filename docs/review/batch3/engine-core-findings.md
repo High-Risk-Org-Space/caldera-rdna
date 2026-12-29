@@ -112,6 +112,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: Go word is written and armed cleared even if plan/plan_fetched failed; peer kernel can run stale/partial plan.
 - Fix: Only write go word on success; on failure queue an explicit empty/abort plan or keep armed and fail close/finish.
+- Status 2026-12-30: fixed in PR #19 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/19) — a failed raise releases the go word with an explicit empty abort plan (staging counts/start zeroed, row map cleared, fetched plan dropped, entries/experts counters rolled back), so the already-queued armed kernels compute nothing instead of the partial direct plan plan_fetched left staged; not releasing would hang the stream. Falsifier `land_failure_test` (cpu-labelled, host fault injection: kernel launches wrapped, plan staging captured) failed on the unfixed code in HIP CI (run 52524014062: "a failed raise released the armed kernel with a non-empty plan") and passes with the fix (run 52527956476). AMD runtime-unproven (the abort release on a real peer card): see docs/testing-amd.md.
 
 ## 5. [Critical] Loader staging slot reused after failed event sync
 
@@ -162,6 +163,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: Sync/read_until failures are logged/ignored, then apply() marks expert resident even if copy failed or is incomplete.
 - Fix: Apply only on success; on failure keep old residency, mark slot poisoned/empty, and surface error to caller.
+- Status 2026-12-30: fixed in PR #19 — residency (and the RAM-place swap) is applied only when the land sync / peer read_until / land_all read_wait / peer_after wait succeeded; on failure the slot is poisoned (main-card slot stays busy with no owner and its event leaves the free pool, peer slot evicts both experts and is never a later move victim, spare place stays taken), the incoming expert keeps its RAM/file place, and the failure is sticky: lookup/attach surface it and no new claim/move is made. Falsifier cases in `land_failure_test` (injected land-event sync failure: expert not resident, RAM place kept, next lookup fails) failed on the unfixed code in HIP CI (run 52524014062) and pass with the fix (run 52527956476). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 7. [Critical] FileExpertSource close/open does not stop advise worker
 
