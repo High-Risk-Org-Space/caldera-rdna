@@ -57,13 +57,16 @@ public:
     /// once.  Regions saved afterwards must lie on this device.
     bool reserve(size_t bytes, std::string& error);
     size_t capacity() const { return cap_; }
-    /// `key` names the save in flight (pending()): the address of the checkpoint's bytes.
+    /// `key` names the save in flight (pending()): the address of the checkpoint's bytes. A null key cannot name a
+    /// save in flight, so that save is made at once and its bytes have landed when this returns.
     bool save(const std::vector<SaveSegment>& segments, cudaStream_t stream, const void* key, std::string& error);
     /// The running state's bytes back into its regions through the spare (the save in flight lands first); without a
     /// spare that holds them, a copy per region. Returns once the host bytes are free.
     bool restore(const std::vector<RestoreSegment>& segments, cudaStream_t stream, std::string& error);
-    /// The key of the save still in flight (null: none).
+    /// The key of the save still in flight (null: none — a null-key save is never deferred, see save()).
     const void* pending() const { return dst_; }
+    /// A deferred save is still writing the host bytes, whatever key named it.
+    bool in_flight() const { return in_flight_; }
     /// Waits for the host copy; false if it failed (the saved bytes are then unusable).
     bool finish(std::string& error);
 
@@ -82,6 +85,7 @@ private:
     cudaEvent_t snapshot_ = nullptr, landed_ = nullptr;
     std::vector<Bounced> tail_;
     const void* dst_ = nullptr;
+    bool in_flight_ = false;   ///< a deferred save is queued; separate from dst_, whose key may be any address
 };
 
 }  // namespace basalt::core

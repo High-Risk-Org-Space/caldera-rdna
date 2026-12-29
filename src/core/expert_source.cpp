@@ -194,7 +194,7 @@ bool available_memory_bytes(uint64_t& bytes, bool pinned) {
 // ================================ THE FILE-BACKED SOURCE ================================
 
 FileExpertSource::FileExpertSource() = default;
-FileExpertSource::~FileExpertSource() { advise_worker_.reset(); close(); }
+FileExpertSource::~FileExpertSource() { close(); }
 
 bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t n_expert, std::string& err) {
     close();
@@ -332,6 +332,8 @@ bool FileExpertSource::open(const FileRange& experts, int64_t n_layers, int64_t 
 }
 
 void FileExpertSource::close() {
+    advise_stop();   // before base_/offsets/view move: the worker reads them on its own thread
+    complement_generation_.fetch_add(1);   // a queued after-reads step for this copy must fail, not pin a dead arena
     repin_join();
     if (complement_arena_ != nullptr) {
         if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
@@ -394,6 +396,7 @@ void FileExpertSource::close() {
     complement_pin_limit_ = 0;
     complement_lock_off_ = 0;
     complement_ready_ = false;
+    complement_landed_ = false;
     complement_locked_ = 0;
     complement_lent_slots_ = 0;
     ram_reads_.store(0);
@@ -453,7 +456,7 @@ bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int
             it.file = plan.file_fd(fd);
             it.off = off;
         } else {   // held in RAM already: copied to the card after the pass's reads, counted on the card it lands on
-            it.from = src.blob(layer, expert);
+            it.from = src.landing_blob(layer, expert);   // queued copy: runs after the plan's reads have landed
             if (it.from == nullptr) {
                 err = "expert blob " + std::to_string(layer) + "/" + std::to_string(expert) + " is not readable";
                 return false;
@@ -493,7 +496,7 @@ bool FileExpertSource::copy_blob(int64_t layer, int64_t expert, uint8_t* dst) {
         return false;
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     const uint64_t bytes = blob_bytes_at(layer, expert);
-    if (complement_ready_) {
+    if (complement_landed_) {
         const uint8_t* held = complement_offsets_[index] != kNoComplement
                                   ? host_at(complement_offsets_[index], bytes) : nullptr;
         if (held == nullptr && !override_.empty()) held = override_[index];
@@ -877,7 +880,17 @@ bool FileExpertSource::plan_cache_complement(
     pending_complement_ = PendingComplement{0, false, note, pin, pin_t0, alloc_s, read_bytes, lend, n_slots,
                                             lend_from_slot, additional_gpu_pairs.size(), arena != nullptr && pin,
                                             register_arena, std::move(bounds)};
-    load_plan.after_reads([this](std::string&) { pin_landed_complement(); return true; });
+    const uint64_t generation = complement_generation_.fetch_add(1) + 1;   // invalidates any earlier queued step
+    std::weak_ptr<void> lifetime = complement_lifetime_;
+    load_plan.after_reads([this, lifetime, generation](std::string& step_err) {
+        // the plan may outlive this source or its copy: fail the step instead of touching either
+        if (lifetime.expired() || complement_generation_.load() != generation) {
+            step_err = "FileExpertSource: the cache complement was closed before its reads landed";
+            return false;
+        }
+        pin_landed_complement();
+        return true;
+    });
     complement_arena_ = arena;
     complement_allocation_ = std::move(allocation);
     complement_host_ = host;
@@ -902,11 +915,13 @@ bool FileExpertSource::plan_cache_complement(
             basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
                          (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
     }
-    complement_ready_ = true;
+    complement_ready_ = true;   // laid out for queueing; complement_landed_ flips in the after-reads step
+    complement_landed_ = false;
     return true;
 }
 
 void FileExpertSource::pin_landed_complement() {
+    complement_landed_ = true;   // the reads this step follows have landed, pinned or not
     PendingComplement& pc = pending_complement_;
     if (!pc.pin_after_reads) return;
     pc.pin_after_reads = false;
@@ -966,6 +981,8 @@ uint64_t FileExpertSource::pin_pending() const {
 }
 
 void FileExpertSource::release_complement() {
+    complement_generation_.fetch_add(1);   // a queued after-reads step for this copy must fail, not pin freed memory
+    complement_landed_ = false;
     if (complement_arena_ == nullptr) return;
     if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
     else if (pending_complement_.pinned_ok) (void) cudaFreeHost(complement_arena_);
@@ -985,6 +1002,7 @@ void FileExpertSource::release_complement() {
 
 bool FileExpertSource::finish_complement(bool unbuffered, std::string& err) {
     err.clear();
+    complement_landed_ = complement_ready_;   // finish is only called once the reads have landed
     const PendingComplement& pc = pending_complement_;
     const std::string& note = pc.note;
     const bool pin = pc.pin;
@@ -1031,7 +1049,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
                                   std::vector<uint8_t*>& dst) {
     err.clear();
     dst.clear();
-    if (!complement_ready_ || !homes_pending_.empty()) { err = "no resident copy to give homes to"; return false; }
+    if (!complement_landed_ || !homes_pending_.empty()) { err = "no resident copy to give homes to"; return false; }
     if (!staged_.empty()) { err = "an exchange is in flight"; return false; }
     uint64_t total = 0;
     for (const auto& [l, e] : experts) {
@@ -1112,7 +1130,7 @@ void FileExpertSource::homes_abort() {
 }
 
 bool FileExpertSource::home_release(int64_t layer, int64_t expert) {
-    if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return false;
+    if (!complement_landed_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return false;
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     if (i >= complement_offsets_.size() || complement_offsets_[i] == kNoComplement || complement_offsets_[i] < homes_start())
         return false;
@@ -1156,7 +1174,7 @@ uint64_t FileExpertSource::homes_reclaim() {
 }
 
 uint64_t FileExpertSource::homes_compact() {
-    if (!complement_ready_ || homes_.empty() || !homes_pending_.empty() || !staged_.empty() || exchange_live()) return 0;
+    if (!complement_landed_ || homes_.empty() || !homes_pending_.empty() || !staged_.empty() || exchange_live()) return 0;
     std::vector<std::pair<int32_t, int32_t>> live;
     uint64_t used = 0;
     for (size_t i = 0; i < complement_offsets_.size(); ++i) {
@@ -1199,7 +1217,7 @@ uint64_t FileExpertSource::homes_bytes() const {
 uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>& rank,
                                   const std::function<bool(int32_t, int32_t)>& skip, bool pin, int64_t& count) {
     count = 0;
-    if (!complement_ready_ || top_arena_ != nullptr || !override_.empty() || !staged_.empty()) return 0;
+    if (!complement_landed_ || top_arena_ != nullptr || !override_.empty() || !staged_.empty()) return 0;
     basalt::platform::HostMemory hm;
     const uint64_t avail = basalt::platform::host_available_memory(hm) ? (pin ? hm.pinnable : hm.available) : 0;
     if (avail == 0) return 0;
@@ -1335,7 +1353,7 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
 }
 
 uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off, int64_t expert) {
-    if (!complement_ready_ || layer < 0 || layer >= n_layers_) return nullptr;
+    if (!complement_landed_ || layer < 0 || layer >= n_layers_) return nullptr;
     const uint64_t need = (expert >= 0 && expert < n_expert_) ? blob_bytes_at(layer, expert) : layer_blob_bytes_[(size_t) layer];
     size_t pick = spare_free_.size();
     bool pick_non_home = false;
@@ -1366,7 +1384,7 @@ uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off, int64_t expe
 }
 
 bool FileExpertSource::spare_land(int64_t layer, int64_t out, uint64_t off) {
-    if (!complement_ready_ || layer < 0 || out < 0 || layer >= n_layers_ || out >= n_expert_) return false;
+    if (!complement_landed_ || layer < 0 || out < 0 || layer >= n_layers_ || out >= n_expert_) return false;
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) out;
     const uint64_t need = blob_bytes_at(layer, out);
     if (auto it = spare_cap_.find(off); it != spare_cap_.end() && it->second < need) return false;
@@ -1378,7 +1396,7 @@ bool FileExpertSource::spare_land(int64_t layer, int64_t out, uint64_t off) {
 }
 
 bool FileExpertSource::spare_release(int64_t layer, int64_t in) {
-    if (!complement_ready_ || layer < 0 || in < 0 || layer >= n_layers_ || in >= n_expert_) return false;
+    if (!complement_landed_ || layer < 0 || in < 0 || layer >= n_layers_ || in >= n_expert_) return false;
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) in;
     if (i >= complement_offsets_.size() || complement_offsets_[i] == kNoComplement) return false;
     const uint64_t off = complement_offsets_[i];
@@ -1414,7 +1432,7 @@ uint8_t* FileExpertSource::exchange_buffer(int64_t q) const {
 }
 
 bool FileExpertSource::stage_exchange(int64_t layer, int64_t in, int64_t out, int64_t q) {
-    if (!has_resident(layer, in) || has_resident(layer, out) || exchange_buffer(q) == nullptr) return false;
+    if (!complement_landed_ || !has_resident(layer, in) || has_resident(layer, out) || exchange_buffer(q) == nullptr) return false;
     const size_t i_in = (size_t) layer * (size_t) n_expert_ + (size_t) in;
     const size_t i_out = (size_t) layer * (size_t) n_expert_ + (size_t) out;
     const uint64_t out_bytes = blob_bytes_at(layer, out);
@@ -1483,7 +1501,7 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
     const uint64_t bytes = blob_bytes_at(layer, expert);
     const uint8_t* result = nullptr;
     bool from_files = true;
-    if (complement_ready_) {
+    if (complement_landed_) {   // planned but not landed: the arena bytes are not there yet, serve the file
         result = complement_offsets_[index] != kNoComplement
                      ? host_at(complement_offsets_[index], bytes) : nullptr;
         if (result != nullptr) {
@@ -1505,9 +1523,17 @@ const uint8_t* FileExpertSource::blob(int64_t layer, int64_t expert) {
 }
 
 const uint8_t* FileExpertSource::resident_blob(int64_t layer, int64_t expert) const {
-    if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return nullptr;
+    if (!complement_landed_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return nullptr;
     const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
     if (complement_offsets_[index] != kNoComplement)
+        return host_at(complement_offsets_[index], blob_bytes_at(layer, expert));
+    return !override_.empty() ? override_[index] : nullptr;
+}
+
+const uint8_t* FileExpertSource::landing_blob(int64_t layer, int64_t expert) const {
+    if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return nullptr;
+    const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
+    if (index < complement_offsets_.size() && complement_offsets_[index] != kNoComplement)
         return host_at(complement_offsets_[index], blob_bytes_at(layer, expert));
     return !override_.empty() ? override_[index] : nullptr;
 }
@@ -1545,7 +1571,10 @@ struct FileExpertSource::AdviseWorker {
 
 void FileExpertSource::advise_cpu(int64_t layer, const int32_t* ids, int64_t n) const {
     if (base_ == nullptr || ids == nullptr || n <= 0 || !basalt::platform::read_ahead_enabled()) return;
-    std::call_once(advise_once_, [this] { advise_worker_.reset(new AdviseWorker(this)); });
+    // advise_mu_ is held across creation and enqueue so advise_stop() cannot join/free the worker under us;
+    // the worker thread itself never takes it (it only reads the source in advise_pairs)
+    std::lock_guard<std::mutex> held(advise_mu_);
+    if (!advise_worker_) advise_worker_.reset(new AdviseWorker(this));
     AdviseWorker& w = *advise_worker_;
     {
         std::lock_guard<std::mutex> g(w.mu);
@@ -1553,6 +1582,11 @@ void FileExpertSource::advise_cpu(int64_t layer, const int32_t* ids, int64_t n) 
         for (int64_t i = 0; i < n; ++i) w.q.emplace_back((int32_t) layer, ids[i]);
     }
     w.cv.notify_one();
+}
+
+void FileExpertSource::advise_stop() {
+    std::lock_guard<std::mutex> held(advise_mu_);
+    advise_worker_.reset();   // stops and joins the worker (its destructor)
 }
 
 bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
@@ -1597,7 +1631,7 @@ bool FileExpertSource::unpin_complement(std::string& err) {
         return false;
     }
     if (unpinned_) return true;
-    if (!complement_ready_ || complement_arena_ == nullptr || !complement_partial_ ||
+    if (!complement_landed_ || complement_arena_ == nullptr || !complement_partial_ ||
         complement_pin_limit_ != complement_bytes_ || complement_device_ == nullptr ||
         complement_device_ != complement_host_) {
         err = "the RAM copy is not one registered range read at its host addresses";

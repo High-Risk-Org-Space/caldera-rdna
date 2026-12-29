@@ -2806,6 +2806,40 @@ add_executable(loader_test tests/core/loader_test.cpp)
 target_link_libraries(loader_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(loader_test)
 basalt_cpu_test(NAME loader_test COMMAND loader_test)
+# host-backend fault injection for async-lifetime failures (GNU --wrap of the runtime symbols the shim's inline
+# cuda* wrappers call on HIP, the cuda* names on CUDA): a deferred checkpoint save invisible to finish(), and a
+# loader staging slot reused after a failed event sync/record. cpu-labelled: no GPU is touched.
+if(NOT WIN32)
+  if(BASALT_BACKEND STREQUAL "HIP")
+    set(_wrap_prefix hip)
+  else()
+    set(_wrap_prefix cuda)
+  endif()
+  add_executable(checkpoint_deferral_test tests/core/checkpoint_deferral_test.cpp)
+  target_link_options(checkpoint_deferral_test PRIVATE
+    -Wl,--wrap=${_wrap_prefix}GetDevice -Wl,--wrap=${_wrap_prefix}SetDevice -Wl,--wrap=${_wrap_prefix}GetLastError
+    -Wl,--wrap=${_wrap_prefix}StreamCreateWithFlags -Wl,--wrap=${_wrap_prefix}EventCreateWithFlags
+    -Wl,--wrap=${_wrap_prefix}StreamDestroy -Wl,--wrap=${_wrap_prefix}EventDestroy
+    -Wl,--wrap=${_wrap_prefix}Malloc -Wl,--wrap=${_wrap_prefix}HostAlloc
+    -Wl,--wrap=${_wrap_prefix}Free -Wl,--wrap=${_wrap_prefix}FreeHost
+    -Wl,--wrap=${_wrap_prefix}PointerGetAttributes -Wl,--wrap=${_wrap_prefix}MemcpyAsync
+    -Wl,--wrap=${_wrap_prefix}EventRecord -Wl,--wrap=${_wrap_prefix}StreamWaitEvent
+    -Wl,--wrap=${_wrap_prefix}StreamSynchronize -Wl,--wrap=${_wrap_prefix}EventSynchronize)
+  target_link_libraries(checkpoint_deferral_test PRIVATE core ${_gpu_runtime_target})
+  basalt_cpu_test(NAME checkpoint_deferral_test COMMAND checkpoint_deferral_test)
+  set_tests_properties(checkpoint_deferral_test PROPERTIES TIMEOUT 60)
+  add_executable(loader_staging_test tests/core/loader_staging_test.cpp)
+  target_link_options(loader_staging_test PRIVATE
+    -Wl,--wrap=${_wrap_prefix}GetDevice -Wl,--wrap=${_wrap_prefix}SetDevice -Wl,--wrap=${_wrap_prefix}GetLastError
+    -Wl,--wrap=${_wrap_prefix}StreamCreateWithFlags -Wl,--wrap=${_wrap_prefix}EventCreateWithFlags
+    -Wl,--wrap=${_wrap_prefix}StreamDestroy -Wl,--wrap=${_wrap_prefix}EventDestroy
+    -Wl,--wrap=${_wrap_prefix}HostAlloc -Wl,--wrap=${_wrap_prefix}FreeHost
+    -Wl,--wrap=${_wrap_prefix}MemcpyAsync -Wl,--wrap=${_wrap_prefix}EventRecord
+    -Wl,--wrap=${_wrap_prefix}EventSynchronize -Wl,--wrap=${_wrap_prefix}StreamSynchronize)
+  target_link_libraries(loader_staging_test PRIVATE core ${_gpu_runtime_target})
+  basalt_cpu_test(NAME loader_staging_test COMMAND loader_staging_test)
+  set_tests_properties(loader_staging_test PROPERTIES TIMEOUT 60)
+endif()
 add_executable(load_progress_tests
   tests/core/load_progress_suite_main.cpp
   tests/core/load_progress_test.cpp

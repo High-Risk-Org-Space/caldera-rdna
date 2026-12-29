@@ -154,12 +154,13 @@ void CheckpointDeferral::release() {
     cap_ = 0;
     device_ = -1;
     dst_ = nullptr;
+    in_flight_ = false;
     tail_.clear();
 }
 
 bool CheckpointDeferral::reserve(size_t bytes, std::string& error) {
     if (bytes <= cap_ || !bytes) return true;
-    if (dst_ && !finish(error)) return false;
+    if (in_flight_ && !finish(error)) return false;
     release();
     int dev = -1;
     if (cudaGetDevice(&dev) != cudaSuccess) {
@@ -189,7 +190,10 @@ bool CheckpointDeferral::reserve(size_t bytes, std::string& error) {
 }
 
 bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStream_t stream, const void* key, std::string& error) {
-    if (dst_ && !finish(error)) return false;
+    if (in_flight_ && !finish(error)) return false;
+    // a null key cannot name the save in pending(), so it is never deferred: the bytes land before this returns and
+    // no caller can free or reuse them under a copy it cannot see
+    if (key == nullptr) return checkpoint_copy_out(segments, stream, error);
     if (!validate_segments(segments, error)) return false;
     size_t total = 0, loose = 0;
     bool overflow = false;
@@ -251,6 +255,7 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
         return fail(error, "copy out", e);
     }
     dst_ = key;
+    in_flight_ = true;
     return true;
 }
 
@@ -292,13 +297,14 @@ bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& segments, cu
 }
 
 bool CheckpointDeferral::finish(std::string& error) {
-    if (!dst_) return true;
+    if (!in_flight_) return true;
     const OnDevice on(device_);
     const cudaError_t c = cudaEventSynchronize(landed_);
     if (c == cudaSuccess)
         for (const Bounced& b : tail_) std::memcpy(b.host, b.bounce, b.bytes);
     tail_.clear();
     dst_ = nullptr;
+    in_flight_ = false;
     if (c == cudaSuccess) return true;
     error = std::string("conversation checkpoint deferred copy: ") + cudaGetErrorString(c);
     return false;

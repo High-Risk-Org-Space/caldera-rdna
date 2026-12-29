@@ -219,6 +219,14 @@ int main() {
         check(b_d.read() == std::vector<uint8_t>(host.begin() + (std::ptrdiff_t) b_at, host.end()),
               "copy in restores the fourth card");
     }
+    {   // a null key cannot name a save in flight: it lands before returning, nothing is pending
+        d.fill(1);
+        std::fill(b.begin(), b.end(), 0);
+        check(deferral.save({{b.data(), d.regions()}}, work, nullptr, err), "null-key save");
+        check(deferral.pending() == nullptr && !deferral.in_flight(), "null-key save is not deferred");
+        check(std::equal(b.begin(), b.end(), original.begin()), "null-key bytes landed before save returned");
+        check(deferral.finish(err), "finish after a null-key save is a no-op");
+    }
     cudaStreamDestroy(work);
     std::printf("checkpoint_transfer_test: %d checks passed\n", checks);
     return 0;

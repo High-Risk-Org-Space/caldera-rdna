@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25246 function definitions in 2060 source
-files; 36967 call edges resolved to a single definition,
-51844 ambiguous, 54478 external or
+25288 function definitions in 2062 source
+files; 36984 call edges resolved to a single definition,
+51895 ambiguous, 54507 external or
 unresolved. 1826 functions are GPU kernels (`__global__` or launch
-sites); 7875 are test functions.
+sites); 7912 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -30,7 +30,7 @@ can appear twice.
 | `tools/convert` | 1459 | 76 | 1552 | 6231 | 750 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2017 | 261 |
 | `tests/models` | 1146 | 149 | 55 | 3743 | 1146 |
-| `engine/core` | 1103 | 81 | 1002 | 933 | 0 |
+| `engine/core` | 1108 | 81 | 1006 | 935 | 0 |
 | `engine/program` | 961 | 73 | 1550 | 1311 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1688 | 167 |
 | `tests/kernels` | 668 | 78 | 88 | 2711 | 668 |
@@ -45,8 +45,8 @@ can appear twice.
 | `engine/vision` | 421 | 18 | 198 | 723 | 0 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
+| `tests/core` | 330 | 50 | 32 | 716 | 330 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
-| `tests/core` | 293 | 48 | 32 | 689 | 293 |
 | `engine/models/gemma4` | 291 | 22 | 284 | 353 | 32 |
 | `engine/model` | 272 | 27 | 118 | 173 | 0 |
 | `serve/models` | 263 | 16 | 112 | 516 | 0 |
@@ -108,8 +108,8 @@ the engine layout.
 | `engine/models/qwen4exp` | `engine/core` | 531 |
 | `tools/convert` | `engine/core` | 520 |
 | `serve/tests` | `serve` | 435 |
+| `tests/core` | `engine/core` | 376 |
 | `engine/models/qwen4exp` | `engine/log.hpp` | 371 |
-| `tests/core` | `engine/core` | 366 |
 | `serve/tests` | `serve/engine` | 280 |
 | `serve/tests` | `engine/core` | 262 |
 | `tests/models` | `engine/kernels` | 239 |
@@ -165,7 +165,7 @@ the engine layout.
 | `move` | `serve/web/monitor.js:259` | 368 | 5 |
 | `make_handler` | `serve/handler.py:305` | 0 | 328 |
 | `main` | `src/models/deepseek41/dspark_parity.cpp:96` | 0 | 277 |
-| `PooledKv::back` | `src/core/pooled_kv.cpp:116` | 229 | 12 |
+| `PooledKv::back` | `src/core/pooled_kv.cpp:116` | 230 | 12 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 | 3 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 203 | 0 |
 | `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:370` | 0 | 191 |
@@ -189,7 +189,7 @@ the engine layout.
 | `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:469` | 378 |
 | `move` | `serve/web/monitor.js:259` | 368 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 |
-| `PooledKv::back` | `src/core/pooled_kv.cpp:116` | 229 |
+| `PooledKv::back` | `src/core/pooled_kv.cpp:116` | 230 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 203 |
 | `basalt::log::warn` | `include/basalt/log.hpp:91` | 182 |
 | `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 180 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=74, entry-point=483, filesystem=1044, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7875, vendored=32.
+Tag counts across all functions: auth=74, entry-point=485, filesystem=1046, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7912, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 483 |
-| `check` | 219 |
+| `main` | 485 |
+| `check` | 221 |
 | `__init__` | 211 |
 | `setUp` | 98 |
 | `run` | 97 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (54478) are dominated by
+External/unresolved edges (54507) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler
