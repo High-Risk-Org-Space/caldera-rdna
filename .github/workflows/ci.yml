@@ -84,11 +84,13 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          git config --global --add safe.directory "$PWD"
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            echo "no base commit available, skipping before-counts"
-            exit 0
+          git config --global --add safe.directory '*'
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/tmp/cat-file.err; then
+            echo "base commit $BASE_SHA not in checkout, fetching it"
+            cat /tmp/cat-file.err || true
+            git fetch --no-tags origin "$BASE_SHA" || git fetch --no-tags origin dev
           fi
+          git cat-file -e "$BASE_SHA^{commit}" 
           git worktree add /tmp/base-tree "$BASE_SHA"
           ROCM_PATH=$(ls -d /opt/rocm-* /opt/rocm 2>/dev/null | head -n 1)
           cmake -S /tmp/base-tree -B /tmp/build-base -G Ninja \
@@ -119,8 +121,7 @@ jobs:
             cls_encoder_parity pool_encoder_parity vision_cuda_parity \
             qwen4exp_dmtp_ops_test file_expert_source_test \
             conversation_validation_test ple_bf16_parity route_prior_parity \
-            qsa_parity kv_q4_parity prefill_route_count_test \
-            hc_fp8_mix_ref_parity
+            qsa_parity kv_q4_parity prefill_route_count_test
       - name: Run cpu-labelled tests among those built
         run: |
           ctest --test-dir build-hip --output-on-failure -R \

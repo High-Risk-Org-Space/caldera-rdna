@@ -3896,11 +3896,9 @@ if(BUILD_TESTING)
       add_executable(prefill_route_count_test tests/models/qwen4exp/prefill/prefill_route_count_test.cpp)
       target_link_libraries(prefill_route_count_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
       basalt_gpu_test(NAME prefill_route_count_test COMMAND prefill_route_count_test)
-      basalt_mark_hip_sources(tests/models/qwen4exp/kernels/hc_fp8_mix_ref_parity.cu)
-      add_executable(hc_fp8_mix_ref_parity tests/models/qwen4exp/kernels/hc_fp8_mix_ref_parity.cu)
-      target_include_directories(hc_fp8_mix_ref_parity PRIVATE ${_gpu_include_directories})
-      target_link_libraries(hc_fp8_mix_ref_parity PRIVATE model_qwen4exp_hc_fp8_mix $<LINK_ONLY:kernels> ${_gpu_runtime_target})
-      basalt_gpu_test(NAME hc_fp8_mix_ref_parity COMMAND hc_fp8_mix_ref_parity)
+      # hc_fp8_mix_ref_parity stays CUDA-only for now: it calls hc_fp8_mix_internal::read_on/stream_kernel,
+      # which hc_fp8_mix.cu compiles only under !BASALT_BACKEND_HIP, so the HIP link fails (undefined symbol).
+      # HIP keeps the invariance-only hc_fp8_mix_parity above; see docs/testing-amd.md.
     endif()
   endif()
 endif()

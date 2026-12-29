@@ -139,7 +139,11 @@ registered until it is:
   `q80_proxy_parity`, `qsa_seg_parity`, `qsa_topk_active_parity`,
   `qsa_dec_fused_q4_parity`, `qsa_dec_fused_q4_split_parity`,
   `s2_expert_grouped_parity`, `s_gemv_q8k_parity`, `q4_attn_bench`
-  (bench, `BASALT_BUILD_BENCH` only).
+  (bench, `BASALT_BUILD_BENCH` only), `hc_fp8_mix_ref_parity` (calls
+  `hc_fp8_mix_internal::read_on`/`stream_kernel`, compiled only under
+  `!BASALT_BACKEND_HIP` in `hc_fp8_mix.cu`; HIP link fails with
+  undefined symbol, CI run 52431395432 — HIP keeps the
+  invariance-only `hc_fp8_mix_parity`).
 
 Registering any of these on HIP is the same re-registration pattern used
 in the HIP block at the end of `CMakeLists.txt`, once it compiles under
