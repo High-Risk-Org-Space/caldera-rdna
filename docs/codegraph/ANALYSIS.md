@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25288 function definitions in 2062 source
+25291 function definitions in 2063 source
 files; 36984 call edges resolved to a single definition,
-51895 ambiguous, 54507 external or
+51897 ambiguous, 54512 external or
 unresolved. 1826 functions are GPU kernels (`__global__` or launch
-sites); 7912 are test functions.
+sites); 7915 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -45,7 +45,7 @@ can appear twice.
 | `engine/vision` | 421 | 18 | 198 | 723 | 0 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
-| `tests/core` | 330 | 50 | 32 | 716 | 330 |
+| `tests/core` | 333 | 51 | 32 | 721 | 333 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 284 | 353 | 32 |
 | `engine/model` | 272 | 27 | 118 | 173 | 0 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=74, entry-point=485, filesystem=1046, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7912, vendored=32.
+Tag counts across all functions: auth=74, entry-point=486, filesystem=1047, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7915, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -247,7 +247,7 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 485 |
+| `main` | 486 |
 | `check` | 221 |
 | `__init__` | 211 |
 | `setUp` | 98 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (54507) are dominated by
+External/unresolved edges (54512) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

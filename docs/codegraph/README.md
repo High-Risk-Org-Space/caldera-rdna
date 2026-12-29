@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1374 | 12439 |
+| cpp | 1375 | 12442 |
 | cuda | 283 | 5504 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
 | python | 354 | 6778 |
 | shell | 7 | 11 |
 
-Total: 2062 source files, 25288 function
+Total: 2063 source files, 25291 function
 definitions. Call edges: 36984 resolved to one definition,
-51895 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 54507 external/unresolved
+51897 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 54512 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -81,7 +81,7 @@ in `ANALYSIS.md`.
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 370 | 17 | 0 |
 | `tests/program` | 342 | 58 | 0 |
-| `tests/core` | 330 | 50 | 0 |
+| `tests/core` | 333 | 51 | 0 |
 | `serve/engine` | 318 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
 | `engine/model` | 272 | 27 | 0 |
