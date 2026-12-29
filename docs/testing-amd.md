@@ -214,3 +214,23 @@ cmake --build build-tsan --parallel --target file_expert_landed_test
 Registering any of these on HIP is the same re-registration pattern used
 in the HIP block at the end of `CMakeLists.txt`, once it compiles under
 HIP and its skip path returns 77.
+
+## Engine-core criticals group B (PR #18): runtime-unproven parts
+
+The #2/#3/#9 fixes are cpu/compile-proven in CI only (host VMM fake for the
+segmented arena; the real unmap/remap and device copies did not run). On the
+RX 9060 XT, after the configure/build above, the exact runtime checks are:
+
+```bash
+# #2 shrink/grow admission on real VMM mappings, #3 sized-slot fills on device,
+# #9 spare exchanges against the landed complement
+cmake --build build-hip --parallel --target expert_cache_segmented_test \
+  expert_cache_per_layer_test expert_cache_seg_start_test \
+  expert_cache_accounting_test file_expert_landed_test file_expert_source_test \
+  file_expert_homes_test file_expert_repin_test
+ctest --test-dir build-hip --output-on-failure -R '^(expert_cache_segmented_test|expert_cache_per_layer_test|expert_cache_seg_start_test|expert_cache_accounting_test|file_expert_landed_test|file_expert_source_test|file_expert_homes_test|file_expert_repin_test)$'
+```
+
+`expert_cache_segmented_test`/`expert_cache_per_layer_test`/
+`expert_cache_seg_start_test` are gpu-labelled and report Skipped in CI
+(run 52505619548); they must report Passed, not Skipped, on the card.

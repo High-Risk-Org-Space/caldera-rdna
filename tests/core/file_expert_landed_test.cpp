@@ -180,11 +180,104 @@ void test_complement_landed_and_advise_lifecycle() {
     cache.close();
 }
 
+// A spare place is free, taken, or landed, and only the transition that owns it may move it: landing a
+// place spare_take never issued, landing one place on two experts, or returning one place twice must not
+// put the same RAM place in two experts' hands (or in the free list twice).
+void test_spare_place_ownership() {
+    using namespace basalt::core;
+    using namespace basalt::kernels::cpu;
+    constexpr int64_t layers = 1, experts = 3;
+    constexpr int64_t embedding = 2048, feed_forward = 512;
+    TempDirectory dir;
+    const int t40 = kStqPairTypeBase + (40 - 24) / 2;
+    const int t32 = kStqPairTypeBase + (32 - 24) / 2;
+    const int t24 = kStqPairTypeBase + (24 - 24) / 2;
+    NativeFmt f40, f32_24, f24;
+    std::string err;
+    require(native_fmt(t40, t40, embedding, feed_forward, f40, err) &&
+                native_fmt(t32, t24, embedding, feed_forward, f32_24, err) &&
+                native_fmt(t24, t24, embedding, feed_forward, f24, err),
+            "native_fmt unavailable for spare-ownership test: " + err);
+    const uint64_t total = (uint64_t) f40.bytes + f32_24.bytes + f24.bytes;
+    std::ostringstream os;
+    os << "# experts v8: layer gu_type d_type offset max_blob_bytes up_type (n_expert " << experts
+       << ", total " << total << ")\n";
+    os << "0 " << t40 << ' ' << t40 << " 0 " << f40.bytes << ' ' << t40 << '\n';
+    os << "e 0 0 " << t40 << ' ' << t40 << ' ' << t40 << ' ' << f40.bytes << '\n';
+    os << "e 0 1 " << t32 << ' ' << t24 << ' ' << t32 << ' ' << f32_24.bytes << '\n';
+    os << "e 0 2 " << t24 << ' ' << t24 << ' ' << t24 << ' ' << f24.bytes << '\n';
+    require(expert_layout_load_text(os.str(), layers, experts, err, embedding, feed_forward),
+            "could not load synthetic v8 layout for spare-ownership test: " + err);
+    create_experts(dir.path, total, {{0, 'L'}, {(uint64_t) f40.bytes, 'M'}, {(uint64_t) f40.bytes + f32_24.bytes, 'S'}});
+    const std::string path = (dir.path / "experts.bin").string();
+
+    FileExpertSource src;
+    require(src.open(FileRange(path), layers, experts, err), "open failed: " + err);
+    ExpertCache cache;
+    require(cache.open(1, layers, experts, (int64_t) f40.bytes, err), "ExpertCache::open failed: " + err);
+    const int32_t sl = cache.admit(0, 0);
+    require(sl == 0 && cache.fill_slot(sl, src.blob(0, 0), nullptr, err, (int64_t) f40.bytes),
+            "ExpertCache::fill_slot failed: " + err);
+    src.set_spares(1);
+    require(src.pin_cache_complement(cache, err, /*pin=*/false, /*additional_gpu_pairs=*/{},
+                                     /*lend_from_slot=*/-1, /*headroom_bytes=*/0),
+            "pin_cache_complement failed: " + err);
+    require(src.complement_landed() && !src.has_resident(0, 0) && src.has_resident(0, 1) &&
+                src.has_resident(0, 2),
+            "unexpected initial residency for spare-ownership test");
+    const int64_t free0 = src.spares_free();
+    require(free0 >= 2, "expected at least two spare places");
+
+    // an offset spare_take never issued can neither be landed nor returned into the free list
+    require(!src.spare_land(0, 0, 0), "spare_land accepted an offset spare_take never issued");
+    require(!src.has_resident(0, 0), "a refused spare_land still made the expert resident");
+    src.spare_return(0, 0);
+    require(src.spares_free() == free0, "spare_return of a never-issued offset added a free place");
+
+    // returning one taken place twice frees it once: the next two takes are different places
+    uint64_t off_a = 0, off_b = 0;
+    require(src.spare_take(0, off_a, 0) != nullptr, "spare_take failed");
+    require(src.spares_free() == free0 - 1, "spare_take must remove the place from the free list");
+    src.spare_return(0, off_a);
+    src.spare_return(0, off_a);
+    require(src.spares_free() == free0, "double spare_return freed one place twice");
+    require(src.spare_take(0, off_a, 0) != nullptr && src.spare_take(0, off_b, 0) != nullptr,
+            "spare_take after double return failed");
+    require(off_a != off_b, "two takes handed out the same place after a double return");
+    src.spare_return(0, off_b);
+
+    // landing moves taken -> landed exactly once: the same place cannot land on a second expert, and
+    // returning a landed place does not free it under the expert reading from it
+    require(src.spare_land(0, 0, off_a), "spare_land of a taken place failed");
+    require(src.has_resident(0, 0), "landed expert must be resident");
+    require(src.spare_release(0, 1), "spare_release of a complement place failed");
+    require(!src.spare_land(0, 1, off_a), "one spare place landed on two experts");
+    require(!src.has_resident(0, 1), "a refused second landing still made the expert resident");
+    const int64_t free1 = src.spares_free();
+    src.spare_return(0, off_a);
+    require(src.spares_free() == free1, "spare_return of a landed place freed it under its expert");
+    require(src.has_resident(0, 0), "landed expert lost its place to a spare_return");
+
+    // releasing a landed place frees it once; the second release is refused
+    require(src.spare_release(0, 0), "spare_release of a landed spare place failed");
+    require(!src.spare_release(0, 0), "double spare_release was accepted");
+    require(src.spares_free() == free1 + 1, "spare_release must free the place exactly once");
+
+    // and the freed place can be taken and landed again, on the expert still waiting for one
+    uint64_t off_c = 0;
+    require(src.spare_take(0, off_c, 1) != nullptr, "spare_take of a released place failed");
+    require(src.spare_land(0, 1, off_c), "spare_land of a re-taken place failed");
+    require(src.has_resident(0, 1), "re-landed expert must be resident");
+    src.close();
+    cache.close();
+}
+
 }  // namespace
 
 int main() {
     try {
         test_complement_landed_and_advise_lifecycle();
+        test_spare_place_ownership();
         std::cout << "file_expert_landed_test: PASS\n";
         return 0;
     } catch (const std::exception& error) {

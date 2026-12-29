@@ -121,6 +121,12 @@ public:
     bool open_sized(const std::vector<int64_t>& slot_bytes, int64_t n_layers, int64_t n_expert, std::string& err);
     /// Byte offset of each slot in the arena (null for uniform slots).
     const uint64_t* slot_offsets() const { return off_.empty() ? nullptr : off_.data(); }
+    /// The bytes slot `slot` itself holds: its own span in a sized arena, the blob size when uniform,
+    /// 0 when there is no such slot. Every fill/verify is bounded by this, never by the largest slot.
+    int64_t slot_capacity(int32_t slot) const {
+        if (slot < 0 || slot >= slots_) return 0;
+        return off_.empty() ? blob_ : (int64_t) (off_[(size_t) slot + 1] - off_[(size_t) slot]);
+    }
     void close();
 
     bool valid() const { return base_ != nullptr; }
@@ -178,7 +184,9 @@ public:
     int32_t slot_of(int64_t layer, int64_t expert) const;
     /// Claims the next free slot for `(layer, expert)`.  Returns the slot, or `kNotResident` when the cache is
     /// full - **it never evicts**, because an eviction policy has to be chosen from measurements, and a placeholder policy would set the hit
-    /// rate that everything downstream is then sized against.
+    /// rate that everything downstream is then sized against. Admission is bounded by the LIVE slots
+    /// (`slots()`): after a `shrink` the unmapped tail admits nothing, and an expert resident in that tail
+    /// is reported `kNotResident` (its table entry is kept, so a `grow` hands the slot out again).
     int32_t admit(int64_t layer, int64_t expert);
 
     /// Publish a same-layer replacement after its slot copy has completed.
@@ -214,7 +222,9 @@ public:
 
     /// Copies `(layer, expert)`'s blob from `host_blob` into `slot` on `stream`.  Asynchronous: the caller orders it.
     /// Returns false if the indices are out of range rather than reading past the arena.
-    /// `bytes`: the blob's own size when it is smaller than the slot (a native pack); 0 = the slot.
+    /// `bytes`: the blob's own size when it is smaller than the slot (a native pack); 0 = this slot's
+    /// capacity (`slot_capacity`). A size past that capacity, or negative, is refused with `err`:
+    /// never clamped to the largest slot and never spilled into the next one.
     bool fill_slot(int32_t slot, const uint8_t* host_blob, void* stream, std::string& err, int64_t bytes = 0);
 
     /// **THE SAME COPY, BUT BLOCKING, AND THE PROFILE FILL NEEDS IT.**  `fill_slot` is asynchronous because on
@@ -243,6 +253,9 @@ public:
 
 private:
     int64_t slot_end(int64_t n) const { return off_.empty() ? n * blob_ : (int64_t) off_[(size_t) n]; }
+    /// The byte count a fill/verify of `slot` may move: `bytes`, or the slot's capacity when `bytes` is
+    /// 0. False with `err` (naming `what`) when the slot is not live or `bytes` is negative/past capacity.
+    bool checked_fill_bytes(int32_t slot, int64_t bytes, int64_t& n, std::string& err, const char* what) const;
     bool open_segmented(uint64_t want, std::string& err);
     void release_segmented();
     uint8_t* base_ = nullptr;

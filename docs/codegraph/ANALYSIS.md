@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25291 function definitions in 2063 source
-files; 36984 call edges resolved to a single definition,
-51897 ambiguous, 54512 external or
+25339 function definitions in 2064 source
+files; 37017 call edges resolved to a single definition,
+51945 ambiguous, 54532 external or
 unresolved. 1826 functions are GPU kernels (`__global__` or launch
-sites); 7915 are test functions.
+sites); 7960 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -30,7 +30,7 @@ can appear twice.
 | `tools/convert` | 1459 | 76 | 1552 | 6231 | 750 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2017 | 261 |
 | `tests/models` | 1146 | 149 | 55 | 3743 | 1146 |
-| `engine/core` | 1108 | 81 | 1006 | 935 | 0 |
+| `engine/core` | 1111 | 81 | 1014 | 937 | 0 |
 | `engine/program` | 961 | 73 | 1550 | 1311 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1688 | 167 |
 | `tests/kernels` | 668 | 78 | 88 | 2711 | 668 |
@@ -43,9 +43,9 @@ can appear twice.
 | `engine/models/ernie55` | 493 | 22 | 680 | 1262 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
 | `engine/vision` | 421 | 18 | 198 | 723 | 0 |
+| `tests/core` | 378 | 52 | 32 | 739 | 378 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
-| `tests/core` | 333 | 51 | 32 | 721 | 333 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 284 | 353 | 32 |
 | `engine/model` | 272 | 27 | 118 | 173 | 0 |
@@ -108,7 +108,7 @@ the engine layout.
 | `engine/models/qwen4exp` | `engine/core` | 531 |
 | `tools/convert` | `engine/core` | 520 |
 | `serve/tests` | `serve` | 435 |
-| `tests/core` | `engine/core` | 376 |
+| `tests/core` | `engine/core` | 398 |
 | `engine/models/qwen4exp` | `engine/log.hpp` | 371 |
 | `serve/tests` | `serve/engine` | 280 |
 | `serve/tests` | `engine/core` | 262 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=74, entry-point=486, filesystem=1047, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7915, vendored=32.
+Tag counts across all functions: auth=74, entry-point=487, filesystem=1051, gpu-kernel=1826, network=380, parser=874, subprocess=187, test=7960, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -247,7 +247,7 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 486 |
+| `main` | 487 |
 | `check` | 221 |
 | `__init__` | 211 |
 | `setUp` | 98 |
@@ -259,9 +259,9 @@ By subsystem (top 15):
 | `init` | 51 |
 | `bytes` | 47 |
 | `tearDown` | 47 |
+| `BASALT_WRAP` | 47 |
 | `get` | 46 |
 | `finish` | 46 |
-| `open` | 41 |
 
 Per-model-family runtimes under `engine/models/*` intentionally repeat
 similarly-named functions; ambiguous call edges are the measurable cost of
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (54512) are dominated by
+External/unresolved edges (54532) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

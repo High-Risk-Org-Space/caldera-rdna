@@ -74,7 +74,13 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    with cpu-labelled falsifiers executing in HIP CI (`checkpoint_deferral_test`,
    `loader_staging_test`, `file_expert_landed_test`; registration 373 total
    200 cpu/173 gpu before, 376 total 203 cpu/173 gpu after, CI run 52496530111).
-   #2/#3/#4/#6/#9 remain (groups B/C). Proof limits: no AMD GPU in CI, so these
+   Status 2026-12-29 (phase 2 step 4, group B): #2 admit into shrunk tail, #3
+   fill clamped to max slot size and #9 spare double-land/return fixed in
+   PR #18 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/18) with
+   cpu-labelled falsifiers executing in HIP CI (`expert_cache_accounting_test`,
+   spare-ownership cases in `file_expert_landed_test`; red on unfixed code run
+   52503330369, green run 52505619548; registration 376 total 203 cpu/173 gpu before,
+   377 total 204 cpu/173 gpu after). #4/#6 remain (group C). Proof limits: no AMD GPU in CI, so these
    are cpu/compile-proven only; AMD runtime commands in docs/testing-amd.md, and
    #7's race proof needs the TSan run recorded there.
 2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.

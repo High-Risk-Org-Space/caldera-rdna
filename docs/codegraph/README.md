@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1375 | 12442 |
+| cpp | 1376 | 12490 |
 | cuda | 283 | 5504 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
 | python | 354 | 6778 |
 | shell | 7 | 11 |
 
-Total: 2063 source files, 25291 function
-definitions. Call edges: 36984 resolved to one definition,
-51897 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 54512 external/unresolved
+Total: 2064 source files, 25339 function
+definitions. Call edges: 37017 resolved to one definition,
+51945 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 54532 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -66,7 +66,7 @@ in `ANALYSIS.md`.
 | `tools/convert` | 1459 | 76 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1146 | 149 | 15 |
-| `engine/core` | 1108 | 81 | 4 |
+| `engine/core` | 1111 | 81 | 4 |
 | `engine/program` | 961 | 73 | 0 |
 | `engine/models/deepseek41` | 957 | 66 | 139 |
 | `tests/kernels` | 668 | 78 | 11 |
@@ -79,9 +79,9 @@ in `ANALYSIS.md`.
 | `engine/models/ernie55` | 493 | 22 | 111 |
 | `serve/web` | 446 | 11 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
+| `tests/core` | 378 | 52 | 0 |
 | `engine/platform` | 370 | 17 | 0 |
 | `tests/program` | 342 | 58 | 0 |
-| `tests/core` | 333 | 51 | 0 |
 | `serve/engine` | 318 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
 | `engine/model` | 272 | 27 | 0 |

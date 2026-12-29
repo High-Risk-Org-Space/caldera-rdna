@@ -428,6 +428,10 @@ void ExpertCache::close() {
 
 /// Layer `l` owns `[l*q, (l+1)*q)` with `q = slots_ / n_layers_`; the LAST layer takes whatever is
 /// left over, so the ranges always cover `0..slots_` exactly and no slot is orphaned by the division.
+/// The range is then clamped to the LIVE slots: after a shrink the unmapped tail is in no layer's range,
+/// so per-layer admission cannot hand it out (a range wholly in the tail comes back empty at the live
+/// bound). The division itself stays over the full count, so a grow restores the original ranges and the
+/// per-layer cursors resume where they stopped.
 void ExpertCache::layer_slot_range(int64_t layer, int64_t& lo, int64_t& hi) const {
     lo = 0;
     hi = 0;
@@ -435,6 +439,8 @@ void ExpertCache::layer_slot_range(int64_t layer, int64_t& lo, int64_t& hi) cons
     const int64_t q = slots_ / n_layers_;
     lo = layer * q;
     hi = (layer == n_layers_ - 1) ? slots_ : (layer + 1) * q;
+    hi = std::min(hi, live_slots_);
+    lo = std::min(lo, hi);
 }
 
 int32_t ExpertCache::slot_of(int64_t layer, int64_t expert) const {
@@ -445,7 +451,10 @@ int32_t ExpertCache::slot_of(int64_t layer, int64_t expert) const {
 int32_t ExpertCache::admit(int64_t layer, int64_t expert) {
     if (layer < 0 || layer >= n_layers_ || expert < 0 || expert >= n_expert_) return kNotResident;
     const size_t at = (size_t) (layer * n_expert_ + expert);
-    if (residency_[at] != kNotResident) return residency_[at];
+    // A resident of the shrunk tail keeps its table entry (a grow hands it out again) but is not
+    // resident now: its slot is unmapped, and device_slot() would refuse the address admit returned.
+    if (residency_[at] != kNotResident)
+        return residency_[at] < live_slots_ ? residency_[at] : kNotResident;
     // THE PER-LAYER PATH.  Same "no eviction" rule, but the ceiling is this layer's own range rather
     // than one counter shared by all layers, which would confine hits to the first few layers.
     if (per_layer_) {
@@ -457,7 +466,7 @@ int32_t ExpertCache::admit(int64_t layer, int64_t expert) {
         ++admitted_;
         return residency_[at];
     }
-    if (next_free_ >= slots_) return kNotResident;   // full: no eviction, deliberately - see the header
+    if (next_free_ >= live_slots_) return kNotResident;   // full, or the rest is the unmapped tail: no eviction - see the header
     residency_[at] = (int32_t) next_free_;
     return (int32_t) next_free_++;
 }
@@ -474,14 +483,28 @@ const uint8_t* ExpertCache::device_slot(int32_t slot) const {
     return base_ + (size_t) slot * (size_t) blob_;
 }
 
-bool ExpertCache::fill_slot(int32_t slot, const uint8_t* host_blob, void* stream, std::string& err, int64_t bytes) {
-    const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
-    uint8_t* dst = device_slot(slot);
-    if (dst == nullptr) {
-        err = "ExpertCache::fill_slot: slot " + std::to_string(slot) + " is outside 0.." +
-              std::to_string(slots() - 1);
+bool ExpertCache::checked_fill_bytes(int32_t slot, int64_t bytes, int64_t& n, std::string& err,
+                                     const char* what) const {
+    if (slot < 0 || slot >= live_slots_) {
+        err = std::string(what) + ": slot " + std::to_string(slot) + " is outside the live 0.." +
+              std::to_string(live_slots_ - 1);
         return false;
     }
+    const int64_t cap = slot_capacity(slot);
+    if (bytes < 0 || bytes > cap) {
+        err = std::string(what) + ": " + std::to_string(bytes) + " bytes do not fit slot " +
+              std::to_string(slot) + " (capacity " + std::to_string(cap) + ")";
+        return false;
+    }
+    n = bytes > 0 ? bytes : cap;   // 0 = this slot, not the largest one
+    return true;
+}
+
+bool ExpertCache::fill_slot(int32_t slot, const uint8_t* host_blob, void* stream, std::string& err, int64_t bytes) {
+    int64_t nb = 0;
+    if (!checked_fill_bytes(slot, bytes, nb, err, "ExpertCache::fill_slot")) return false;
+    const size_t n = (size_t) nb;
+    uint8_t* dst = device_slot(slot);
     if (host_blob == nullptr) {
         err = "ExpertCache::fill_slot: the host blob is null";
         return false;
@@ -497,12 +520,10 @@ bool ExpertCache::fill_slot(int32_t slot, const uint8_t* host_blob, void* stream
 }
 
 bool ExpertCache::fill_slot_blocking(int32_t slot, const uint8_t* host_blob, std::string& err, int64_t bytes) {
-    const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+    int64_t nb = 0;
+    if (!checked_fill_bytes(slot, bytes, nb, err, "ExpertCache::fill_slot_blocking")) return false;
+    const size_t n = (size_t) nb;
     uint8_t* dst = device_slot(slot);
-    if (dst == nullptr) {
-        err = "ExpertCache::fill_slot_blocking: slot outside the arena";
-        return false;
-    }
     if (host_blob == nullptr) {
         err = "ExpertCache::fill_slot_blocking: the host blob is null";
         return false;
@@ -517,11 +538,12 @@ bool ExpertCache::fill_slot_blocking(int32_t slot, const uint8_t* host_blob, std
 }
 
 bool ExpertCache::fill_slot_queued(int32_t slot, const uint8_t* host_blob, std::string& err, int64_t bytes) {
-    const size_t n = (size_t) (bytes > 0 && bytes <= blob_ ? bytes : blob_);
+    int64_t nb = 0;
+    if (!checked_fill_bytes(slot, bytes, nb, err, "ExpertCache::fill_slot_queued")) return false;
+    const size_t n = (size_t) nb;
     uint8_t* dst = device_slot(slot);
-    if (dst == nullptr || host_blob == nullptr) {
-        err = dst == nullptr ? "ExpertCache::fill_slot_queued: slot outside the arena"
-                             : "ExpertCache::fill_slot_queued: the host blob is null";
+    if (host_blob == nullptr) {
+        err = "ExpertCache::fill_slot_queued: the host blob is null";
         return false;
     }
     const cudaError_t e = cudaMemcpyAsync(dst, host_blob, n, cudaMemcpyHostToDevice, (cudaStream_t) 0);
@@ -543,10 +565,11 @@ bool ExpertCache::sync_queued(std::string& err) {
 }
 
 bool ExpertCache::verify_slot(int32_t slot, const uint8_t* host_blob, std::string& err, int64_t bytes) {
-    const int64_t nb = bytes > 0 && bytes <= blob_ ? bytes : blob_;
+    int64_t nb = 0;
+    if (!checked_fill_bytes(slot, bytes, nb, err, "ExpertCache::verify_slot")) return false;
     const uint8_t* src = device_slot(slot);
-    if (src == nullptr) {
-        err = "ExpertCache::verify_slot: slot outside the arena";
+    if (host_blob == nullptr) {
+        err = "ExpertCache::verify_slot: the host blob is null";
         return false;
     }
     // `cudaMemcpy` and not `cudaMemcpyAsync`: this is a startup check, and a check that can be read before it
@@ -564,7 +587,7 @@ bool ExpertCache::verify_slot(int32_t slot, const uint8_t* host_blob, std::strin
         char buf[256];
         std::snprintf(buf, sizeof buf,
                       "ExpertCache::verify_slot: slot %d differs from the arena at byte %llu (of %lld)",
-                      (int) slot, (unsigned long long) first, (long long) blob_);
+                      (int) slot, (unsigned long long) first, (long long) nb);
         err = buf;
         return false;
     }

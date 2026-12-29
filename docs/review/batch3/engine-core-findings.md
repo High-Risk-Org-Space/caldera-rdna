@@ -58,6 +58,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: After shrink, live_slots_ is smaller than slots_, but admit uses slots_/layer range; device_slot then returns null or caller-computed pointer faults.
 - Fix: Clamp admission and per-layer ranges to live_slots_; add shrink-then-admit test.
+- Status 2026-12-29: fixed in PR #18 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/18) — admission (shared counter and per-layer ranges, whose division stays over the full count so a grow restores them) is clamped to `live_slots_`, and an expert resident in the shrunk tail is reported `kNotResident` with its table entry kept for the grow. Falsifier `expert_cache_accounting_test` (cpu-labelled, host VMM fake via `--wrap`: shrink-then-admit shared + per-layer, tail resident, grow resumes) failed on the unfixed code in HIP CI (run 52503330369: "admit after shrink handed out an unmapped tail slot") and passes with the fix (run 52505619548). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 3. [Critical] ExpertCache fill clamps to max slot size, not this slot capacity
 
@@ -86,6 +87,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: In sized arenas, filling a small slot with bytes up to blob_ overruns into the next slot.
 - Fix: Compute capacity from off_[slot+1]-off_[slot] (or blob_ uniform) and reject/clamp to that.
+- Status 2026-12-29: fixed in PR #18 — `slot_capacity(slot)` (the slot's own span, blob size when uniform) bounds `fill_slot`/`fill_slot_blocking`/`fill_slot_queued`/`verify_slot` through one checked helper: `bytes == 0` means this slot, a size past capacity or negative is refused with an error (never clamped to the largest slot, never truncated), and `plan_cache_slots` refuses a blob that does not fit its slot before queueing the loader copy. Cases in `expert_cache_accounting_test` (oversize into a 256-byte slot beside a 4096-byte slot refused on every path, neighbour untouched, exact/`bytes == 0` fills pass) pass in HIP CI (run 52505619548). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 4. [Critical] PeerExperts::raise releases armed kernel after plan failure
 
@@ -259,6 +261,7 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 - Impact: spare_land accepts arbitrary offset and spare_return does not prove ownership; duplicate free places can make two experts share one RAM place.
 - Fix: Track taken/landed/free state per offset; reject double land/return and offsets not issued by spare_take.
+- Status 2026-12-29: fixed in PR #18 — a place is in exactly one state (free, taken via `spare_out_`, or landed in `complement_offsets_`) and only its owning transition moves it: `spare_land`/`spare_return` accept only a taken place, once; `spare_release`/`home_release` refuse a place another expert reads from or one already free/taken; `homes_reclaim` skips regions holding a taken place; close/plan/release clear the taken set. Falsifier cases in `file_expert_landed_test` (arbitrary land/return, double return, double land, return of a landed place, double release, re-take/re-land) failed on the unfixed code in HIP CI (run 52503330369: "spare_land accepted an offset spare_take never issued") and pass with the fix (run 52505619548). AMD runtime-unproven: see docs/testing-amd.md.
 
 ## 10. [High] Shared expert arena identity uses sampled non-cryptographic hash
 
