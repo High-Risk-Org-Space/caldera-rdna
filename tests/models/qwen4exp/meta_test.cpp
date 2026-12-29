@@ -161,6 +161,21 @@ int main() {
 
     kernels::PleConsts c;
     check(c.eos == kernels::PLE_EOS_TOKEN_ID, "the PLE end id defaults to Flash-Next's");
+    // Pack-stated hash constants: a zero head vocab is the modulo's divisor, and offset+vocab wrapping
+    // uint32 would hash into a valid-looking wrong row; both are refused before any table opens.
+    kernels::PleConsts good{};
+    for (int h = 0; h < kernels::PLE_N_HEADS; ++h) {
+        good.vocab[h] = 1000;
+        good.offset[h] = (uint64_t) h * 1000;
+    }
+    check(kernels::ple_consts_error(good).empty(), "in-range PLE constants are accepted");
+    kernels::PleConsts zero_vocab = good;
+    zero_vocab.vocab[3] = 0;
+    check(!kernels::ple_consts_error(zero_vocab).empty(), "a zero PLE head vocab is refused");
+    kernels::PleConsts wrapped = good;
+    wrapped.offset[0] = 0xFFFFFFF0ull;
+    wrapped.vocab[0] = 0x100;
+    check(!kernels::ple_consts_error(wrapped).empty(), "a PLE offset+vocab wrapping uint32 is refused");
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

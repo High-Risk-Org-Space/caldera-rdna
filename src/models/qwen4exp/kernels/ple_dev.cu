@@ -111,6 +111,16 @@ const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::s
         why = "the table's rows do not fit the device decode";
         return nullptr;
     }
+    // the kernel's fmt dispatch falls through to EXL3 for anything but 0/2: refuse an unknown format (or an
+    // EXL3 rate outside 1..8) and constants that cannot hash into this table, before any launch
+    if ((v.fmt != 0 && v.fmt != 1 && v.fmt != 2) || (v.fmt == 1 && (v.exl3_k < 1 || v.exl3_k > 8))) {
+        why = "the table's format has no device decode";
+        return nullptr;
+    }
+    if (const std::string e = ple_consts_error(consts); !e.empty()) {
+        why = e;
+        return nullptr;
+    }
     if (g_base == v.data && g_dev.rows != nullptr) return &g_dev;
     if (g_failed) { why = "the table's registration failed earlier"; return nullptr; }
     const auto t0 = std::chrono::steady_clock::now();

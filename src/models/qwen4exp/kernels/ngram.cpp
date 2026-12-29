@@ -67,9 +67,11 @@ std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out) {
                                 array("qwen4exp.ple.head_offsets", PLE_N_HEADS, c.offset)})
         if (!e.empty()) return e;
     if (const MetaValue* v = g.get("qwen4exp.ple.eos_token_id")) c.eos = (int32_t) v->u;
+    if (const std::string e = ple_consts_error(c); !e.empty()) return e;
     out = c;
     return {};
 }
+
 
 uint64_t ngram_mixed(const int64_t* ctx, const uint64_t* mult, int n) {
     // The first term is an ASSIGNMENT and the rest are XORed into it, which is how the source writes it
@@ -102,7 +104,9 @@ void ngram_rows(const int32_t* tokens, const int32_t* prev, int n_tokens, const 
             const int base = (n - 2) * HEADS_PER_NGRAM;
             for (int g = 0; g < HEADS_PER_NGRAM; ++g) {
                 const int h = base + g;
-                out[i * PLE_N_HEADS + h] = (uint32_t) (mixed % c.vocab[h] + c.offset[h]);
+                // validated consts never take the zero branch; it keeps an unvalidated caller from dividing by zero
+            out[i * PLE_N_HEADS + h] =
+                c.vocab[h] == 0 ? 0 : (uint32_t) (mixed % c.vocab[h] + c.offset[h]);
             }
         }
     }
@@ -358,10 +362,18 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     // assumed.  A wrong data offset would leave a different remainder.
     // A shard may hold other tensors too (Swift 1.5's shard 1 holds layers 0-12 and the table): the table must
     // then fit inside the file at its own offset; alone in its shard (the original's shard 2) it fills it exactly.
-    const uint64_t need = impl_->n_rows * (uint64_t) impl_->rb;
+    if (const std::string e = ple_consts_error(impl_->consts); !e.empty()) {
+        err = e;
+        close();
+        return false;
+    }
+    // checked: a crafted shape[1] near 2^64/rb must not wrap `need` (or offset+need) into a fit
+    uint64_t need = 0;
+    const bool need_ok = impl_->rb != 0 && impl_->n_rows <= UINT64_MAX / (uint64_t) impl_->rb;
+    if (need_ok) need = impl_->n_rows * (uint64_t) impl_->rb;
     const uint64_t have = impl_->file->file_size() - impl_->file->data_start();
     const bool alone = impl_->file->tensors().size() == 1;
-    if (alone ? need != have : t->offset + need > have) {
+    if (!need_ok || (alone ? need != have : t->offset > have || need > have - t->offset)) {
         char buf[256];
         std::snprintf(buf, sizeof buf,
                       "PLE table size mismatch: %llu rows x %d B = %llu at offset %llu, but the file holds %llu from "
@@ -399,7 +411,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->file = nullptr;
         impl_->data = nullptr;
         core::LoadPlan own;
-        if (!impl_->ram.open(gguf_path, table_offset, n_rows * (uint64_t) impl_->rb, core::RamTable::kNgramPart,
+        if (!impl_->ram.open(gguf_path, table_offset, need, core::RamTable::kNgramPart,
                              io.reads != nullptr ? *io.reads : own, err)) {
             close();
             return false;

@@ -134,6 +134,12 @@ inline std::string validate_meta(const GgufFile& g) {
     for (const char* k : {"block_count", "embedding_length", "attention.head_count"}) {
         if (key_u(g, k) == 0) return std::string("missing or zero ") + arch->s + "." + k;
     }
+    if (key_u(g, "block_count") > 1024) return "block_count is out of range";
+    if (key_u(g, "embedding_length") > 65536) return "embedding_length is out of range";
+    if (key_u(g, "feed_forward_length") > 262144) return "feed_forward_length is out of range";
+    if (key_u(g, "attention.head_count") > 1024) return "attention.head_count is out of range";
+    if (const MetaValue* t = g.get("tokenizer.ggml.tokens"); t && t->count > 4194304)
+        return "tokenizer.ggml.tokens is out of range";
     const int n_layers = (int) key_u(g, "block_count");
     const int n_embd = (int) key_u(g, "embedding_length");
     const int base_ff = (int) key_u(g, "feed_forward_length");
