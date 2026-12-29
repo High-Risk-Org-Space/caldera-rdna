@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     if (!cpu::cpu_avx2_ok()) {
         std::printf("pool_native_test SKIPPED: this CPU lacks AVX2\n");
-        return 0;
+        return 77;
     }
     if (!wide_gateless_mxfp4()) return 1;
     std::vector<Format> formats;

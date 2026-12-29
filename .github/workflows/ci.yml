@@ -47,6 +47,8 @@ jobs:
       image: rocm/dev-ubuntu-24.04:7.2.4@sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
       - name: Install build tools and HIP header libraries
         run: |
           apt-get update
@@ -58,8 +60,12 @@ jobs:
           cmake --version
       - name: Configure HIP for gfx1200 (RX 9060 XT) with tests
         run: |
+          ROCM_PATH=$(hipcc --hip-path)
+          echo "ROCM_PATH=$ROCM_PATH"
           cmake -S . -B build-hip -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
+            -DCMAKE_HIP_COMPILER="$ROCM_PATH/lib/llvm/bin/clang++" \
             -DBASALT_BACKEND=HIP \
             -DBASALT_HIP_ARCHES=gfx1200 \
             -DCMAKE_HIP_ARCHITECTURES=gfx1200 \
@@ -72,7 +78,58 @@ jobs:
           ctest --test-dir build-hip -N -L cpu | tail -n 1
           echo "gpu-labelled:"
           ctest --test-dir build-hip -N -L gpu | tail -n 1
-      - name: Build and run grammar_tests (native GBNF proof)
+      # Same configure on the base commit, so a registration change shows its
+      # before/after counts in one log. Configure only; nothing is built.
+      - name: Registered counts on base commit (before)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          cmake --build build-hip --target grammar_tests
-          ctest --test-dir build-hip -R '^grammar_tests$' --output-on-failure
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "no base commit available, skipping before-counts"
+            exit 0
+          fi
+          git worktree add /tmp/base-tree "$BASE_SHA"
+          ROCM_PATH=$(hipcc --hip-path)
+          cmake -S /tmp/base-tree -B /tmp/build-base -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$ROCM_PATH" \
+            -DCMAKE_HIP_COMPILER="$ROCM_PATH/lib/llvm/bin/clang++" \
+            -DBASALT_BACKEND=HIP \
+            -DBASALT_HIP_ARCHES=gfx1200 \
+            -DCMAKE_HIP_ARCHITECTURES=gfx1200 \
+            -DBASALT_MODELS=all \
+            -DBUILD_TESTING=ON > /tmp/base-configure.log 2>&1 || { tail -n 50 /tmp/base-configure.log; exit 1; }
+          echo "base total:"
+          ctest --test-dir /tmp/build-base -N | tail -n 1
+          echo "base cpu-labelled:"
+          ctest --test-dir /tmp/build-base -N -L cpu | tail -n 1
+          echo "base gpu-labelled:"
+          ctest --test-dir /tmp/build-base -N -L gpu | tail -n 1
+      # Compile proof for the portable/cpu-labelled tests wired into HIP, plus
+      # grammar_tests (the native GBNF change). Building every registered
+      # target is left to a real AMD machine; this list is the wiring proof.
+      - name: Build wired portable native tests (HIP compile proof)
+        run: |
+          cmake --build build-hip --parallel 4 --target \
+            grammar_tests qwen4exp_dflash2_vocab_test shipped_profiles_test \
+            model_registry_test iq1s_parity native_expert_parity \
+            route_tail_skip_parity sampler_parity logprobs_parity \
+            gqa_attn_parity narrow_bf16_parity silu_parity \
+            cls_encoder_parity pool_encoder_parity vision_cuda_parity \
+            qwen4exp_dmtp_ops_test file_expert_source_test \
+            conversation_validation_test ple_bf16_parity route_prior_parity \
+            qsa_parity kv_q4_parity prefill_route_count_test \
+            hc_fp8_mix_ref_parity
+      - name: Run cpu-labelled tests among those built
+        run: |
+          ctest --test-dir build-hip --output-on-failure -R \
+            '^(grammar_tests|qwen4exp_dflash2_vocab_test|shipped_profiles_test|model_registry_test|iq1s_parity_cpu|native_expert_parity_cpu_.*|native_expert_parity_q8k_quant|native_expert_parity_mxfp4|file_expert_source_test|conversation_validation_test|ple_bf16_parity)$'
+      # Skip falsifier: gpu-labelled tests on this GPU-less runner must report
+      # Skipped (exit 77), never Passed and never Failed.
+      - name: Skip falsifier (no GPU here, must report Skipped)
+        run: |
+          for t in logprobs_parity cls_encoder_parity qwen4exp_dmtp_ops_test; do
+            out=$(ctest --test-dir build-hip -R "^${t}$" 2>&1)
+            echo "$out"
+            echo "$out" | grep -q "Skipped" || { echo "FAIL: $t did not report Skipped"; exit 1; }
+          done

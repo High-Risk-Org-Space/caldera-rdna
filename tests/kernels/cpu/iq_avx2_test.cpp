@@ -502,7 +502,7 @@ int main(int argc, char** argv) {
     }
     if (!cpu::cpu_avx2_ok()) {
         std::printf("iq_avx2_test SKIPPED: this CPU lacks AVX2\n");
-        return 0;
+        return 77;
     }
     const bool vnni = cpu::cpu_avxvnni_ok();
     const bool avx512 = cpu::cpu_avx512_ok();

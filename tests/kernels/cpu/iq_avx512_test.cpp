@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
     }
     if (!cpu::cpu_avx512_ok()) {
         std::printf("iq_avx512_test SKIPPED: this CPU lacks the AVX-512 set the kernels need\n");
-        return 0;
+        return 77;
     }
     std::printf("iq_avx512_test: %s\n", cpu::cpu_name().c_str());
     int bad = 0;

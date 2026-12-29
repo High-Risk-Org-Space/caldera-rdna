@@ -97,6 +97,11 @@ std::vector<double> norm_ref(const std::vector<float>& x, const std::vector<floa
 }  // namespace
 
 int main() {
+    int n_dev = 0;
+    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        std::printf("qwen4exp_dmtp_ops_test: SKIPPED (no device)\n");
+        return 77;
+    }
     std::mt19937 rng(7);
     const auto emb = randn((size_t) T * N, 1.f, rng), delta = randn(N, 0.5f, rng), x0 = randn((size_t) T * WIDE, 1.f, rng);
     const auto gamma = randn(WIDE, 0.3f, rng), z = randn((size_t) T * LR, 3.f, rng), w = randn((size_t) T * WIDE, 0.5f, rng);

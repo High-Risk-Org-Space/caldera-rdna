@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     const int workers = argc > 2 ? std::atoi(argv[2]) : (int) cpu::physical_cores(true).size();
     if (!cpu::cpu_avx2_ok()) {
         std::printf("CPU lacks AVX2: pool_stress SKIPPED\n");
-        return 0;
+        return 77;
     }
     constexpr int NJ = 4;
     std::vector<float> out((size_t) NJ * kWidth);

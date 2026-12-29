@@ -38,7 +38,15 @@ def run_python_suites() -> tuple[int, list[str], int]:
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     suite.addTests(loader.discover(str(ROOT / "serve" / "tests"), top_level_dir=str(ROOT)))
-    suite.addTests(loader.discover(str(ROOT / "tests" / "serve"), top_level_dir=str(ROOT)))
+    # tests/serve has no __init__.py, so discovery refuses it; load its
+    # test modules by file path instead of adding package markers to tests/.
+    import importlib.util
+
+    for path in sorted((ROOT / "tests" / "serve").glob("test_*.py")):
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        suite.addTests(loader.loadTestsFromModule(module))
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     bad = [str(test) for test, _ in result.failures + result.errors]
     # str(test) is "test_ranking (serve.tests.test_salty_api.RealDocs)";

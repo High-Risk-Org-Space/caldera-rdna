@@ -494,6 +494,11 @@ int run_video(const char* model, const char* clip) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    int n_dev = 0;
+    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) {
+        std::printf("vision_cuda_parity: SKIPPED (no device)\n");
+        return 77;
+    }
     if (argc >= 2 && !std::strcmp(argv[1], "kernels")) {
         test_layernorm();
         test_embed_rope_qkv();
