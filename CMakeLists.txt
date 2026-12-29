@@ -1427,6 +1427,28 @@ if(BUILD_TESTING)
   basalt_embed_manifest(expert_cache_accounting_test)
   basalt_cpu_test(NAME expert_cache_accounting_test COMMAND expert_cache_accounting_test)
   set_tests_properties(expert_cache_accounting_test PROPERTIES TIMEOUT 60)
+  # failed plan/land fault injection (batch3 engine-core #4/#6): host fake runtime + kernel launches
+  add_executable(land_failure_test tests/core/land_failure_test.cpp)
+  if(NOT WIN32)
+    target_link_options(land_failure_test PRIVATE
+    -Wl,--wrap=cudaMalloc -Wl,--wrap=cudaFree -Wl,--wrap=cudaMemset -Wl,--wrap=cudaMemsetAsync -Wl,--wrap=cudaMemcpy 
+    -Wl,--wrap=cudaMemcpyAsync -Wl,--wrap=cudaGetDevice -Wl,--wrap=cudaSetDevice -Wl,--wrap=cudaGetDeviceCount 
+    -Wl,--wrap=cudaDeviceGetAttribute -Wl,--wrap=cudaDeviceGetPCIBusId -Wl,--wrap=cudaDeviceGetStreamPriorityRange 
+    -Wl,--wrap=cudaMemGetInfo -Wl,--wrap=cudaGetLastError -Wl,--wrap=cudaGetErrorString -Wl,--wrap=cudaHostRegister 
+    -Wl,--wrap=cudaHostUnregister -Wl,--wrap=cudaHostGetDevicePointer -Wl,--wrap=cudaStreamCreateWithFlags 
+    -Wl,--wrap=cudaStreamCreateWithPriority -Wl,--wrap=cudaStreamDestroy -Wl,--wrap=cudaStreamSynchronize 
+    -Wl,--wrap=cudaStreamQuery -Wl,--wrap=cudaStreamWaitEvent -Wl,--wrap=cudaEventCreateWithFlags 
+    -Wl,--wrap=cudaEventDestroy -Wl,--wrap=cudaEventRecord -Wl,--wrap=cudaEventSynchronize -Wl,--wrap=cudaEventQuery 
+    -Wl,--wrap=cudaDeviceSynchronize -Wl,--wrap=cudaHostAlloc -Wl,--wrap=cudaFreeHost 
+    -Wl,--wrap=_ZN6basalt7kernels9wait_wordEPKjjPv 
+    -Wl,--wrap=_ZN6basalt7kernels23quantize_q8_1_rows_copyEPKfllPvPKvS3_iS3_ 
+    -Wl,--wrap=_ZN6basalt7kernels21native_expert_groupedERKNS0_18NativeExpertLayoutEPKyPKiS7_S7_S7_llPKvPvPfSA_l 
+    -Wl,--wrap=_ZN6basalt7kernels16scatter_rows_f32EPKfPfPKillPvS5_)
+  endif()
+  target_link_libraries(land_failure_test PRIVATE model_qwen4exp_engine)
+  basalt_embed_manifest(land_failure_test)
+  basalt_cpu_test(NAME land_failure_test COMMAND land_failure_test)
+  set_tests_properties(land_failure_test PROPERTIES TIMEOUT 60)
   endif()
 
   add_executable(peer_reassign_test tests/core/peer_reassign_test.cpp)
@@ -3935,6 +3957,28 @@ if(BUILD_TESTING)
       target_link_libraries(expert_cache_accounting_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(expert_cache_accounting_test)
       basalt_cpu_test(NAME expert_cache_accounting_test COMMAND expert_cache_accounting_test)
+      # failed plan/land fault injection (batch3 engine-core #4/#6): host fake runtime + kernel launches
+      add_executable(land_failure_test tests/core/land_failure_test.cpp)
+      if(NOT WIN32)
+        target_link_options(land_failure_test PRIVATE
+        -Wl,--wrap=hipMalloc -Wl,--wrap=hipFree -Wl,--wrap=hipMemset -Wl,--wrap=hipMemsetAsync -Wl,--wrap=hipMemcpy 
+        -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipGetDevice -Wl,--wrap=hipSetDevice -Wl,--wrap=hipGetDeviceCount 
+        -Wl,--wrap=hipDeviceGetAttribute -Wl,--wrap=hipDeviceGetPCIBusId -Wl,--wrap=hipDeviceGetStreamPriorityRange 
+        -Wl,--wrap=hipMemGetInfo -Wl,--wrap=hipGetLastError -Wl,--wrap=hipGetErrorString -Wl,--wrap=hipHostRegister 
+        -Wl,--wrap=hipHostUnregister -Wl,--wrap=hipHostGetDevicePointer -Wl,--wrap=hipStreamCreateWithFlags 
+        -Wl,--wrap=hipStreamCreateWithPriority -Wl,--wrap=hipStreamDestroy -Wl,--wrap=hipStreamSynchronize 
+        -Wl,--wrap=hipStreamQuery -Wl,--wrap=hipStreamWaitEvent -Wl,--wrap=hipEventCreateWithFlags 
+        -Wl,--wrap=hipEventDestroy -Wl,--wrap=hipEventRecord -Wl,--wrap=hipEventSynchronize -Wl,--wrap=hipEventQuery 
+        -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipHostMalloc -Wl,--wrap=hipHostFree 
+        -Wl,--wrap=_ZN6basalt7kernels9wait_wordEPKjjPv 
+        -Wl,--wrap=_ZN6basalt7kernels23quantize_q8_1_rows_copyEPKfllPvPKvS3_iS3_ 
+        -Wl,--wrap=_ZN6basalt7kernels21native_expert_groupedERKNS0_18NativeExpertLayoutEPKyPKiS7_S7_S7_llPKvPvPfSA_l 
+        -Wl,--wrap=_ZN6basalt7kernels16scatter_rows_f32EPKfPfPKillPvS5_)
+      endif()
+      target_link_libraries(land_failure_test PRIVATE model_qwen4exp_engine)
+      basalt_embed_manifest(land_failure_test)
+      basalt_cpu_test(NAME land_failure_test COMMAND land_failure_test)
+      set_tests_properties(land_failure_test PROPERTIES TIMEOUT 60)
       add_executable(expert_profile_save_test tests/core/expert_profile_save_test.cpp)
       target_link_libraries(expert_profile_save_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(expert_profile_save_test)
