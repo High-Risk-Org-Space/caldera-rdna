@@ -112,19 +112,24 @@ jobs:
             gqa_attn_parity silu_parity \
             cls_encoder_parity pool_encoder_parity vision_cuda_parity \
             qwen4exp_dmtp_ops_test file_expert_source_test \
-            conversation_validation_test ple_bf16_parity route_prior_parity \
+            conversation_validation_test conversation_transfer_test \
+            expert_cache_per_layer_test expert_cache_segmented_test \
+            expert_cache_seg_start_test kv_arena_test \
+            ple_bf16_parity route_prior_parity \
             qsa_parity kv_q4_parity prefill_route_count_test \
             glm5next_malformed_pack_test museglimmer_malformed_pack_test \
             qwen35_malformed_pack_test inkling2_malformed_pack_test
       - name: Run cpu-labelled tests among those built
         run: |
           ctest --test-dir build-hip --output-on-failure -R \
-            '^(grammar_tests|qwen4exp_dflash2_vocab_test|shipped_profiles_test|model_registry_test|iq1s_parity_cpu|native_expert_parity_cpu_.*|native_expert_parity_q8k_quant|native_expert_parity_mxfp4|file_expert_source_test|conversation_validation_test|ple_bf16_parity|glm5next_malformed_pack_test|museglimmer_malformed_pack_test|qwen35_malformed_pack_test|inkling2_malformed_pack_test)$'
+            '^(grammar_tests|qwen4exp_dflash2_vocab_test|shipped_profiles_test|model_registry_test|iq1s_parity_cpu|native_expert_parity_cpu_.*|native_expert_parity_q8k_quant|native_expert_parity_mxfp4|file_expert_source_test|conversation_validation_test|conversation_transfer_test|ple_bf16_parity|glm5next_malformed_pack_test|museglimmer_malformed_pack_test|qwen35_malformed_pack_test|inkling2_malformed_pack_test)$'
       # Skip falsifier: gpu-labelled tests on this GPU-less runner must report
       # Skipped (exit 77), never Passed and never Failed.
       - name: Skip falsifier (no GPU here, must report Skipped)
         run: |
-          for t in logprobs_parity cls_encoder_parity qwen4exp_dmtp_ops_test; do
+          for t in logprobs_parity cls_encoder_parity qwen4exp_dmtp_ops_test \
+              expert_cache_per_layer_test expert_cache_segmented_test \
+              expert_cache_seg_start_test kv_arena_test; do
             out=$(ctest --test-dir build-hip -R "^${t}$" 2>&1)
             echo "$out"
             echo "$out" | grep -q "Skipped" || { echo "FAIL: $t did not report Skipped"; exit 1; }

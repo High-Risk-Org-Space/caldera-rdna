@@ -3845,8 +3845,8 @@ if(BUILD_TESTING)
     basalt_gpu_test(NAME gdn_seg_split_parity COMMAND gdn_seg_split_parity)
 
     if(BASALT_MODEL_QWEN4EXP)
-      # cpu-labelled engine tests (host only; conversation_transfer_test stays CUDA-only: it fault-injects
-      # through GNU --wrap of the cudaMemcpy symbols, which the HIP shim does not provide under those names)
+      # cpu-labelled engine tests (host only; conversation_transfer_test fault-injects through GNU --wrap,
+      # of the hipMemcpy symbols here: the shim's inline cuda* wrappers call those names)
       add_executable(file_expert_source_test tests/core/file_expert_source_test.cpp)
       target_link_libraries(file_expert_source_test PRIVATE model_qwen4exp_engine)
       basalt_embed_manifest(file_expert_source_test)
@@ -3874,6 +3874,17 @@ if(BUILD_TESTING)
       add_executable(expert_dispatch_test tests/core/expert_dispatch_test.cpp)
       target_link_libraries(expert_dispatch_test PRIVATE model_qwen4exp_engine)
       basalt_cpu_test(NAME expert_dispatch_test COMMAND expert_dispatch_test)
+      # transfer-failure fault injection, as on CUDA but wrapping the hip* runtime symbols (GNU ld only)
+      if(NOT WIN32)
+        add_executable(conversation_transfer_test tests/core/conversation_validation_test.cpp)
+        target_compile_definitions(conversation_transfer_test PRIVATE CONVERSATION_TEST_TRANSFERS)
+        target_link_options(conversation_transfer_test PRIVATE
+          -Wl,--wrap=hipMemcpy -Wl,--wrap=hipMemcpyAsync -Wl,--wrap=hipStreamSynchronize
+          -Wl,--wrap=hipDeviceSynchronize -Wl,--wrap=hipGetLastError)
+        target_link_libraries(conversation_transfer_test PRIVATE model_qwen4exp_engine)
+        basalt_cpu_test(NAME conversation_transfer_test COMMAND conversation_transfer_test)
+        set_tests_properties(conversation_transfer_test PROPERTIES ENVIRONMENT "HIP_VISIBLE_DEVICES=-1" TIMEOUT 120)
+      endif()
 
       # cpu-labelled PLE host tests
       add_executable(ple_bf16_parity tests/kernels/ple_bf16_parity.cpp)
@@ -3935,8 +3946,28 @@ if(BUILD_TESTING)
       add_executable(prefill_route_count_test tests/models/qwen4exp/prefill/prefill_route_count_test.cpp)
       target_link_libraries(prefill_route_count_test PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
       basalt_gpu_test(NAME prefill_route_count_test COMMAND prefill_route_count_test)
-      # hc_fp8_mix_ref_parity stays CUDA-only for now: it calls hc_fp8_mix_internal::read_on/stream_kernel,
-      # which hc_fp8_mix.cu compiles only under !BASALT_BACKEND_HIP, so the HIP link fails (undefined symbol).
+      # gpu-labelled cache/arena tests: device + virtual-memory probes exit 77 without either, so on a
+      # GPU-less runner they report Skipped; running them needs a real AMD card (docs/testing-amd.md)
+      add_executable(expert_cache_per_layer_test tests/core/expert_cache_per_layer_test.cpp)
+      target_link_libraries(expert_cache_per_layer_test PRIVATE model_qwen4exp_engine)
+      basalt_gpu_test(NAME expert_cache_per_layer_test COMMAND expert_cache_per_layer_test)
+      set_tests_properties(expert_cache_per_layer_test PROPERTIES TIMEOUT 60)
+      add_executable(expert_cache_segmented_test tests/core/expert_cache_segmented_test.cpp)
+      target_link_libraries(expert_cache_segmented_test PRIVATE model_qwen4exp_engine)
+      basalt_gpu_test(NAME expert_cache_segmented_test COMMAND expert_cache_segmented_test)
+      set_tests_properties(expert_cache_segmented_test PROPERTIES TIMEOUT 60)
+      add_executable(expert_cache_seg_start_test tests/core/expert_cache_seg_start_test.cpp)
+      target_link_libraries(expert_cache_seg_start_test PRIVATE model_qwen4exp_engine)
+      basalt_gpu_test(NAME expert_cache_seg_start_test COMMAND expert_cache_seg_start_test)
+      set_tests_properties(expert_cache_seg_start_test PROPERTIES TIMEOUT 60)
+      add_executable(kv_arena_test tests/core/kv_arena_test.cpp)
+      target_link_libraries(kv_arena_test PRIVATE model_qwen4exp_engine)
+      basalt_gpu_test(NAME kv_arena_test COMMAND kv_arena_test)
+      set_tests_properties(kv_arena_test PROPERTIES TIMEOUT 60)
+      # hc_fp8_mix_ref_parity stays CUDA-only: it forces the CUDA stream/encoded routes through
+      # hc_fp8_mix_internal::read_on/stream_kernel, which hc_fp8_mix.cu compiles only in its
+      # !BASALT_BACKEND_HIP half; the HIP half is one monolithic dispatch with no separable
+      # stream down/up kernels, so there is no honest HIP definition of those symbols yet.
       # HIP keeps the invariance-only hc_fp8_mix_parity above; see docs/testing-amd.md.
     endif()
   endif()
