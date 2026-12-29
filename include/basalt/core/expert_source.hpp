@@ -32,6 +32,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <string>
 #include <vector>
@@ -349,11 +350,14 @@ public:
     int64_t spares_free() const { return (int64_t) spare_free_.size(); }
     /// A free place for `layer`'s blob (or `expert`'s exact v8 size when `expert >= 0`), or nullptr.
     uint8_t* spare_take(int64_t layer, uint64_t& off, int64_t expert = -1);
-    /// `out` (held by no place) is read from the place at `off` from now on.
+    /// `out` (held by no place) is read from the place at `off` from now on. Only a place `spare_take`
+    /// issued and neither landed nor returned yet may land, and only once; anything else is refused.
     bool spare_land(int64_t layer, int64_t out, uint64_t off);
-    /// `in`'s place is free (it is resident on the GPU now).
+    /// `in`'s place is free (it is resident on the GPU now). Refused when another expert reads from the
+    /// same place or the place is already free/taken, so a place is never freed twice.
     bool spare_release(int64_t layer, int64_t in);
-    /// A place `spare_take` gave, unused.
+    /// A place `spare_take` gave, unused. A landed place, a second return, or an offset `spare_take`
+    /// never issued is ignored: it must not add a free entry for a place someone still owns.
     void spare_return(int64_t layer, uint64_t off);
     /// After loading, before any reader runs: keeps more experts in RAM, in a second region placed after the first
     /// in the offset space, hottest first (`rank`) as far as ram_tier_room of the available RAM and the reserve allows,
@@ -518,6 +522,13 @@ private:
     int64_t spares_want_ = 0;
     std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, capacity bytes) of free places
     std::unordered_map<uint64_t, uint64_t> spare_cap_;        // offset -> true slot capacity while taken or landed
+    /// Offsets `spare_take` issued that have neither landed nor been returned. A place is in exactly one
+    /// state - free (`spare_free_`), taken (here), or landed (a `complement_offsets_` entry) - and only
+    /// the transition that owns it moves it, so no place can land on two experts or be freed twice.
+    std::unordered_set<uint64_t> spare_out_;
+    /// Whether the landed place at `off` (owned by expert index `owner`) may join the free places:
+    /// not taken, not already free, and read by no other expert.
+    bool spare_place_releasable(size_t owner, uint64_t off) const;
     std::atomic<int64_t> file_reads_{0};
     int64_t reads_ = 0;
     int fd_ = -1;

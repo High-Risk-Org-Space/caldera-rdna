@@ -380,6 +380,7 @@ void FileExpertSource::close() {
     exchanges_ = 0;
     spare_free_.clear();
     spare_cap_.clear();
+    spare_out_.clear();
     file_reads_.store(0);
     complement_arena_ = nullptr;
     complement_host_ = nullptr;
@@ -448,6 +449,12 @@ bool plan_cache_slots(LoadPlan& plan, ExpertSource& src, ExpertCache& cache, int
         }
         LoadItem it;
         it.bytes = lay.blob_size(layer, expert);
+        if ((int64_t) it.bytes > cache.slot_capacity(slots[i])) {
+            err = "ExpertCache::fill_slot: expert " + std::to_string(layer) + "/" + std::to_string(expert) +
+                  " (" + std::to_string(it.bytes) + " bytes) does not fit slot " + std::to_string(slots[i]) +
+                  " (capacity " + std::to_string(cache.slot_capacity(slots[i])) + ")";
+            return false;
+        }
         it.dev = dst;
         it.device = device;
         int fd = -1;
@@ -907,6 +914,7 @@ bool FileExpertSource::plan_cache_complement(
     complement_lent_slots_ = lend ? n_slots - keep_from : 0;
     spare_free_.clear();
     spare_cap_.clear();
+    spare_out_.clear();
     {
         uint64_t at = spare_at;
         for (const auto& [b, n] : spare_sizes)
@@ -983,6 +991,9 @@ uint64_t FileExpertSource::pin_pending() const {
 void FileExpertSource::release_complement() {
     complement_generation_.fetch_add(1);   // a queued after-reads step for this copy must fail, not pin freed memory
     complement_landed_ = false;
+    spare_free_.clear();   // the places were in the arena being freed; none may be taken/landed/returned now
+    spare_cap_.clear();
+    spare_out_.clear();
     if (complement_arena_ == nullptr) return;
     if (complement_allocation_.allocation_pinned()) complement_allocation_.reset();
     else if (pending_complement_.pinned_ok) (void) cudaFreeHost(complement_arena_);
@@ -1135,6 +1146,7 @@ bool FileExpertSource::home_release(int64_t layer, int64_t expert) {
     if (i >= complement_offsets_.size() || complement_offsets_[i] == kNoComplement || complement_offsets_[i] < homes_start())
         return false;
     const uint64_t off = complement_offsets_[i];
+    if (!spare_place_releasable(i, off)) return false;
     uint64_t cap = blob_bytes_at(layer, expert);
     if (auto it = spare_cap_.find(off); it != spare_cap_.end()) {
         cap = it->second;
@@ -1152,6 +1164,7 @@ uint64_t FileExpertSource::homes_reclaim() {
         if (detail::home_region_used(r, complement_offsets_)) continue;
         bool pending = false;
         for (const auto& p : homes_pending_) pending = pending || (p.second >= r.base && p.second - r.base < r.bytes);
+        for (uint64_t off : spare_out_) pending = pending || (off >= r.base && off - r.base < r.bytes);
         if (pending) continue;
         spare_free_.erase(std::remove_if(spare_free_.begin(), spare_free_.end(),
                                          [&](const std::pair<uint64_t, uint64_t>& f) {
@@ -1362,7 +1375,7 @@ uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off, int64_t expe
     // Best-fit over places with capacity >= need, preferring places outside homes_ so home regions can be reclaimed.
     for (size_t i = spare_free_.size(); i-- > 0;) {
         const uint64_t cap = spare_free_[i].second;
-        if (cap < need) continue;
+        if (cap < need || spare_out_.count(spare_free_[i].first) != 0) continue;
         const bool non_home = spare_free_[i].first < hs;
         if (pick == spare_free_.size() || (non_home && !pick_non_home) ||
             (non_home == pick_non_home && cap < pick_cap)) {
@@ -1380,6 +1393,7 @@ uint8_t* FileExpertSource::spare_take(int64_t layer, uint64_t& off, int64_t expe
     spare_free_[pick] = spare_free_.back();
     spare_free_.pop_back();
     spare_cap_[off] = cap;
+    spare_out_.insert(off);   // taken: only spare_land/spare_return of this offset may move it now
     return dst;
 }
 
@@ -1387,9 +1401,13 @@ bool FileExpertSource::spare_land(int64_t layer, int64_t out, uint64_t off) {
     if (!complement_landed_ || layer < 0 || out < 0 || layer >= n_layers_ || out >= n_expert_) return false;
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) out;
     const uint64_t need = blob_bytes_at(layer, out);
-    if (auto it = spare_cap_.find(off); it != spare_cap_.end() && it->second < need) return false;
+    // Only a place spare_take issued and neither landed nor returned yet may land, and only once:
+    // an arbitrary offset, a free place, or a place already landed on another expert is refused.
+    if (spare_out_.count(off) == 0) return false;
+    if (auto it = spare_cap_.find(off); it == spare_cap_.end() || it->second < need) return false;
     if (i >= complement_offsets_.size() || complement_offsets_[i] != kNoComplement ||
         host_at(off, need) == nullptr) return false;
+    spare_out_.erase(off);
     complement_offsets_[i] = off;
     ++exchanges_;
     return true;
@@ -1400,6 +1418,7 @@ bool FileExpertSource::spare_release(int64_t layer, int64_t in) {
     const size_t i = (size_t) layer * (size_t) n_expert_ + (size_t) in;
     if (i >= complement_offsets_.size() || complement_offsets_[i] == kNoComplement) return false;
     const uint64_t off = complement_offsets_[i];
+    if (!spare_place_releasable(i, off)) return false;
     uint64_t cap = blob_bytes_at(layer, in);
     if (auto it = spare_cap_.find(off); it != spare_cap_.end()) {
         cap = it->second;
@@ -1418,12 +1437,24 @@ bool FileExpertSource::equals_file(int64_t layer, int64_t expert, const uint8_t*
 
 void FileExpertSource::spare_return(int64_t layer, uint64_t off) {
     if (layer < 0 || layer >= n_layers_) return;
+    // Only a place spare_take issued and neither landed nor returned yet comes back: a double return,
+    // a landed place, or an offset never issued must not add a (second) free entry for the same place.
+    if (spare_out_.erase(off) == 0) return;
     uint64_t cap = layer_blob_bytes_[(size_t) layer];
     if (auto it = spare_cap_.find(off); it != spare_cap_.end()) {
         cap = it->second;
         spare_cap_.erase(it);
     }
     spare_free_.emplace_back(off, cap);
+}
+
+bool FileExpertSource::spare_place_releasable(size_t owner, uint64_t off) const {
+    if (spare_out_.count(off) != 0) return false;   // taken for a copy that has not landed
+    for (const auto& f : spare_free_)
+        if (f.first == off) return false;   // already free: freeing again would duplicate the place
+    for (size_t i = 0; i < complement_offsets_.size(); ++i)
+        if (i != owner && complement_offsets_[i] == off) return false;   // another expert reads from it
+    return true;
 }
 
 uint8_t* FileExpertSource::exchange_buffer(int64_t q) const {
