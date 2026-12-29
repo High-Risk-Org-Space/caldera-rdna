@@ -1,12 +1,15 @@
 // src/models/inkling2/pack.cpp - reads the Inkling 2 pack's meta section.
 #include "models/inkling2/pack.hpp"
 
+#include "basalt/model/pack_json.hpp"
+
 #include <sstream>
 
 namespace basalt::models::inkling2 {
 namespace {
 
 using core::Json;
+namespace pack_json = basalt::model::pack_json;
 
 double num_or(const Json* j, double d) { return j && j->is_number() ? j->num() : d; }
 
@@ -82,8 +85,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.gate_rank = u("loop.gate_rank");
     g.image_token = u("image_token_id", -1);
     g.context_length = (int64_t) num_or(k("context_length"), 0);
-    if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
-    if (g.n_layers <= 0 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.block <= 0) {
+    if (const Json* t = kv->get("tokenizer.ggml.tokens"))
+        g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;
+    if (g.n_layers <= 0 || g.n_layers > 1024 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.block <= 0) {
         err = path + ": meta.gguf_kv's inkling2 geometry is incomplete";
         return false;
     }
@@ -92,7 +96,7 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         g.window != g.extent || g.conv != 4 || g.n_expert <= 0 || g.n_expert > 512 || g.n_expert % 32 ||
         g.n_used <= 0 || g.n_used > 16 || g.n_used > g.n_expert || g.n_ff_exp <= 0 ||
         g.loop_start <= 0 || g.loop_start >= g.loop_end || g.loop_end > g.n_layers || g.loop_start % g.block ||
-        g.loop_end % g.block || g.loop_passes < 1 || g.gate_rank <= 0) {
+        g.loop_end % g.block || g.loop_passes < 1 || g.loop_passes > 64 || g.gate_rank <= 0 || g.gate_rank > 65536) {
         err = path + ": an Inkling 2 layout this engine does not run (width 2304, 24 query and 8 key/value heads of 128, "
                      "relative states of 16 over 1,024 positions, the window 1,024, convolutions of 4, a loop on block "
                      "boundaries)";
@@ -138,31 +142,33 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         df.rms_eps = f("dflash2.attention.layer_norm_rms_epsilon", 1e-6);
     }
 
+    // A drafter named by block_count alone (every other field zero) is a pack cut short, not a drafter:
+    // refuse it here with the fields named, rather than at plan time with a layout message. The plan checks
+    // the exact layout the kernels run; this checks the geometry is whole and in range at all.
+    if (d.present && (d.n_layers < 1 || d.n_layers > 64 || d.block < 1 || d.block > 1024 || d.n_head < 1 ||
+                      d.n_head_kv < 1 || d.head_dim < 1 || d.n_ff < 1 || d.window < 1 || d.markov_rank < 1 ||
+                      (int) d.swa.size() != d.n_layers || d.targets.empty() || d.targets.size() > 64)) {
+        err = path + ": meta.gguf_kv's inkling2.dspark geometry is incomplete";
+        return false;
+    }
+    if (df.present && (df.n_layers < 1 || df.n_layers > 64 || df.block < 1 || df.block > 1024 || df.n_head < 1 ||
+                       df.n_head_kv < 1 || df.head_dim < 1 || df.n_ff < 1 || df.window < 1 ||
+                       df.conv_kernel < 1 || df.conv_group < 1 || df.selector_rank < 1 || df.selector_top_k < 1 ||
+                       df.mask_id < 0 || df.mask_id >= g.n_vocab || df.targets.empty() || df.targets.size() > 64)) {
+        err = path + ": meta.gguf_kv's inkling2.dflash2 geometry is incomplete";
+        return false;
+    }
+
     p.vision = p.file.range("vision/mmproj");
     for (const auto& [name, t] : tj->members) {
-        if (!t.is_object()) {
-            err = path + ": tensor " + name + " is not an object";
-            return false;
-        }
+        pack_json::TensorRange tr;
+        if (!pack_json::tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = (int) num_or(t.get("type_id"), 0);
-        if (const Json* sh = t.get("shape"); sh && sh->is_array())
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = (uint64_t) num_or(t.get("bytes"), 0);
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
-        const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
-        const Json* off = t.get("offset");
-        if (!off || off->type != Json::Type::Int || off->neg) {
-            err = path + ": tensor " + name + " has no valid offset";
-            return false;
-        }
-        r.offset = sec->offset + off->u64();
+        r.type = tr.type;
+        r.shape = std::move(tr.shape);
+        r.offset = tr.offset;
+        r.bytes = tr.bytes;
         p.tensors.emplace(name, std::move(r));
     }
 
@@ -178,8 +184,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         std::istringstream ls(line);
         long long l, gu, dt;
         unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= g.n_layers || seen[(size_t) l] || by == 0) {
-            err = "experts.layout: bad line '" + line + "'";
+        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= g.n_layers || seen[(size_t) l] || by == 0 ||
+            !pack_json::expert_region_in_section(off, by, (uint64_t) g.n_expert, p.experts_range.bytes)) {
+            err = "experts.layout: bad line '" + line + "' (or its experts run past the experts section)";
             return false;
         }
         p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};

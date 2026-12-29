@@ -54,17 +54,19 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     g.softcap = (float) num("final_logit_softcapping");
     g.image_token = (int) num("image_token_id");
     g.context_length = (int64_t) num("context_length");
-    if (const Json* t = kv->get("tokenizer.ggml.tokens")) g.n_vocab = (int) t->count;
+    if (const Json* t = kv->get("tokenizer.ggml.tokens"))
+        g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;   // a vocab no pack holds reads as no vocab
     if (!missing.empty()) {
         err = path + ": meta.gguf_kv lacks " + missing;
         return false;
     }
-    if (g.n_layers <= 0 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd % 256 || g.n_ff % 256 || g.window <= 0 ||
+    if (g.n_layers <= 0 || g.n_layers > 1024 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd <= 0 ||
+        g.n_embd > 65536 || g.n_embd % 256 || g.n_ff <= 0 || g.n_ff > 262144 || g.n_ff % 256 || g.window <= 0 ||
         g.softcap <= 0.f || g.rms_eps <= 0.f || g.post_eps <= 0.f || g.q_scale <= 0.f || g.out_mult <= 0.f) {
         err = path + ": meta.gguf_kv's museglimmer geometry is incomplete";
         return false;
     }
-    if (g.hd != kHeadDim || g.n_kv < 1 || g.n_head % g.n_kv || g.n_head > kMaxHeads || g.n_head / g.n_kv > kMaxGroup ||
+    if (g.hd != kHeadDim || g.n_head < 1 || g.n_kv < 1 || g.n_head % g.n_kv || g.n_head > kMaxHeads || g.n_head / g.n_kv > kMaxGroup ||
         (g.n_head / g.n_kv & (g.n_head / g.n_kv - 1)) || (g.n_head * g.hd) % 256) {
         err = path + ": a Muse Glimmer attention layout this engine does not run (heads of 128, at most " +
               std::to_string(kMaxHeads) + " query heads, a power of two up to " + std::to_string(kMaxGroup) + " per key head)";
@@ -102,20 +104,19 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         }
     }
     for (const auto& [name, t] : tj->members) {
+        // offset/bytes bound against the named section by the shared validation (STQ tensors included;
+        // their stricter checks below then only add the rate geometry)
+        TensorRange tr;
+        if (!tensor_range(p.file, path, name, t, "gguf", tr, err)) return false;
         TensorRef r;
         r.name = name;
-        r.type = t.get("type_id") ? (int) t.get("type_id")->num() : 0;
-        if (const Json* sh = t.get("shape"))
-            for (const Json& dd : sh->items) r.shape.push_back(dd.u64());
-        r.bytes = t.get("bytes") ? (uint64_t) t.get("bytes")->num() : 0;
-        std::string section = "gguf";
-        if (const Json* s = t.get("section"); s && s->is_string()) section = s->s;
+        r.type = tr.type;
+        r.shape = tr.shape;
+        r.bytes = tr.bytes;
+        r.offset = tr.offset;
+        const std::string& section = tr.section;
         r.section = section;
         const core::ModelFile::Section* sec = p.file.find(section);
-        if (!sec) {
-            err = path + ": tensor " + name + " names a missing section " + section;
-            return false;
-        }
         int n = 0;
         if (stq_pair_type(r.type, n)) {
             if (section != "stq") {
@@ -143,17 +144,13 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
                       " does not match type_id rate " + std::to_string(n);
                 return false;
             }
-            if (const Json* off = t.get("offset"); !off || off->u64() % 256 != 0) {
+            if ((r.offset - sec->offset) % 256 != 0) {
                 err = path + ": STQ_PAIR1 tensor " + name + " offset is not 256-byte aligned";
-                return false;
-            } else if (off->u64() > sec->bytes || r.bytes > sec->bytes - off->u64()) {
-                err = path + ": STQ_PAIR1 tensor " + name + " extends past section stq";
                 return false;
             }
             r.rate_n = n;
             p.has_stq = true;
         }
-        r.offset = sec->offset + t.get("offset")->u64();
         p.tensors.emplace(name, std::move(r));
     }
     if (p.has_stq) {

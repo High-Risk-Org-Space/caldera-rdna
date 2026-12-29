@@ -9,12 +9,12 @@
 // file-size rlimits, so a reader that crashes, hangs or tries to allocate the pack's claimed geometry is recorded
 // as evidence instead of taking the test runner down with it.
 //
-// Characterization, not yet the fix: every case carries `expected_now` (what the reader does today: accept,
-// cleanly reject, crash, or time out) and `desired` (clean rejection for a malformation, acceptance for the
-// legitimate pack). The test fails when the observed outcome differs from `expected_now`, so behaviour cannot
-// drift silently in either direction; the step that adds pack bounds flips `expected_now` to `desired` case by
-// case and this same table becomes the regression proof. A case whose expected_now is accept/crash/timeout is a
-// documented, reproduced defect - printed as such, never counted as a pass for the reader.
+// Every case carries `expected_now` (what the reader does today: accept, cleanly reject, crash, or time out)
+// and `desired` (clean rejection for a malformation, acceptance for the legitimate pack). The test fails when
+// the observed outcome differs from `expected_now`, so behaviour cannot drift silently in either direction.
+// The pack-bounds step flipped the glm5next/museglimmer/qwen35/inkling2 cases to clean rejection; a case
+// whose expected_now is still accept/crash/timeout is a documented, reproduced defect - printed as such,
+// never counted as a pass for the reader.
 #pragma once
 
 #include "basalt/core/model_format.hpp"
@@ -182,8 +182,8 @@ inline std::vector<Case> container_cases() {
              m->offset_override = (int64_t) basalt::core::kSectionAlign + 4096;
              return true;
          }},
-        {"duplicate_section", O::Accept, O::Reject,
-         "two meta sections: find() takes the first, the second is silently ignored",
+        {"duplicate_section", O::Reject, O::Reject,
+         "two meta sections: refused at open instead of find() silently taking the first",
          [](PackSpec& s) {
              Section* m = s.find("meta");
              if (!m) return false;
@@ -192,8 +192,8 @@ inline std::vector<Case> container_cases() {
              s.sections.push_back(std::move(dup));
              return true;
          }},
-        {"overlapping_sections", O::Accept, O::Reject,
-         "second section's table entry points into the meta section's bytes",
+        {"overlapping_sections", O::Reject, O::Reject,
+         "second section's table entry points into the meta section's bytes: refused at open",
          [](PackSpec& s) {
              if (s.sections.size() < 2) return false;
              // The meta section is written first at the first aligned offset; point section 2 at the same bytes.

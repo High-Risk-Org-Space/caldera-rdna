@@ -58,6 +58,17 @@ inline std::string validate_meta(const GgufFile& g) {
                           "attention.head_count_kv", "attention.key_length", "rope.dimension_count", "ssm.state_size",
                           "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel", "full_attention_interval"})
         if (key_u(g, k) == 0) return std::string("missing or zero qwen35.") + k;
+    // Counts a pack states size allocations and cast to int downstream; a count past any model this engine
+    // runs is refused here rather than truncated there (block_count 2^63-1, embedding_length 2^40).
+    if (key_u(g, "block_count") > 1024) return "qwen35.block_count is out of range";
+    if (key_u(g, "embedding_length") > 65536) return "qwen35.embedding_length is out of range";
+    for (const char* k : {"feed_forward_length", "expert_count", "expert_used_count",
+                          "expert_feed_forward_length", "expert_shared_feed_forward_length", "attention.head_count",
+                          "attention.head_count_kv", "attention.key_length", "rope.dimension_count", "ssm.state_size",
+                          "ssm.group_count", "ssm.time_step_rank", "ssm.conv_kernel", "full_attention_interval"})
+        if (key_u(g, k) > 1048576) return std::string("qwen35.") + k + " is out of range";
+    if (const MetaValue* t = g.get("tokenizer.ggml.tokens"); t && t->count > 4194304)
+        return "tokenizer.ggml.tokens is out of range";
     if (!g.get("tokenizer.ggml.tokens")) return "missing tokenizer.ggml.tokens";
     return {};
 }
