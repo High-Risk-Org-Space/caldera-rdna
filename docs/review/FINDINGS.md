@@ -70,7 +70,7 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    failed sync — memory corruption / wrong experts on plausible paths.
 2. `serve/api/embeddings.py:50` unbounded dimensions — one-request OOM. Status 2026-12-29: fixed in PR #9 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/9) — dimensions capped at 8192, inputs at 1024, total values at 1,048,576, hook output checked; regression test `serve/tests/test_embeddings_bounds.py`.
 3. Pack offset/bytes section bounds across model families (theme 1). Status 2026-12-29: falsifier
-   infrastructure landed first (batch 7 native-tests-A F9) - synthetic malformed-pack builders
+   infrastructure landed first in PR #12 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/12) (batch 7 native-tests-A F9) - synthetic malformed-pack builders
    (`tests/common/malformed_pack.hpp`) and characterization suites for the glm5next / museglimmer /
    qwen35 / inkling2 readers (`tests/models/<family>/malformed_pack_test.cpp`, cpu-labelled, built and
    run in HIP CI), 135 cases total pinning today's accept/reject/crash per malformation beside the
