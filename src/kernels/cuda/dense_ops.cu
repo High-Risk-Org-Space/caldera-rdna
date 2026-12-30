@@ -1,5 +1,6 @@
 // src/kernels/cuda/dense_ops.cu - see include/basalt/kernels/dense_ops.hpp.
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/kv_cells.cuh"
 #include "basalt/kernels/kv_fp4.cuh"
@@ -1220,6 +1221,7 @@ void rms_norm_rows(const float* x, const float* w, float* out, int64_t rows, int
                    int64_t ld_out) {
     if (rows <= 0) return;
     rms_norm_rows_kernel<<<(unsigned) rows, 512, 0, (cudaStream_t) stream>>>(x, w, out, cols, ld_out > 0 ? ld_out : cols, eps);
+    BASALT_GPU_CHECK_LAUNCH();
     check("rms_norm_rows");
 }
 
@@ -1233,6 +1235,7 @@ void rms_norm_rows(const uint16_t* x, const float* w, float* out, int64_t rows, 
     if (rows <= 0) return;
     rms_norm_rows_bf16_kernel<<<(unsigned) rows, 512, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), w, out,
                                                                                   cols, eps);
+    BASALT_GPU_CHECK_LAUNCH();
     check("rms_norm_rows");
 }
 void add_scaled(uint16_t* x, const float* y, const float* scale, int64_t n, void* stream) {
@@ -1244,17 +1247,20 @@ void add_scaled(uint16_t* x, const float* y, const float* scale, int64_t n, void
 void to_bf16(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
     to_bf16_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(x, reinterpret_cast<__nv_bfloat16*>(y), n);
+    BASALT_GPU_CHECK_LAUNCH();
     check("to_bf16");
 }
 void to_f32(const uint16_t* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
     to_f32_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(reinterpret_cast<const __nv_bfloat16*>(x), y, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check("to_f32");
 }
 
 void scale_values(float* y, const float* scale, int64_t n, void* stream) {
     if (n <= 0 || scale == nullptr) return;
     scale_values_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(y, scale, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check("scale_values");
 }
 
@@ -1287,11 +1293,13 @@ void bf16_rows_dot(const float* x, const uint16_t* w, float* y, int64_t T, int64
     if (tiles && N <= 64 && K >= 1024 && K % RT_KC == 0) {   // few outputs over a long K: a warp per 8 outputs, x staged once
         bf16_rows_dot_tiles_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + 8 * RT_W - 1) / (8 * RT_W))), 32 * RT_W, 0,
                                      (cudaStream_t) stream>>>(x, w, y, T, N, K);
+        BASALT_GPU_CHECK_LAUNCH();
         check("bf16_rows_dot");
         return;
     }
     bf16_rows_dot_kernel<<<dim3((unsigned) ((T + RD_T - 1) / RD_T), (unsigned) ((N + RD_N - 1) / RD_N)), 32, 0,
                            (cudaStream_t) stream>>>(x, w, y, T, N, K);
+    BASALT_GPU_CHECK_LAUNCH();
     check("bf16_rows_dot");
 }
 
@@ -1302,16 +1310,20 @@ void f32_rows_dot(const float* x, const float* w, float* y, int64_t T, int64_t N
         if (T < 1024) {
             f32_rows_dot_cpasync_kernel<16, 32, 32, 3, 8, 8, 6>
                 <<<dim3((unsigned) ((T + 15) / 16), (unsigned) ((N + 31) / 32)), 64, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                BASALT_GPU_CHECK_LAUNCH();
         } else if (T < 3072) {
             f32_rows_dot_cpasync_kernel<32, 64, 32, 3, 8, 16, 3>
                 <<<dim3((unsigned) ((T + 31) / 32), (unsigned) ((N + 63) / 64)), 128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                BASALT_GPU_CHECK_LAUNCH();
         } else {
             f32_rows_dot_cpasync_kernel<48, 64, 16, 4, 8, 16, 3>
                 <<<dim3((unsigned) ((T + 47) / 48), (unsigned) ((N + 63) / 64)), 128, 0, (cudaStream_t) stream>>>(x, w, y, T, N, K);
+                BASALT_GPU_CHECK_LAUNCH();
         }
     } else {
         f32_rows_dot_kernel<<<dim3((unsigned) ((T + FD_T - 1) / FD_T), (unsigned) ((N + FD_N - 1) / FD_N)), 128, 0,
                               (cudaStream_t) stream>>>(x, w, y, T, N, K);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     check("f32_rows_dot");
 }
@@ -1330,6 +1342,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
 #endif
     if (HV == 32) gdn_gating_proj_kernel<float, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
     else gdn_gating_proj_kernel<float, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(x, w_ab, dt, ssm_a, gate, beta, T, K);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gdn_gating_proj");
 }
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
@@ -1347,6 +1360,7 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     const auto* xb = reinterpret_cast<const __nv_bfloat16*>(x);
     if (HV == 32) gdn_gating_proj_kernel<__nv_bfloat16, 32><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
     else gdn_gating_proj_kernel<__nv_bfloat16, 48><<<grid, 128, 0, (cudaStream_t) stream>>>(xb, w_ab, dt, ssm_a, gate, beta, T, K);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gdn_gating_proj");
 }
 
@@ -1503,6 +1517,7 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
     } else {
         candidate_path_kernel<<<1, rank, 0, st>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw,
                                                   u_scale, c_scale, 0, 0, 0, 0, sel);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     check("candidate_path");
 }
@@ -1521,6 +1536,7 @@ void candidate_path_slots(const float* lp_rows, int stride, int top, const float
     candidate_path_kernel<<<nslots, rank, 0, (cudaStream_t) stream>>>(
         lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, CandidateDraw{}, nullptr, nullptr, lp_slot, h_slot,
         anchor_slot, out_slot, sel, draws);
+    BASALT_GPU_CHECK_LAUNCH();
     check("candidate_path_slots");
 }
 
@@ -1687,6 +1703,7 @@ void candidate_tree(const float* lp_rows, int stride, int top, const float* h, c
     }
     candidate_tree_kernel<<<1, rank, (size_t) rank * sizeof(float), (cudaStream_t) stream>>>(
         lp_rows, stride, top, h, pred, succ, rank, anchor, max_depth, n_nodes, out, u_scale, c_scale);
+    BASALT_GPU_CHECK_LAUNCH();
     check("candidate_tree");
 }
 
@@ -1730,6 +1747,7 @@ void compact_tree_rec(float* dacc, int H, float* rec_h, float* rec_qkv, float* r
     if (path.len <= 1) return;
     compact_tree_rec_kernel<<<(unsigned) (n_gdn + 1), 256, 0, (cudaStream_t) stream>>>(
         dacc, H, rec_h, rec_qkv, rec_gate, rec_beta, n_gdn, batch_stride, C, HV, path);
+    BASALT_GPU_CHECK_LAUNCH();
     check("compact_tree_rec");
 }
 
@@ -1761,6 +1779,7 @@ __global__ void compact_tree_kv_kernel(KvCompactPlan plan, int64_t pos0, TreePat
 void compact_tree_kv(const KvCompactPlan& plan, int64_t pos0, TreePath path, void* stream) {
     if (path.len <= 1 || plan.n_planes <= 0) return;
     compact_tree_kv_kernel<<<(unsigned) plan.n_planes, 256, 0, (cudaStream_t) stream>>>(plan, pos0, path);
+    BASALT_GPU_CHECK_LAUNCH();
     check("compact_tree_kv");
 }
 
@@ -1923,6 +1942,7 @@ void tree_verify_sample(const float* logits, int n_vocab, int T, const DraftTree
     if (T <= 0 || T > 32) return;
     tree_verify_sample_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(
         logits, n_vocab, T, tree, fallback_picks, temperature, seed, counter, out);
+    BASALT_GPU_CHECK_LAUNCH();
     check("tree_verify_sample");
 }
 
@@ -1930,6 +1950,7 @@ void attn_gate(const float* attn, const float* q_full, float* out, int64_t T, in
     const int64_t n = T * n_head * HD;
     if (n <= 0) return;
     attn_gate_kernel<<<blocks_for(n), 256, 0, (cudaStream_t) stream>>>(attn, q_full, out, n, n_head);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate");
 }
 
@@ -1940,6 +1961,7 @@ void attn_gate_e4m3(const float* attn, const float* q_full, int64_t T, int n_hea
         std::abort();
     }
     attn_gate_token_kernel<float><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(attn, q_full, n_head, codes, scales);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate_e4m3");
 }
 void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales,
@@ -1951,6 +1973,7 @@ void attn_gate_e4m3(const uint16_t* attn, const uint16_t* q_full, int64_t T, int
     }
     attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate_e4m3");
 }
 void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint8_t* codes, float* scales, void* stream) {
@@ -1961,6 +1984,7 @@ void attn_gate_e4m3(const float* attn, const uint16_t* q_full, int64_t T, int n_
     }
     attn_gate_token_kernel<__nv_bfloat16><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, codes, scales);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate_e4m3");
 }
 void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
@@ -1973,6 +1997,7 @@ void attn_gate_bf16(const uint16_t* attn, const uint16_t* q_full, int64_t T, int
     attn_gate_token_kernel<__nv_bfloat16, __nv_bfloat16, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(attn), reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr,
         nullptr, reinterpret_cast<__nv_bfloat16*>(out), rowmax);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate_bf16");
 }
 void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_head, uint16_t* out, float* rowmax,
@@ -1985,6 +2010,7 @@ void attn_gate_bf16(const float* attn, const uint16_t* q_full, int64_t T, int n_
     attn_gate_token_kernel<__nv_bfloat16, float, false><<<(unsigned) T, 256, 0, (cudaStream_t) stream>>>(
         attn, reinterpret_cast<const __nv_bfloat16*>(q_full), n_head, nullptr, nullptr,
         reinterpret_cast<__nv_bfloat16*>(out), rowmax);
+    BASALT_GPU_CHECK_LAUNCH();
     check("attn_gate_bf16");
 }
 
@@ -2004,6 +2030,7 @@ void dequant_q8_1_rows(const void* xq, float* out, int64_t n, void* stream) {
     const unsigned blocks = (unsigned) ((n + 255) / 256);
     dequant_q8_1_rows_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>(
         reinterpret_cast<const block_q8_1*>(xq), out, (long long) n);
+    BASALT_GPU_CHECK_LAUNCH();
     check("dequant_q8_1_rows");
 }
 

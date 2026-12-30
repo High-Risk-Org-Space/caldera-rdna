@@ -1,5 +1,6 @@
 // src/vision/encoder_cuda.cu - see basalt/vision/encoder_cuda.hpp.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/vision/encoder_cuda.hpp"
 
@@ -165,7 +166,7 @@ struct CudaEncoder::Impl {
         bool ok = false;
         ~StreamSyncOnFail() {
             if (!ok && s) {
-                (void) cudaStreamSynchronize(s);
+                BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(s));
                 (void) cudaGetLastError();
             }
         }
@@ -176,7 +177,7 @@ struct CudaEncoder::Impl {
         const basalt::core::OnDevice od(device);
         if (stream) (void) cudaStreamSynchronize(stream);
         if (own) {
-            cudaFree(own);
+            BASALT_GPU_CHECK_QUIET(cudaFree(own));
             own = nullptr;
         }
         release_image();
@@ -196,7 +197,7 @@ struct CudaEncoder::Impl {
         if (!image) return;
         if (image_pinned) {
             const basalt::core::OnDevice od(image_device >= 0 ? image_device : device);
-            cudaFreeHost(image);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(image));
         } else {
             std::free(image);
         }
@@ -248,20 +249,20 @@ struct CudaEncoder::Impl {
         int got = 0;
         CB(cublasLtMatmulAlgoGetHeuristic(blas, op, a, b, c, c, pref, 1, &res, &got));
         if (got == 0 || res.state != CUBLAS_STATUS_SUCCESS) {
-            cublasLtMatmulPreferenceDestroy(pref);
-            cublasLtMatrixLayoutDestroy(c);
-            cublasLtMatrixLayoutDestroy(b);
-            cublasLtMatrixLayoutDestroy(a);
-            cublasLtMatmulDescDestroy(op);
+            BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+            BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(c), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+            BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(b), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+            BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(a), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+            BASALT_GPU_IGNORE(cublasLtMatmulDescDestroy(op), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
             fail("hipblasLtMatmulAlgoGetHeuristic found no algo");
             return false;
         }
         const cublasStatus_t st = cublasLtMatmul(blas, op, &one, W, a, X, b, &zero, Y, c, Y, c, &res.algo, blas_ws, blas_ws_bytes, stream);
-        cublasLtMatmulPreferenceDestroy(pref);
-        cublasLtMatrixLayoutDestroy(c);
-        cublasLtMatrixLayoutDestroy(b);
-        cublasLtMatrixLayoutDestroy(a);
-        cublasLtMatmulDescDestroy(op);
+        BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+        BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(c), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+        BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(b), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+        BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(a), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
+        BASALT_GPU_IGNORE(cublasLtMatmulDescDestroy(op), "cublasLt descriptor destroy in cleanup; failure only leaks the descriptor");
         CB(st);
         return true;
     }
@@ -674,7 +675,7 @@ struct CudaEncoder::Impl {
             ~AttachGuard() {
                 if (!ok) {
                     if (self->stream) {
-                        (void) cudaStreamSynchronize(self->stream);
+                        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(self->stream));
                         (void) cudaGetLastError();
                     }
                     self->arena = nullptr;
@@ -744,7 +745,7 @@ struct CudaEncoder::Impl {
         if (own) {
             const basalt::core::OnDevice od(device);
             detach();
-            cudaFree(own);
+            BASALT_GPU_CHECK_QUIET(cudaFree(own));
             own = nullptr;
         }
         if (!stage(m, false, e)) return false;
@@ -759,7 +760,7 @@ struct CudaEncoder::Impl {
             return false;
         }
         if (!attach(base, bytes, max_tokens, e)) {
-            cudaFree(base);
+            BASALT_GPU_CHECK_QUIET(cudaFree(base));
             release_image();
             if (e.empty()) e = err;
             return false;

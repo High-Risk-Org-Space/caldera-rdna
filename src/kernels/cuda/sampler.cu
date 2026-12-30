@@ -30,6 +30,7 @@
 // logits sorted in the selection order (`sampler_wide_keys_kernel`, a radix sort), then `sampler_wide_tail_kernel`,
 // the same arithmetic over the sorted list.
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/diag.hpp"
 #include "philox.cuh"
 
@@ -1898,6 +1899,7 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
         sampler_wide_keys_kernel<<<dim3((unsigned) nb, (unsigned) R), kWideKeyThreads, 0, cs>>>(
             logits + (size_t) t0 * n_vocab, n_vocab, hist ? history + (size_t) t0 * history_len : nullptr, history_len,
             pr, k, w.keys_in, w.ids_in, w.rows);
+        BASALT_GPU_CHECK_LAUNCH();
         // each row's sort on a stream of its own, joined before the terms
         if (R > 1 && cudaEventRecord(w.fork, cs) != cudaSuccess) {
             basalt::log::error("basalt", "sample_tokens sort: cannot fork the rows' sorts");
@@ -1925,19 +1927,26 @@ void sample_wide(const float* logits, int n_tokens, int n_vocab, const int* hist
         const dim3 grid(kWideChunks / 32, (unsigned) R), tgrid(kWideChunks / kWideTermChunks, (unsigned) R);
         if (p.top_p < 1.0f) {
             sampler_wide_terms_kernel<<<tgrid, kWideTermThreads, 0, cs>>>(w.keys, n_vocab, k, pr, 1, w.terms, w.part, w.rows);
+            BASALT_GPU_CHECK_LAUNCH();
             sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 1, w.rows);
+            BASALT_GPU_CHECK_LAUNCH();
         }
         if (p.top_p < 1.0f || p.min_p > 0.0f)
             sampler_wide_search_kernel<<<grid, 32, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 1, w.terms, w.pre, nullptr, 0,
                                                             w.rows);
+            BASALT_GPU_CHECK_LAUNCH();
         sampler_wide_terms_kernel<<<tgrid, kWideTermThreads, 0, cs>>>(w.keys, n_vocab, k, pr, 2, w.terms, w.part, w.rows);
+        BASALT_GPU_CHECK_LAUNCH();
         sampler_wide_scan_kernel<<<(unsigned) R, kWideChunks, 0, cs>>>(w.part, w.pre, 2, w.rows);
+        BASALT_GPU_CHECK_LAUNCH();
         // the query rows of this pass (row t0 + t asks for query[t0 + t])
         const int nq = n_query - t0 > 0 ? n_query - t0 : 0;
         sampler_wide_search_kernel<<<grid, 32, 0, cs>>>(w.keys, w.ids, n_vocab, k, pr, 2, w.terms, w.pre,
                                                         query != nullptr && nq > 0 ? query + t0 : nullptr, nq, w.rows);
+        BASALT_GPU_CHECK_LAUNCH();
         sampler_wide_out_kernel<<<1, 32, 0, cs>>>(w.keys, w.ids, n_vocab, R, w.terms, w.pre, w.rows, pr, t0, out,
                                                   qprob != nullptr ? n_query : 0, qprob);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     if (cudaEventRecordWithFlags(w.done, cs, stream_capturing(stream) ? cudaEventRecordExternal : 0) != cudaSuccess) {
         basalt::log::error("basalt", "sample_tokens: cannot mark the wide pass done");
@@ -2106,6 +2115,7 @@ void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_voca
             ensure_dynamic_smem((const void*) sampler_greedy_kernel, 0, shmem);
             sampler_greedy_kernel<<<(unsigned) n_tokens, gthreads, shmem, cs>>>(
                 logits, n_vocab, history, history_len, p, p.penalty_last_n, p.penalty_last_n, out);
+            BASALT_GPU_CHECK_LAUNCH();
         }
     } else {
         // The split top_k over 4,096-logit blocks (61 per row for 248,320 logits).  The one-block kernel when the
@@ -2126,17 +2136,22 @@ void sample_tokens_impl(int split, const float* logits, int n_tokens, int n_voca
             ensure_dynamic_smem((const void*) sampler_one_block_kernel, 1, shmem);
             sampler_one_block_kernel<<<(unsigned) n_tokens, 1024, shmem, cs>>>(
                 logits, n_vocab, history, history_len, p, out, query, n_query, qprob);
+            BASALT_GPU_CHECK_LAUNCH();
         } else if (split == 2 && k <= kSortSpan) {
             sampler_sort_kernel<<<grid, kSortWarps * 32, 0, cs>>>(logits, n_vocab, history, history_len, p, k, n_blocks,
                                                                   scratch, done, out, query, n_query, qprob);
+            BASALT_GPU_CHECK_LAUNCH();
         } else if (split >= 1) {
             sampler_fused_kernel<8, 16><<<grid, 512, 0, cs>>>(logits, n_vocab, history, history_len, p, k, n_blocks,
                                                               scratch, done, out, query, n_query, qprob);
+            BASALT_GPU_CHECK_LAUNCH();
         } else {
             sampler_split_part_kernel<<<grid, kSplitWarps * 32, 0, cs>>>(logits, n_vocab, history, history_len, p, k,
                                                                           n_blocks, scratch);
+            BASALT_GPU_CHECK_LAUNCH();
             sampler_split_merge_kernel<<<(unsigned) n_tokens, 32, 0, cs>>>(scratch, n_blocks, n_vocab, p, k, out,
                                                                           query, n_query, qprob);
+            BASALT_GPU_CHECK_LAUNCH();
         }
     }
     const cudaError_t e = cudaGetLastError();

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/core/loader.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -40,7 +41,7 @@ inline bool alloc_mapped_or_vram(uint64_t bytes, LoadItem& it, const char* log_t
             return false;
         }
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         out.dev = d;
         out.device = dev;
         it.dev = d;
@@ -52,7 +53,7 @@ inline bool alloc_mapped_or_vram(uint64_t bytes, LoadItem& it, const char* log_t
     void* dev_ptr = nullptr;
     if (cudaHostGetDevicePointer(&dev_ptr, host, 0) != cudaSuccess) {
         (void) cudaGetLastError();
-        (void) cudaFreeHost(host);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(host));
         err = std::string("cannot map ") + what;
         return false;
     }

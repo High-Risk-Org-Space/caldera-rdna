@@ -1,5 +1,6 @@
 // src/core/card_link.cpp - see include/basalt/core/card_link.hpp.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/card_link.hpp"
 
 #include "basalt/core/on_device.hpp"
@@ -14,7 +15,7 @@ namespace basalt::core {
 int enable_peer_access(int n, int& tried) {
     int pairs = 0, prev = 0;
     tried = 0;
-    cudaGetDevice(&prev);
+    BASALT_GPU_CHECK(cudaGetDevice(&prev));
     for (int a = 0; a < n; ++a)
         for (int b = 0; b < n; ++b) {
             int can = 0;
@@ -31,7 +32,7 @@ int enable_peer_access(int n, int& tried) {
             if (e == cudaSuccess || e == cudaErrorPeerAccessAlreadyEnabled) ++pairs;
             (void) cudaGetLastError();
         }
-    (void) cudaSetDevice(prev);
+    BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
     return pairs;
 }
 
@@ -45,7 +46,7 @@ double probe_h2d_gbps(std::string* samples) {
     void* d = nullptr;
     if (cudaMallocHost(&h, kBytes) != cudaSuccess) return -1.0;
     if (cudaMalloc(&d, kBytes) != cudaSuccess) {
-        cudaFreeHost(h);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
         return -1.0;
     }
     std::memset(h, 0, kBytes);   // fault the pages in before timing
@@ -85,8 +86,8 @@ double probe_h2d_gbps(std::string* samples) {
         }
     }
     if (!ok) (void) cudaGetLastError();
-    cudaFree(d);
-    cudaFreeHost(h);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     return bw;
 }
 

@@ -4,6 +4,7 @@
 // bd1f519172406a9560bd5c90e61000691bb69a07; MIT, Copyright (c) 2025 Turboderp, see THIRD_PARTY_LICENSES).  The
 // kernels are Basalt's own.
 #include "basalt/kernels/exl3_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
@@ -2443,11 +2444,11 @@ template<int K2, int N, bool FP8 = false>
 void set_smem() {
 #if !defined(__HIPCC__)
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     static std::atomic<uint64_t> done_mask{0};
     if (dev >= 0 && dev < 64 && (done_mask.load(std::memory_order_acquire) & (1ull << dev))) return;
-    (void) cudaFuncSetAttribute((const void*) exl3_dequant_kernel<K2, N, FP8>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                (int) kDqSmem);
+    BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute((const void*) exl3_dequant_kernel<K2, N, FP8>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                (int) kDqSmem));
     check("exl3 dequantizer shared memory");
     if (dev >= 0 && dev < 64) done_mask.fetch_or(1ull << dev, std::memory_order_release);
 #endif
@@ -2558,7 +2559,8 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
 #define X(N)                                                                                        \
     case N:                                                                                         \
         set_smem<0, N, FP8>();                                                                      \
-        exl3_dequant_kernel<0, N, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a);                   \
+        exl3_dequant_kernel<0, N, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a); \
+        BASALT_GPU_CHECK_LAUNCH();                   \
         break;
             STQ_PAIR_RATES(X)
 #undef X
@@ -2571,7 +2573,8 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
 #define X(K2)                                                                                 \
     case K2:                                                                                  \
         set_smem<K2, 0, FP8>();                                                               \
-        exl3_dequant_kernel<K2, 0, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a);            \
+        exl3_dequant_kernel<K2, 0, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a); \
+        BASALT_GPU_CHECK_LAUNCH();            \
         break;
         EXL3_RATES(X)
 #undef X
@@ -2620,8 +2623,10 @@ void exl3_copy_rows(const float* x, float* y, int64_t n, void* stream) {
         const long long n4 = (long long) (n >> 2);
         exl3_copy_f4_kernel<<<(unsigned) ((n4 + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
             (const float4*) x, (float4*) y, n4);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         exl3_copy_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(x, y, (long long) n);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     check("exl3_copy_rows");
 }
@@ -2666,6 +2671,7 @@ void exl3_expert_grouped(const NativeExpertLayout& L, const unsigned long long* 
 
     exl3_in_kernel<<<dim3((unsigned) (2 * ne / kHad), ce), kHad, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, x, xa, vec_off,
                                                                        nullptr, ne, nf, (long long) cap_entries);
+    BASALT_GPU_CHECK_LAUNCH();
     PdlScope pdl(true);   // the four after the first start early (the plan and the weights predate the call)
     RowsArgs a{grp_ptr, grp_start, n_groups, xa, gu, 0, L.up_off, (long long) cap_entries, 2, ne, nf};
     if (cpu::stq_pair_supported(L.gu_type)) launch_pair_rows(cpu::stq_pair_n(L.gu_type), dim3((unsigned) (2 * nf / 16), gy), s, a);
@@ -2716,6 +2722,7 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
 
     exl3_in_kernel<<<dim3((unsigned) (2 * ne / kHad), ce), kHad, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, x, xa,
                                                                          0, grp_vec_off, ne, nf, (long long) cap_entries);
+    BASALT_GPU_CHECK_LAUNCH();
     PdlScope pdl(true);
     if (!try_launch_pair_v8(grp_ptr, grp_start, gu_grp_idx, nullptr, gu_buckets, n_gu_buckets, xa, gu,
                             (long long) cap_entries, 2, ne, nf, s)) {
@@ -2809,6 +2816,7 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
     exl3_in_v8_dev_kernel<<<dim3((unsigned) (2 * ne / kHad), ce), kHad, 0, s>>>(
         grp_ptr, grp_start, n_groups, ent_tok, ent_dst, ent_expert_ids, expert_descs, x, xa, ne, nf,
         (long long) cap_entries);
+    BASALT_GPU_CHECK_LAUNCH();
     bool fused_mid = false;
     {
         PairV8DevArgs a{grp_ptr, grp_start, n_groups, ent_dst, ent_expert_ids, expert_descs, xa, gu,

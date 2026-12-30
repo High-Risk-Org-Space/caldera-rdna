@@ -4,6 +4,7 @@
 // (src/ops/offloaded_sparse_moe/cuda/wide_expert.cuh, src/ops/common/mma.cuh).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -477,7 +478,7 @@ static bool is_wmma_device() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
               (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
@@ -2043,7 +2044,7 @@ bool is_gfx12_device() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
     return cached != 0;
@@ -2061,12 +2062,15 @@ size_t scale_count(int64_t rows, int experts) {
 }
 void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
     plan_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, tile_off);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void rebase(const int32_t* bounds, int n, int32_t* out, void* stream) {
     rebase_kernel<<<1, (unsigned)(n + 1), 0, (cudaStream_t) stream>>>(bounds, n, out);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* blk_gate) {
     plan_blocks_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, tile_off, blk_off, blk_gate);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 size_t token_bytes(int64_t tokens, int64_t cols) {
     return tok_scale_off(tokens, cols) + (size_t) tokens * (size_t)(cols / 16);
@@ -2075,11 +2079,13 @@ void quantize_tokens(const float* x, int64_t tokens, int64_t cols, int64_t ld, v
     if (tokens <= 0) return;
     quantize_tokens_kernel<0><<<(unsigned) tokens, 256, 0, (cudaStream_t) stream>>>(
         x, tokens, cols, ld, static_cast<uint8_t*>(a4), gs, two);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void quantize_tokens_f16(const uint16_t* x, int64_t tokens, int64_t cols, int64_t ld, void* a4, float* gs, void* stream) {
     if (tokens <= 0) return;
     quantize_tokens_kernel<1><<<(unsigned) tokens, 256, 0, (cudaStream_t) stream>>>(
         x, tokens, cols, ld, static_cast<uint8_t*>(a4), gs, false);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 template <int InKind, bool Two>
 __global__ __launch_bounds__(128) void quantize_tiled_compact_kernel(
@@ -2315,9 +2321,11 @@ void quantize(const float* x, const int32_t* ids, const int32_t* bounds, const i
     if (two) {
         quantize_tiled_compact_kernel<0, true><<<grid, 128, 0, (cudaStream_t) stream>>>(
             x, ids, bounds, tile_off, n, static_cast<uint8_t*>(a4), gs, cols, ld);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         quantize_tiled_compact_kernel<0, false><<<grid, 128, 0, (cudaStream_t) stream>>>(
             x, ids, bounds, tile_off, n, static_cast<uint8_t*>(a4), gs, cols, ld);
+        BASALT_GPU_CHECK_LAUNCH();
     }
 }
 void quantize_f16(const uint16_t* x, const int32_t* bounds, const int32_t* tile_off, int n, void* a4,
@@ -2326,6 +2334,7 @@ void quantize_f16(const uint16_t* x, const int32_t* bounds, const int32_t* tile_
     const unsigned grid = (unsigned) rows;
     quantize_tiled_compact_kernel<1, true><<<grid, 128, 0, (cudaStream_t) stream>>>(
         x, nullptr, bounds, tile_off, n, static_cast<uint8_t*>(a4), gs, cols, ld);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 template <bool Two>
@@ -4079,17 +4088,21 @@ void run(const Product& p, void* stream) {
                         dim3 grid((unsigned)((out_cols + 63) / 64), max_blks);
                         if (p.two) moe_fp4_run_wmma_128_gfx12_kernel<true, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else moe_fp4_run_wmma_128_gfx12_kernel<true, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     } else {
                         dim3 grid((unsigned)((out_cols + 127) / 128), max_blks);
                         if (p.two) moe_fp4_run_wmma_128_gfx12_kernel<false, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else moe_fp4_run_wmma_128_gfx12_kernel<false, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     }
                 } else if (p.swiglu) {
                     dim3 grid((unsigned)((out_cols + 63) / 64), max_tiles);
                     moe_fp4_run_wmma_wide_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                    BASALT_GPU_CHECK_LAUNCH();
                 } else {
                     dim3 grid((unsigned)((out_cols + 127) / 128), max_tiles);
                     moe_fp4_run_wmma_wide_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                    BASALT_GPU_CHECK_LAUNCH();
                 }
                 return;
             }
@@ -4103,10 +4116,12 @@ void run(const Product& p, void* stream) {
                         dim3 grid((unsigned)((out_cols + 63) / 64), max_blks);
                         if (p.two) moe_fp4_run_wmma_128_kernel<true, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else       moe_fp4_run_wmma_128_kernel<true, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     } else {
                         dim3 grid((unsigned)((out_cols + 127) / 128), max_blks);
                         if (p.two) moe_fp4_run_wmma_128_kernel<false, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else       moe_fp4_run_wmma_128_kernel<false, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     }
                     return;
                 }
@@ -4120,10 +4135,12 @@ void run(const Product& p, void* stream) {
                         dim3 grid((unsigned)((out_cols + 63) / 64), max_tiles);
                         if (p.two) moe_fp4_run_wmma_kernel<true, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else       moe_fp4_run_wmma_kernel<true, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     } else {
                         dim3 grid((unsigned)((out_cols + 127) / 128), max_tiles);
                         if (p.two) moe_fp4_run_wmma_kernel<false, true><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
                         else       moe_fp4_run_wmma_kernel<false, false><<<grid, 256, 0, (cudaStream_t) stream>>>(p);
+                        BASALT_GPU_CHECK_LAUNCH();
                     }
                     return;
                 }
@@ -4133,10 +4150,12 @@ void run(const Product& p, void* stream) {
     const int64_t max_r = p.max_rows > 0 ? p.max_rows : (p.blocks > 0 ? p.blocks * 2 * kTileTokens : 1);
     dim3 grid((unsigned)((out_cols + 127) / 128), (unsigned) max_r, (unsigned) p.n);
     moe_fp4_run_kernel<<<grid, 128, 0, (cudaStream_t) stream>>>(p);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void gather_tails(const Product& p, size_t tail_off, float* dst, void* stream) {
     if (p.n <= 0) return;
     gather_tails_kernel<<<(unsigned) p.n, 4, 0, (cudaStream_t) stream>>>(p, tail_off, dst);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void run_experts(const Group& g, int i0, int n, void* stream) {
     const int64_t row0 = g.bounds_host[i0];
@@ -4146,12 +4165,12 @@ void run_experts(const Group& g, int i0, int n, void* stream) {
     for (int i = 0; i < n; ++i) max_r = std::max<int64_t>(max_r, g.bounds_host[i0 + i + 1] - g.bounds_host[i0 + i]);
     rebase(g.bounds_dev + i0, n, g.rel, stream);
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     static int32_t* s_blk_off[64] = {};
     int32_t* blk_off = nullptr;
     if (dev >= 0 && dev < 64 && n < 1024) {
         if (!s_blk_off[dev]) {
-            (void) cudaMalloc(&s_blk_off[dev], 1024 * sizeof(int32_t));
+            BASALT_GPU_CHECK_QUIET(cudaMalloc(&s_blk_off[dev], 1024 * sizeof(int32_t)));
         }
         blk_off = s_blk_off[dev];
     }
@@ -4223,29 +4242,38 @@ void run_batch(const Batch& b, void* stream) {
             const unsigned max_blks = (unsigned)((b.total_rows + 2 * kTileTokens - 1) / (2 * kTileTokens) + b.n);
             dim3 g_gu((unsigned)((b.ff + 63) / 64), max_blks);
             batch_gate_up_wmma_128_gfx12_kernel<<<g_gu, 256, 0, (cudaStream_t) stream>>>(b);
+            BASALT_GPU_CHECK_LAUNCH();
             dim3 g_q((unsigned)((kTileTokens + 3) / 4), max_tiles);
             quantize_tiled_batch_bf16_kernel<<<g_q, 128, 0, (cudaStream_t) stream>>>(
                 b.h_bf16, b.bounds, b.tile_off, b.n, static_cast<uint8_t*>(b.a4h), b.gsh, b.ff);
+            BASALT_GPU_CHECK_LAUNCH();
             dim3 g_dn((unsigned)((b.n_embd + 127) / 128), max_blks);
             batch_down_wmma_128_gfx12_kernel<<<g_dn, 256, 0, (cudaStream_t) stream>>>(b);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
         dim3 g_gu((unsigned)((b.ff + 63) / 64), max_tiles);
         batch_gate_up_wmma_kernel<<<g_gu, 128, 0, (cudaStream_t) stream>>>(b);
+        BASALT_GPU_CHECK_LAUNCH();
         dim3 g_q((unsigned)((kTileTokens + 3) / 4), max_tiles);
         quantize_tiled_batch_bf16_kernel<<<g_q, 128, 0, (cudaStream_t) stream>>>(
             b.h_bf16, b.bounds, b.tile_off, b.n, static_cast<uint8_t*>(b.a4h), b.gsh, b.ff);
+        BASALT_GPU_CHECK_LAUNCH();
         dim3 g_dn((unsigned)((b.n_embd + 127) / 128), max_tiles);
         batch_down_wmma_kernel<<<g_dn, 128, 0, (cudaStream_t) stream>>>(b);
+        BASALT_GPU_CHECK_LAUNCH();
         return;
     }
     dim3 g_gu((unsigned)((b.ff + 127) / 128), (unsigned) b.total_rows, (unsigned) b.n);
     batch_gate_up_kernel<<<g_gu, 128, 0, (cudaStream_t) stream>>>(b);
+    BASALT_GPU_CHECK_LAUNCH();
     dim3 g_q((unsigned) b.total_rows, (unsigned) b.n);
     quantize_tiled_kernel<2><<<g_q, 256, 0, (cudaStream_t) stream>>>(
         b.h_bf16, nullptr, b.bounds, b.tile_off, b.n, static_cast<uint8_t*>(b.a4h), b.gsh, b.ff, b.ff, false);
+    BASALT_GPU_CHECK_LAUNCH();
     dim3 g_dn((unsigned)((b.n_embd + 127) / 128), (unsigned) b.total_rows, (unsigned) b.n);
     batch_down_kernel<<<g_dn, 128, 0, (cudaStream_t) stream>>>(b);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void warm() {}
 
@@ -5835,6 +5863,7 @@ void quantize(const float* x, const int32_t* ids, const int32_t* bounds, const i
         if (cols == 1152) quantize_kernel<3, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
         else if (cols == 704) quantize_kernel<2, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
         else { basalt::log::error("basalt", "prefill fp4: %lld columns (two terms)", (long long) cols); std::exit(1); }
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (cols == 2560) quantize_kernel<5, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else if (cols == 2048) quantize_kernel<4, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else if (cols == 512) quantize_kernel<1, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
@@ -5879,6 +5908,7 @@ void quantize_tokens(const float* x, int64_t tokens, int64_t cols, int64_t ld, v
         else if (cols == 2816) quantize_kernel<6, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else if (cols == 1536) quantize_kernel<3, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else { basalt::log::error("basalt", "prefill fp4: %lld token columns (two terms)", (long long) cols); std::exit(1); }
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (cols == 2560) quantize_kernel<5, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
     else if (cols == 2048) quantize_kernel<4, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
     else if (cols == 512) quantize_kernel<1, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
@@ -6076,7 +6106,7 @@ void run_batch(const Batch& b, void* stream) {
 
 void warm() {
     cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, rebase_kernel);
+    BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&a, rebase_kernel));
     (void) cudaGetLastError();
 }
 }  // namespace basalt::prefill::fp4

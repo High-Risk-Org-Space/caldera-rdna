@@ -1,5 +1,6 @@
 // src/core/graph.cpp - the GraphRegistry implementation.
 #include "basalt/core/graph.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/window_clock.hpp"
 
 #include "basalt/platform/compiler.hpp"
@@ -120,7 +121,7 @@ bool GraphRegistry::record(LayerType type, int n_tokens, const std::function<voi
     if (body_err != cudaSuccess) {
         // Abandon the capture without instantiating anything.
         cudaGraph_t junk = nullptr;
-        cudaStreamEndCapture((cudaStream_t) stream_, &junk);
+        BASALT_GPU_CHECK(cudaStreamEndCapture((cudaStream_t) stream_, &junk));
         if (junk) cudaGraphDestroy(junk);
         return fail(err, "the capture body left a CUDA error", body_err);
     }

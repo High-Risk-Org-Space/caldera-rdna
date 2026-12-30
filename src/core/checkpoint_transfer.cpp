@@ -1,5 +1,6 @@
 // src/core/checkpoint_transfer.cpp - a conversation checkpoint's running state between the device and the host.
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/ram_load.hpp"
@@ -218,7 +219,7 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
         const size_t n = s.bytes();
         if (n == 0) continue;
         if (const cudaError_t e = regions_gather(s.regions, spare_ + at, stream); e != cudaSuccess) {
-            (void) cudaStreamSynchronize(stream);
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream));
             return fail(error, "snapshot", e);
         }
         d2d_queued = true;
@@ -243,14 +244,14 @@ bool CheckpointDeferral::save(const std::vector<SaveSegment>& segments, cudaStre
             bounced += n;
         }
         if (e = cudaMemcpyAsync(to, spare_ + from, n, cudaMemcpyDeviceToHost, stream_); e != cudaSuccess) {
-            (void) cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
             tail_.clear();
             return fail(error, "copy out", e);
         }
         from += n;
     }
     if (e = cudaEventRecord(landed_, stream_); e != cudaSuccess) {
-        (void) cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
         tail_.clear();
         return fail(error, "copy out", e);
     }
@@ -286,7 +287,7 @@ bool CheckpointDeferral::restore(const std::vector<RestoreSegment>& segments, cu
         }
         queued = true;
         if (const cudaError_t e = regions_scatter(s.regions, spare_ + at, stream); e != cudaSuccess) {
-            (void) cudaStreamSynchronize(stream);
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream));
             return fail(error, "copy in", e);
         }
         at += n;

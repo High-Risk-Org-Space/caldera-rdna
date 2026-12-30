@@ -13,6 +13,7 @@
 // last chunk, in order.
 // Without GPU-to-GPU access every copy goes card -> page-locked RAM -> card, each on a copy stream beside the reads.
 #include "internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/staged_copy.hpp"
@@ -84,7 +85,7 @@ void StageDeleter::operator()(Stage* p) const { delete p; }
 Stage::~Stage() {
     {
         const core::OnDevice on(dev);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());  // destructor: must not throw
         for (cudaEvent_t* set : {lin_ready, lin_free, l_done, kv_ready})
             for (int k = 0; k < kSlots; ++k) if (set[k]) cudaEventDestroy(set[k]);
         for (cudaEvent_t e : {state_ready, taps_ready}) if (e) cudaEventDestroy(e);
@@ -113,13 +114,13 @@ void Stage::send(Model& m, SessionState& st, int k, bool again, float* tail) {
     const size_t bytes = (size_t) kChunk * m.g.n_embd * 2;
     const cudaStream_t ms = st.stream;
     if (again) cudaStreamWaitEvent(ms, handed[k], 0);
-    cudaMemcpyAsync(mout[k], m.cs.x, bytes, cudaMemcpyDeviceToDevice, ms);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(mout[k], m.cs.x, bytes, cudaMemcpyDeviceToDevice, ms));
     if (tail) cudaMemcpyAsync(tail, m.cs.dacc, bytes * 2, cudaMemcpyDeviceToDevice, ms);
-    cudaEventRecord(m_done[k], ms);
-    cudaStreamWaitEvent(m_out, m_done[k], 0);
+    BASALT_GPU_CHECK(cudaEventRecord(m_done[k], ms));
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(m_out, m_done[k], 0));
     if (again) cudaStreamWaitEvent(m_out, lin_ready[k], 0);
-    cudaMemcpyAsync(hand[k], mout[k], bytes, cudaMemcpyDeviceToHost, m_out);
-    cudaEventRecord(handed[k], m_out);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(hand[k], mout[k], bytes, cudaMemcpyDeviceToHost, m_out));
+    BASALT_GPU_CHECK(cudaEventRecord(handed[k], m_out));
 }
 
 void Stage::read(SessionState& ps, int i, int k, bool again, int64_t p, const int32_t* p3, const int32_t* bnd, int l0,
@@ -130,31 +131,31 @@ void Stage::read(SessionState& ps, int i, int k, bool again, int64_t p, const in
     const size_t bytes = (size_t) T * lm.g.n_embd * 2;
     const cudaStream_t ls = ps.stream;
     // lands beside the read of the chunk before
-    cudaStreamWaitEvent(l_in, handed[k], 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(l_in, handed[k], 0));
     if (again) cudaStreamWaitEvent(l_in, lin_free[k], 0);
-    cudaMemcpyAsync(lin[k], hand[k], bytes, cudaMemcpyHostToDevice, l_in);
-    cudaEventRecord(lin_ready[k], l_in);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(lin[k], hand[k], bytes, cudaMemcpyHostToDevice, l_in));
+    BASALT_GPU_CHECK(cudaEventRecord(lin_ready[k], l_in));
     // the read of its last layers; the rows of the drafter's target layers among them out for the ring's chunks
-    cudaStreamWaitEvent(ls, lin_ready[k], 0);
-    cudaMemcpyAsync(lm.cs.x, lin[k], bytes, cudaMemcpyDeviceToDevice, ls);
-    cudaEventRecord(lin_free[k], ls);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(ls, lin_ready[k], 0));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(lm.cs.x, lin[k], bytes, cudaMemcpyDeviceToDevice, ls));
+    BASALT_GPU_CHECK(cudaEventRecord(lin_free[k], ls));
     chunk_start(lm, ps, nullptr, nullptr, T, p3, bnd);
-    cudaEventRecord(stage_ev[2 * (size_t) i], ls);
+    BASALT_GPU_CHECK(cudaEventRecord(stage_ev[2 * (size_t) i], ls));
     int at = l0;
     if (tail >= 0) {
         for (size_t q = 0; q < tap_layers.size(); ++q) {
             const int tl = tap_layers[q];
             if (tl >= n) break;
             chunk_layers(lm, ps, T, p, at, tl + 1, nullptr, read_last);
-            cudaMemcpyAsync(tap_rows[(size_t) tail * (size_t) n_taps + q], lm.cs.x, bytes, cudaMemcpyDeviceToHost, ls);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(tap_rows[(size_t) tail * (size_t) n_taps + q], lm.cs.x, bytes, cudaMemcpyDeviceToHost, ls));
             at = tl + 1;
         }
-        cudaEventRecord(taps_ready, ls);
+        BASALT_GPU_CHECK(cudaEventRecord(taps_ready, ls));
     }
     chunk_layers(lm, ps, T, p, at, n, nullptr, read_last);
     if (last) cudaMemcpyAsync(last, lm.cs.x, (size_t) T * lm.g.n_embd * 2, cudaMemcpyDeviceToHost, ls);
-    cudaEventRecord(stage_ev[2 * (size_t) i + 1], ls);
-    cudaEventRecord(l_done[k], ls);
+    BASALT_GPU_CHECK(cudaEventRecord(stage_ev[2 * (size_t) i + 1], ls));
+    BASALT_GPU_CHECK(cudaEventRecord(l_done[k], ls));
 }
 
 namespace {
@@ -247,7 +248,7 @@ bool take_cells(Arena& a, SessionState& s, const Geometry& g, bool int8, int ai0
 }  // namespace
 
 bool Stage::open(Model& main, int d, int l, const Weights& w, bool split, std::string& err, int layer_end) {
-    cudaGetDevice(&main_dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&main_dev));
     dev = d;
     lo = l;
     max_context = main.o.max_context;
@@ -435,11 +436,11 @@ bool warm_prompt_split(Model& m, std::string& err) {
     L.pos3[1] = kChunk;
     const cudaStream_t ls = L.st.stream;
     const int gi0 = count_kind(g, L.lo, Mixer::Gdn);
-    cudaMemsetAsync(L.lin[0], 0, T * H * 2, ls);
-    cudaMemcpyAsync(lm.cs.x, L.lin[0], T * H * 2, cudaMemcpyDeviceToDevice, ls);
+    BASALT_GPU_CHECK(cudaMemsetAsync(L.lin[0], 0, T * H * 2, ls));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(lm.cs.x, L.lin[0], T * H * 2, cudaMemcpyDeviceToDevice, ls));
     chunk_start(lm, L.st, nullptr, nullptr, kChunk, L.pos3 + 4, L.pos3);
     chunk_layers(lm, L.st, kChunk, 0, L.lo, g.n_layers, nullptr);
-    cudaMemsetAsync(L.st.gdn + (size_t) gi0 * L.st.gdn_floats, 0, (size_t) (g.gdn_layers() - gi0) * L.st.gdn_floats * 4, ls);
+    BASALT_GPU_CHECK(cudaMemsetAsync(L.st.gdn + (size_t) gi0 * L.st.gdn_floats, 0, (size_t) (g.gdn_layers() - gi0) * L.st.gdn_floats * 4, ls));
     if (cudaStreamSynchronize(ls) != cudaSuccess) {
         err = "CUDA" + std::to_string(L.dev) + ": warming the prompt layers failed: " + cudaGetErrorString(cudaGetLastError());
         return false;
@@ -489,7 +490,7 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
     {   // the stage's layers start from the session's state: empty at the start, else copied from the main card
         const core::OnDevice on(L.dev);
         if (pos == 0) {
-            cudaMemsetAsync(L.st.gdn + gdn_off, 0, gdn_bytes, ls);
+            BASALT_GPU_CHECK(cudaMemsetAsync(L.st.gdn + gdn_off, 0, gdn_bytes, ls));
         } else {
             bool ok = L.state_in.copy(L.st.gdn + gdn_off, st.gdn + gdn_off, gdn_bytes, err);
             for (const Region& r : cell_regions(m, st, L.st, ai0, 0, pos))
@@ -545,22 +546,22 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
         std::vector<Region> cells = cell_regions(m, st, L.st, ai0, p, T);
         {   // its cells out beside the next chunk's read
             const core::OnDevice on(L.dev);
-            cudaStreamWaitEvent(L.l_out, L.l_done[k], 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(L.l_out, L.l_done[k], 0));
             if (again) cudaStreamWaitEvent(L.l_out, L.kv_free[k], 0);
             size_t off = 0;
             for (const Region& r : cells) {
-                cudaMemcpyAsync(L.kv[k] + off, r.stage, r.bytes(), cudaMemcpyDeviceToHost, L.l_out);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(L.kv[k] + off, r.stage, r.bytes(), cudaMemcpyDeviceToHost, L.l_out));
                 off += r.bytes();
             }
-            cudaEventRecord(L.kv_ready[k], L.l_out);
+            BASALT_GPU_CHECK(cudaEventRecord(L.kv_ready[k], L.l_out));
         }
-        cudaStreamWaitEvent(L.m_back, L.kv_ready[k], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(L.m_back, L.kv_ready[k], 0));
         size_t off = 0;
         for (const Region& r : cells) {
-            cudaMemcpy2DAsync(r.main, r.pitch, L.kv[k] + off, r.width, r.width, r.rows, cudaMemcpyHostToDevice, L.m_back);
+            BASALT_GPU_CHECK(cudaMemcpy2DAsync(r.main, r.pitch, L.kv[k] + off, r.width, r.width, r.rows, cudaMemcpyHostToDevice, L.m_back));
             off += r.bytes();
         }
-        cudaEventRecord(L.kv_free[k], L.m_back);
+        BASALT_GPU_CHECK(cudaEventRecord(L.kv_free[k], L.m_back));
         if (tail) tail_pos.push_back(p);
     }
     if (stopped || e != cudaSuccess) {   // what is queued runs out, so that no copy is left in flight: the session holds part of the prompt
@@ -578,13 +579,13 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
     }
     {   // the stage's recurrent state after its last chunk goes back
         const core::OnDevice on(L.dev);
-        cudaStreamWaitEvent(L.l_out, L.l_done[(lc - 1) % S], 0);
-        cudaMemcpyAsync(L.state, L.st.gdn + gdn_off, gdn_bytes, cudaMemcpyDeviceToHost, L.l_out);
-        cudaEventRecord(L.state_ready, L.l_out);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(L.l_out, L.l_done[(lc - 1) % S], 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(L.state, L.st.gdn + gdn_off, gdn_bytes, cudaMemcpyDeviceToHost, L.l_out));
+        BASALT_GPU_CHECK(cudaEventRecord(L.state_ready, L.l_out));
     }
-    cudaStreamWaitEvent(L.m_back, L.state_ready, 0);
-    cudaMemcpyAsync(st.gdn + gdn_off, L.state, gdn_bytes, cudaMemcpyHostToDevice, L.m_back);
-    cudaEventRecord(L.back, L.m_back);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(L.m_back, L.state_ready, 0));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(st.gdn + gdn_off, L.state, gdn_bytes, cudaMemcpyHostToDevice, L.m_back));
+    BASALT_GPU_CHECK(cudaEventRecord(L.back, L.m_back));
     // the main card's chunks: the first one's first layers beside the stage's last chunk, the rest once the state is back,
     // then the others whole
     const int64_t pf = pos + (int64_t) lc * T;
@@ -592,26 +593,26 @@ bool prompt_split_read(Stage& L, Model& m, SessionState& st, const int32_t* toke
     const int32_t* bf = tf == T ? bnd : bnd + 2;
     chunk_start(m, st, tokens + (size_t) lc * T, nullptr, tf, pos3 + (size_t) lc * T * 3, bf);
     chunk_layers(m, st, tf, pf, 0, l0, mtaps);
-    cudaStreamWaitEvent(ms, L.back, 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(ms, L.back, 0));
     chunk_layers(m, st, tf, pf, l0, g.n_layers, mtaps);
     // the drafter's features of the stage's chunks its ring keeps: the main card's own taps, then the projections of the
     // rows of the target layers the card read, as a read on the main card makes them; their cells in order, before the
     // main card's chunks' (chunk_finish), so every slot of the ring ends as a read on the main card leaves it
     if (!tail_pos.empty()) {
         float* kept = L.mtail.back();
-        cudaMemcpyAsync(kept, m.cs.dacc, (size_t) tf * H * 4, cudaMemcpyDeviceToDevice, ms);
-        cudaStreamWaitEvent(ms, L.taps_ready, 0);
-        cudaMemcpyAsync(m.cs.bounds, bnd, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms);   // whole chunks' rows
+        BASALT_GPU_CHECK(cudaMemcpyAsync(kept, m.cs.dacc, (size_t) tf * H * 4, cudaMemcpyDeviceToDevice, ms));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ms, L.taps_ready, 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.bounds, bnd, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms));   // whole chunks' rows
         for (size_t j = 0; j < tail_pos.size(); ++j) {
-            cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) T * H * 4, cudaMemcpyDeviceToDevice, ms);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) T * H * 4, cudaMemcpyDeviceToDevice, ms));
             for (size_t q = 0; q < ltaps.size(); ++q) {
-                cudaMemcpyAsync(m.cs.x, L.tap_rows[j * (size_t) L.n_taps + q], (size_t) T * H * 2, cudaMemcpyHostToDevice, ms);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, L.tap_rows[j * (size_t) L.n_taps + q], (size_t) T * H * 2, cudaMemcpyHostToDevice, ms));
                 chunk_tap(m, st, T, bd, (size_t) ltaps[q]);
             }
             block_ctx_chunk(m, st, m.cs.dacc, T, tail_pos[j]);
         }
-        cudaMemcpyAsync(m.cs.dacc, kept, (size_t) tf * H * 4, cudaMemcpyDeviceToDevice, ms);
-        cudaMemcpyAsync(m.cs.bounds, bf, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.dacc, kept, (size_t) tf * H * 4, cudaMemcpyDeviceToDevice, ms));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.bounds, bf, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms));
     }
     if (!chunk_finish(m, st, tf, pf, err)) return false;
     // the stage's last chunks' reports, then the main card's whole chunks, one at a time: a stop is met between them
@@ -660,7 +661,7 @@ bool attach_split(Model& m, int dev, int cut, const Weights& w, std::string& err
     const Geometry& g = m.g;
     const size_t H = (size_t) g.n_embd, slot = (size_t) m.rows * H * 2;
     int main_dev = 0;
-    cudaGetDevice(&main_dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&main_dev));
     // window products plan as the card that holds layer 0 (before this stage's model sizes their workspace)
     kernels::wgemm::plan_device(m.home);
     StagePtr p(new Stage());
@@ -722,7 +723,7 @@ bool attach_split_chain(Model& m, const int* devs, const int* bounds, const Weig
         cur = cur->split_model;
         parent = devs[c];
     }
-    cudaSetDevice(devs[0]);
+    BASALT_GPU_CHECK(cudaSetDevice(devs[0]));
     return true;
 }
 
@@ -742,7 +743,7 @@ namespace {
 int card_dev(const SessionState& st) {
     if (st.dev >= 0) return st.dev;
     int d = 0;
-    cudaGetDevice(&d);
+    BASALT_GPU_CHECK(cudaGetDevice(&d));
     return d;
 }
 
@@ -793,7 +794,7 @@ bool chain_chunk(Model& root, SessionState& root_st, const int32_t* tokens, cons
                     if (tl >= card->le) break;
                     chunk_layers(*card, *ss, T, pos, at, tl + 1, nullptr, read_last);
                     if (save_taps && q < (int) mine->tap_rows.size() && mine->tap_rows[(size_t) q] != nullptr)
-                        cudaMemcpyAsync(mine->tap_rows[(size_t) q], card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream);
+                        BASALT_GPU_CHECK(cudaMemcpyAsync(mine->tap_rows[(size_t) q], card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream));
                     ++q;
                     at = tl + 1;
                 }
@@ -802,10 +803,10 @@ bool chain_chunk(Model& root, SessionState& root_st, const int32_t* tokens, cons
         }
         Stage* down = card->split.get();
         if (down != nullptr && down->hand[0] != nullptr) {
-            cudaMemcpyAsync(down->hand[0], card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(down->hand[0], card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream));
             residual = down->hand[0];
         } else if (back != nullptr) {
-            cudaMemcpyAsync(back, card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(back, card->cs.x, bytes, cudaMemcpyDeviceToHost, ss->stream));
         }
         if (cudaStreamSynchronize(ss->stream) != cudaSuccess) {
             err = root.o.arch + ": a layer-split card failed: " + cudaGetErrorString(cudaGetLastError());
@@ -830,7 +831,7 @@ bool chain_apply_taps(Model& m, SessionState& st, int T) {
         for (int tl : stage->split_hand.taps) {
             if (tl >= card->le) break;
             if (q >= (int) stage->tap_rows.size() || stage->tap_rows[(size_t) q] == nullptr) return false;
-            cudaMemcpyAsync(m.cs.x, stage->tap_rows[(size_t) q], bytes, cudaMemcpyHostToDevice, st.stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, stage->tap_rows[(size_t) q], bytes, cudaMemcpyHostToDevice, st.stream));
             chunk_tap(m, st, T, m.w.dflash, stage->split_hand.first_tap + (size_t) q);
             ++q;
         }
@@ -972,15 +973,15 @@ bool chain_read(Model& m, SessionState& st, const int32_t* tokens, int n, int64_
         // the ring's chunks' features in order: the main card's part, then each later card's rows projected on the main card
         for (size_t j = 0; j < tail_pos.size(); ++j) {
             const int t = tail_rows[j];
-            cudaMemcpyAsync(m.cs.bounds, t == T ? bnd : bnd + 2, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms);
-            cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) t * H * 4, cudaMemcpyDeviceToDevice, ms);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.bounds, t == T ? bnd : bnd + 2, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) t * H * 4, cudaMemcpyDeviceToDevice, ms));
             for (const Hop& h : hops) {
                 const Stage& sg = *h.stage;
                 int q = 0;
                 for (int tl : sg.split_hand.taps) {
                     if (tl >= h.card->le) break;
-                    cudaMemcpyAsync(m.cs.x, sg.tap_rows[j * (size_t) sg.n_taps + (size_t) q], (size_t) t * H * 2,
-                                    cudaMemcpyHostToDevice, ms);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, sg.tap_rows[j * (size_t) sg.n_taps + (size_t) q], (size_t) t * H * 2,
+                                    cudaMemcpyHostToDevice, ms));
                     chunk_tap(m, st, t, bd, sg.split_hand.first_tap + (size_t) q);
                     ++q;
                 }
@@ -1020,7 +1021,7 @@ bool split_chunk(Model& m, SessionState& st, const int32_t* tokens, const float*
             return false;
         }
         if (st.mtp_kc != nullptr)
-            cudaMemcpyAsync(m.cs.x, L.hand[1], (size_t) T * m.g.n_embd * 2, cudaMemcpyHostToDevice, st.stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, L.hand[1], (size_t) T * m.g.n_embd * 2, cudaMemcpyHostToDevice, st.stream));
         return chunk_finish(m, st, T, pos, err, L.pos3 + 4);
     }
     Stage& L = *m.split;
@@ -1044,9 +1045,9 @@ bool split_chunk(Model& m, SessionState& st, const int32_t* tokens, const float*
     const bool taps = block && !h.taps.empty();
     const bool read_last = mtp || (taps && h.taps.back() == g.n_layers - 1);
     L.read(*st.peer, 0, 0, false, pos, L.pos3 + 4, bnd, L.lo, h.taps, taps ? 0 : -1, read_last, T, mtp ? L.hand[1] : nullptr);
-    cudaStreamWaitEvent(ms, L.l_done[0], 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(ms, L.l_done[0], 0));
     for (size_t q = 0; taps && q < h.taps.size(); ++q) {   // their features after the main card's, in order
-        cudaMemcpyAsync(m.cs.x, L.tap_rows[q], bytes, cudaMemcpyHostToDevice, ms);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, L.tap_rows[q], bytes, cudaMemcpyHostToDevice, ms));
         chunk_tap(m, st, T, bd, h.first_tap + q);
     }
     if (mtp) cudaMemcpyAsync(m.cs.x, L.hand[1], bytes, cudaMemcpyHostToDevice, ms);
@@ -1133,13 +1134,13 @@ bool split_read(Model& m, SessionState& st, const int32_t* tokens, int n, int64_
     if (e == cudaSuccess && !stopped) {
         // the ring's chunks' features in order: the main card's part, then the projections of the second card's rows, as a
         // read on the main card makes them; their cells, so the ring ends as a read on one card leaves it
-        cudaStreamWaitEvent(ms, L.l_done[(chunks - 1) % S], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ms, L.l_done[(chunks - 1) % S], 0));
         for (size_t j = 0; j < tail_pos.size(); ++j) {
             const int t = tail_rows[j];
-            cudaMemcpyAsync(m.cs.bounds, t == T ? bnd : bnd + 2, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms);
-            cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) t * H * 4, cudaMemcpyDeviceToDevice, ms);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.bounds, t == T ? bnd : bnd + 2, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, ms));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.dacc, L.mtail[j], (size_t) t * H * 4, cudaMemcpyDeviceToDevice, ms));
             for (size_t q = 0; q < h.taps.size(); ++q) {
-                cudaMemcpyAsync(m.cs.x, L.tap_rows[j * (size_t) L.n_taps + q], (size_t) t * H * 2, cudaMemcpyHostToDevice, ms);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(m.cs.x, L.tap_rows[j * (size_t) L.n_taps + q], (size_t) t * H * 2, cudaMemcpyHostToDevice, ms));
                 chunk_tap(m, st, t, bd, h.first_tap + q);
             }
             block_ctx_chunk(m, st, m.cs.dacc, t, tail_pos[j]);

@@ -1,5 +1,6 @@
 // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
 #include "basalt/core/expert_source.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -1098,7 +1099,7 @@ bool FileExpertSource::homes_take(const std::vector<std::pair<int32_t, int32_t>>
                     r.device = (const uint8_t*) alias;
                     r.pinned = true;
                 } else {
-                    (void) cudaFreeHost(arena);
+                    BASALT_GPU_CHECK_QUIET(cudaFreeHost(arena));
                 }
             }
             (void) cudaGetLastError();
@@ -1277,7 +1278,7 @@ uint64_t FileExpertSource::top_up(const std::vector<std::pair<int32_t, int32_t>>
             device = (const uint8_t*) alias;
             pinned_ok = true;
         } else {
-            (void) cudaFreeHost(arena);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(arena));
             arena = nullptr;
         }
     }
@@ -1651,7 +1652,7 @@ void FileExpertSource::unregister_complement() {
     } else if (!complement_slice_at_.empty()) {
         for (uint64_t off : complement_slice_at_) (void) cudaHostUnregister((uint8_t*) complement_arena_ + off);
     } else {
-        (void) cudaHostUnregister(complement_arena_);
+        BASALT_GPU_CHECK_QUIET(cudaHostUnregister(complement_arena_));
     }
     (void) cudaGetLastError();
 }

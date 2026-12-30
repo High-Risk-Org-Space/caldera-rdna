@@ -1,5 +1,6 @@
 // src/kernels/cuda/bf16_gemv.cu - the BF16 GEMV.  See the header for why it is not `s_gemv`.
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/bf16_bits.hpp"
 
@@ -97,6 +98,7 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
         const int warps = THREADS / 32;
         const unsigned grid = (unsigned) ((n_out + warps - 1) / warps);
         bf16_gemv_warp_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(x, w, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
         finish(stream, "bf16_gemv(warp)");
         return;
     }
@@ -105,6 +107,7 @@ void bf16_gemv(const uint16_t* x, const uint16_t* w, float* y, int64_t n_in, int
     // ever shows up hot in the profile.
     const unsigned grid = (unsigned) ((n_out + THREADS - 1) / THREADS);
     bf16_gemv_naive_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(x, w, y, n_in, n_out);
+    BASALT_GPU_CHECK_LAUNCH();
     finish(stream, "bf16_gemv");
 }
 
@@ -118,6 +121,7 @@ void bf16_gemv_split(const uint16_t* x, const uint16_t* w, float* y, int64_t n_i
         const int warps = THREADS / 32;
         const unsigned grid = (unsigned) ((n_out + warps - 1) / warps);
         bf16_gemv_warp_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(x, w, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
         finish(stream, "bf16_gemv_split(warp)");
         return;
     }
@@ -129,6 +133,7 @@ void bf16_gemv_split(const uint16_t* x, const uint16_t* w, float* y, int64_t n_i
     const unsigned grid = (unsigned) n_out;
     bf16_gemv_split_kernel<<<grid, threads_per_row, (size_t) threads_per_row * sizeof(float),
                              (cudaStream_t) stream>>>(x, w, y, n_in, n_out, threads_per_row);
+    BASALT_GPU_CHECK_LAUNCH();
     finish(stream, "bf16_gemv_split");
 }
 

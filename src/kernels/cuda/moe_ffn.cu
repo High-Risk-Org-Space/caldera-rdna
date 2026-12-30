@@ -1,5 +1,6 @@
 // src/kernels/cuda/moe_ffn.cu - the routed-expert FFN steps of moe_ffn.hpp (the decode experts' products: moe_tile.cu).
 #include "basalt/kernels/moe_ffn.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
@@ -210,6 +211,7 @@ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds,
         std::abort();
     }
     group_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(idx, T * n_used, n_used, n_expert, bounds, tok, dst, exp);
+    BASALT_GPU_CHECK_LAUNCH();
     check("moe group");
 }
 
@@ -217,6 +219,7 @@ void combine(uint16_t* resid, const float* y, const float* wgt, const float* sga
              int hidden, void* stream) {
     if (T <= 0) return;
     combine_kernel<float><<<T, 256, 0, (cudaStream_t) stream>>>(resid, y, wgt, sgate, ld, shared, n_used, hidden);
+    BASALT_GPU_CHECK_LAUNCH();
     check("moe combine");
 }
 
@@ -224,6 +227,7 @@ void combine_f16(uint16_t* resid, const uint16_t* y, const float* wgt, const flo
                  int n_used, int hidden, void* stream) {
     if (T <= 0) return;
     combine_kernel<__half><<<T, 256, 0, (cudaStream_t) stream>>>(resid, reinterpret_cast<const __half*>(y), wgt, sgate, ld, shared, n_used, hidden);
+    BASALT_GPU_CHECK_LAUNCH();
     check("moe combine");
 }
 

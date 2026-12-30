@@ -1,5 +1,6 @@
 // src/kernels/cuda/elementwise.cu - the glue kernels.  See the header for why each exists.
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/doorbell.cuh"
 
@@ -137,6 +138,7 @@ void embedding_gather(const uint8_t* codes, const float* scales, const float* of
     if (n <= 0) return;
     embedding_gather_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(
         codes, scales, offsets, n, code_bits, code_bias, group_elems, out);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("embedding_gather");
 }
 
@@ -145,6 +147,7 @@ void gdn_gate(const float* alpha, const float* dt, const float* ssm_a, float* ga
     if (n_tokens <= 0 || h_v <= 0) return;
     const int64_t n = n_tokens * h_v;
     gdn_gate_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(alpha, dt, ssm_a, gate, n, h_v);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("gdn_gate");
     sync_if_needed(stream, "gdn_gate");
 }
@@ -152,6 +155,7 @@ void gdn_gate(const float* alpha, const float* dt, const float* ssm_a, float* ga
 void scale_inplace(float* x, int64_t n, float s, void* stream) {
     if (n <= 0) return;
     scale_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n, s);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("scale_inplace");
     sync_if_needed(stream, "scale_inplace");
 }
@@ -159,6 +163,7 @@ void scale_inplace(float* x, int64_t n, float s, void* stream) {
 void add_inplace(float* dst, const float* src, int64_t n, void* stream) {
     if (n <= 0) return;
     add_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(dst, src, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("add_inplace");
     sync_if_needed(stream, "add_inplace");
 }
@@ -166,6 +171,7 @@ void add_inplace(float* dst, const float* src, int64_t n, void* stream) {
 void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
     to_f16_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("f32_to_f16_bulk");
     sync_if_needed(stream, "f32_to_f16_bulk");
 }
@@ -173,6 +179,7 @@ void f32_to_f16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
 void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
     if (n <= 0) return;
     to_bf16_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, y, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("f32_to_bf16_bulk");
     sync_if_needed(stream, "f32_to_bf16_bulk");
 }
@@ -180,6 +187,7 @@ void f32_to_bf16_bulk(const float* x, uint16_t* y, int64_t n, void* stream) {
 void silu_inplace(float* x, int64_t n, void* stream) {
     if (n <= 0) return;
     silu_kernel<<<grid_for(n), THREADS, 0, (cudaStream_t) stream>>>(x, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("silu_inplace");
     sync_if_needed(stream, "silu_inplace");
 }
@@ -193,6 +201,7 @@ __global__ void doorbell_wait_kernel(const volatile uint32_t* flag, const volati
 void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, void* stream) {
     if (d_flag == nullptr || d_seq == nullptr) return;
     doorbell_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("doorbell_wait");
 }
 
@@ -203,6 +212,7 @@ __global__ void doorbell_abort_wait_kernel(const uint32_t* flag, const uint32_t*
 void doorbell_wait(const uint32_t* d_flag, const uint32_t* d_seq, const uint32_t* d_abort, void* stream) {
     if (d_flag == nullptr || d_seq == nullptr) return;
     doorbell_abort_wait_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(d_flag, d_seq, d_abort);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("doorbell_wait");
 }
 
@@ -213,6 +223,7 @@ __global__ void wait_word_kernel(const volatile uint32_t* word, uint32_t value) 
 
 void wait_word(const uint32_t* word, uint32_t value, void* stream) {
     wait_word_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("wait_word");
 }
 
@@ -223,6 +234,7 @@ __global__ void wait_flag_ge_kernel(const volatile uint32_t* flag, uint32_t valu
 
 void wait_flag_ge(const uint32_t* flag, uint32_t value, void* stream) {
     wait_flag_ge_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("wait_flag_ge");
 }
 
@@ -234,6 +246,7 @@ __global__ void signal_flag_kernel(volatile uint32_t* flag, uint32_t value) {
 
 void signal_flag(uint32_t* flag, uint32_t value, void* stream) {
     signal_flag_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(flag, value);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("signal_flag");
 }
 
@@ -293,6 +306,7 @@ void scatter_rows_f32(const float* src, float* dst, const int32_t* rows, int64_t
     }
     scatter_rows_kernel<<<(unsigned) n, 128, 0, (cudaStream_t) stream>>>((const float4*) src, (float4*) dst, rows, width / 4,
                                                                          count);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int64_t n, uint8_t* dst, void* stream) {
     if (n <= 0) return;
@@ -303,6 +317,7 @@ void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int6
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>((const uint32_t*) src, row_bytes / 4, ids, n, (uint32_t*) dst);
     else
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>(src, row_bytes, ids, n, dst);
+        BASALT_GPU_CHECK_LAUNCH();
 }
 void copy_rows_from_mapped(float* dst, const float* src, int64_t rows, int64_t width, const int32_t* hit_rows,
                            const int32_t* count, void* stream) {
@@ -313,6 +328,7 @@ void copy_rows_from_mapped(float* dst, const float* src, int64_t rows, int64_t w
     }
     copy_rows_from_mapped_kernel<<<(unsigned) rows, 128, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src,
                                                                                   width / 4, hit_rows, count);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {
     if (n <= 0) return;
@@ -323,6 +339,7 @@ void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {
     const int64_t n4 = n / 4;
     const int blocks = (int) ((n4 + 255) / 256 < 64 ? (n4 + 255) / 256 : 64);
     copy_from_mapped_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const volatile float4*) src, n4);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("copy_from_mapped");
 }
 
@@ -382,6 +399,7 @@ void doorbell_publish(const float* x, const int32_t* ids, const float* weights, 
                       int32_t* ids_out, float* weights_out, uint32_t* d_seq, void* stream) {
     doorbell_publish_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, ids, weights, (int) n, (int) k, x_out, ids_out,
                                                                     weights_out, d_seq);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("doorbell_publish");
 }
 
@@ -389,6 +407,7 @@ void doorbell_publish_res(const float* x, const int32_t* ids, const int32_t* d_r
                           float* x_out, int32_t* ids_out, uint32_t* d_seq, void* stream) {
     doorbell_publish_res_kernel<<<1, 1024, 0, (cudaStream_t) stream>>>(x, ids, d_res, n_expert, (int) n, (int) k,
                                                                         x_out, ids_out, d_seq);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("doorbell_publish_res");
 }
 
@@ -399,6 +418,7 @@ __global__ void copy_i32_from_mapped_kernel(int32_t* __restrict__ dst, const vol
 void copy_i32_from_mapped(int32_t* dst, const int32_t* src, int64_t n, void* stream) {
     if (n <= 0) return;
     copy_i32_from_mapped_kernel<<<1, 128, 0, (cudaStream_t) stream>>>(dst, (const volatile int32_t*) src, (int) n);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("copy_i32_from_mapped");
 }
 
@@ -419,6 +439,7 @@ void copy_i32x3_from_mapped(int32_t* d0, const int32_t* s0, int64_t n0, int32_t*
     copy_i32x3_from_mapped_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
         d0, (const volatile int32_t*) s0, (int) n0, d1, (const volatile int32_t*) s1, (int) n1, d2,
         (const volatile int32_t*) s2, (int) n2);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("copy_i32x3_from_mapped");
 }
 
@@ -439,6 +460,7 @@ void copy_i32_segs_from_mapped(const MappedSegs& s, void* stream) {
     for (int k = 0; k < s.count; ++k) n += s.n[k];
     if (n <= 0) return;
     copy_i32_segs_from_mapped_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(s);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("copy_i32_segs_from_mapped");
 }
 
@@ -449,6 +471,7 @@ void rms_norm_weighted(float* x, const float* w, int64_t rows, int64_t cols, flo
     const unsigned warps_per_block = 4;
     const unsigned grid = (unsigned) ((rows + warps_per_block - 1) / warps_per_block);
     rms_norm_weighted_kernel<<<grid, warps_per_block * 32, 0, (cudaStream_t) stream>>>(x, w, rows, cols, eps);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("rms_norm_weighted");
     sync_if_needed(stream, "rms_norm_weighted");
 }
@@ -467,6 +490,7 @@ void add_row_bias(float* x, const float* bias, int64_t rows, int64_t cols, void*
     if (!bias || rows <= 0 || cols <= 0) return;
     const int64_t n = rows * cols;
     add_row_bias_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("add_row_bias");
 }
 
@@ -474,6 +498,7 @@ void add_row_bias_bf16(uint16_t* x, const float* bias, int64_t rows, int64_t col
     if (!bias || rows <= 0 || cols <= 0) return;
     const int64_t n = rows * cols;
     add_row_bias_bf16_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(x, bias, n, cols);
+    BASALT_GPU_CHECK_LAUNCH();
     check_launch("add_row_bias_bf16");
 }
 

@@ -1,5 +1,6 @@
 // src/diffusion/kernels.cu - RDNA/CUDA diffusion DiT and VAE decoder kernels.
 #include "basalt/diffusion/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -348,6 +349,7 @@ void launch_adaln_zero(const float* x, const float* gamma, const float* beta,
     if (n <= 0 || cols <= 0) return;
     adaln_zero_k<<<n, kBlockThreads, 0, s>>>(x, gamma, beta, scale, shift, y,
                                              cols, cond_stride, eps, use_rms);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_residual_gate(float* x, const float* y, const float* gate,
@@ -356,6 +358,7 @@ void launch_residual_gate(float* x, const float* y, const float* gate,
     const size_t total = static_cast<size_t>(n) * cols;
     const int blocks = static_cast<int>((total + kBlockThreads - 1) / kBlockThreads);
     residual_gate_k<<<blocks, kBlockThreads, 0, s>>>(x, y, gate, total, cols, gate_stride);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_rope_2d(float* qk, int n, int n_heads, int head_dim,
@@ -364,6 +367,7 @@ void launch_rope_2d(float* qk, int n, int n_heads, int head_dim,
     const size_t total_pairs = static_cast<size_t>(n) * n_heads * (head_dim >> 1);
     const int blocks = static_cast<int>((total_pairs + kBlockThreads - 1) / kBlockThreads);
     rope_2d_k<<<blocks, kBlockThreads, 0, s>>>(qk, n, n_heads, head_dim, w_patch, theta);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_rope_3d(float* qk, const float* pos_tyx, int n, int n_heads, int head_dim,
@@ -373,6 +377,7 @@ void launch_rope_3d(float* qk, const float* pos_tyx, int n, int n_heads, int hea
     const int blocks = static_cast<int>((total_pairs + kBlockThreads - 1) / kBlockThreads);
     rope_3d_k<<<blocks, kBlockThreads, 0, s>>>(qk, pos_tyx, n, n_heads, head_dim,
                                                d_t, d_y, d_x, theta);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_bidir_attn(const float* q, const float* k, const float* v, float* out,
@@ -383,8 +388,10 @@ void launch_bidir_attn(const float* q, const float* k, const float* v, float* ou
     const dim3 block(BQ * kWarpSize);
     if (head_dim == 64) {
         bidir_attn_k<64><<<grid, block, 0, s>>>(q, k, v, out, n, n_heads, scale);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (head_dim == 128) {
         bidir_attn_k<128><<<grid, block, 0, s>>>(q, k, v, out, n, n_heads, scale);
+        BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -398,6 +405,7 @@ void launch_groupnorm_silu(const float* x, const float* gamma, const float* beta
     groupnorm_silu_k<<<grid, kBlockThreads, 0, s>>>(x, gamma, beta, y,
                                                     channels, spatial, c_per_group,
                                                     eps, apply_silu);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_upsample2d_nearest(const float* x, float* y,
@@ -410,6 +418,7 @@ void launch_upsample2d_nearest(const float* x, float* y,
     const int blocks = static_cast<int>((total + kBlockThreads - 1) / kBlockThreads);
     upsample2d_nearest_k<<<blocks, kBlockThreads, 0, s>>>(x, y, h_in, w_in, h_out, w_out,
                                                           scale_h, scale_w, total);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_im2col_2d(const float* x, float* col,
@@ -427,6 +436,7 @@ void launch_im2col_2d(const float* x, float* col,
                                                  kh, kw, pad_h, pad_w,
                                                  stride_h, stride_w, dil_h, dil_w,
                                                  h_out, w_out);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::diffusion

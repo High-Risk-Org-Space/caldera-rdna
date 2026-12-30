@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q6_K x q8_1 dot this repeats on rescored rows.
 #include "basalt/kernels/q6k_vhead.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/head_proxy.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -618,7 +619,7 @@ static_assert(vrescore_smem<20>(8) <= 99u * 1024u, "max rescore dynamic smem mus
 
 int cur_device() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "q6k_vhead: device %d out of range", dev);
         std::abort();
@@ -640,8 +641,8 @@ int vscore_grid(int n_out) {
     int gm = grid_max[dev].load(std::memory_order_acquire);
     if (gm == 0) {
         int sms = 0, per_sm = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_vscore_kernel<BPR, 8>, v_warps(BPR) * WARP, 0);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+        BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_vscore_kernel<BPR, 8>, v_warps(BPR) * WARP, 0));
         gm = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         grid_max[dev].store(gm, std::memory_order_release);
     }
@@ -678,7 +679,7 @@ void vhead_dispatch(const void* proxy, const void* weights, const void* x_q8_1, 
     if (!ready[dev].load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(vhead_mutex());
         if (!ready[dev].load(std::memory_order_relaxed)) {
-            cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
             const cudaError_t ae = cudaFuncSetAttribute(
                 q6k_vrescore_kernel<BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) vrescore_smem<BPR>(8));
             const cudaError_t we = cudaFuncSetAttribute(
@@ -717,10 +718,11 @@ void vhead_dispatch(const void* proxy, const void* weights, const void* x_q8_1, 
 
 template <int BPR>
 void vproxy_pack_dispatch(const void* q6k_rows, int64_t n, void* proxy, cudaStream_t s) {
-    cudaMemsetAsync(proxy, 0, vlevels_bytes(BPR, n), s);
+    BASALT_GPU_CHECK(cudaMemsetAsync(proxy, 0, vlevels_bytes(BPR, n), s));
     const int64_t total = n * v_xblk(BPR);
     q6k_vproxy_pack_kernel<BPR><<<(unsigned) ((total + 127) / 128), 128, 0, s>>>(
         (const Q6KBlock*) q6k_rows, n, (uint32_t*) proxy, (__half*) ((char*) proxy + vlevels_bytes(BPR, n)));
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 constexpr int vhead_bpr(int n_in) {

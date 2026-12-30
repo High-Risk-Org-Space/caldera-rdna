@@ -5,6 +5,7 @@
 // k32 steps of a stage and accumulate the whole K in registers; the token and row scales are applied once at the end.
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -1365,7 +1366,7 @@ int rdna_i8_device_tier() {
     static int cached = -1;
     if (cached >= 0) return cached;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
         if (prop.major == 12) {
@@ -1394,6 +1395,7 @@ void quantize_into(const void* x, In in, int64_t rows, int64_t cols, int64_t ld,
     if (in == In::F32) i8_quantize_kernel<0><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, rows, cols, ld, codes, scales);
     else if (in == In::F16) i8_quantize_kernel<1><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, rows, cols, ld, codes, scales);
     else i8_quantize_kernel<2><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(x, rows, cols, ld, codes, scales);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void quantize(const void* x, In in, int64_t rows, int64_t cols, int64_t ld, void* plane, void* stream) {
     quantize_into(x, in, rows, cols, ld, static_cast<int8_t*>(plane), plane_scales(plane, rows, cols), stream);
@@ -1422,19 +1424,23 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
                 else
                     i8_gemm_wmma_16x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                    BASALT_GPU_CHECK_LAUNCH();
             } else if (tokens >= 128 && seg[i].rows >= 128 && (((seg[i].rows + 127) / 128) * ((tokens + 127) / 128) >= 128)) {
                 if (seg[i].planes) {
                     dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
                     i8_gemm_wmma_128x128_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                    BASALT_GPU_CHECK_LAUNCH();
                 } else if (is_gfx12 && (w_cols & 15) == 0) {
                     const unsigned total_tiles = (unsigned)(((seg[i].rows + 127) / 128) * ((tokens + 127) / 128));
                     i8_gemm_wmma_128x128_gfx12_kernel<<<total_tiles, 256, 0, (cudaStream_t) stream>>>(
                         static_cast<const int8_t*>(seg[i].w), ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                    BASALT_GPU_CHECK_LAUNCH();
                 } else {
                     dim3 grid((unsigned)((seg[i].rows + 127) / 128), (unsigned)((tokens + 127) / 128));
                     i8_gemm_wmma_128x128_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                    BASALT_GPU_CHECK_LAUNCH();
                 }
             } else {
                 dim3 grid((unsigned)((seg[i].rows + 63) / 64), (unsigned)((tokens + 63) / 64));
@@ -1444,11 +1450,13 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
                 else
                     i8_gemm_wmma_64x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+                    BASALT_GPU_CHECK_LAUNCH();
             }
         } else {
             dim3 grid((unsigned)((seg[i].rows + 15) / 16), (unsigned)((tokens + 15) / 16));
             i8_gemm_hip_fallback_kernel<<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
                 seg[i].w, ws, seg[i].rows, w_cols, seg[i].planes, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
+            BASALT_GPU_CHECK_LAUNCH();
         }
     }
 }
@@ -2005,8 +2013,8 @@ int sm_count() {
     int v = n.load(std::memory_order_relaxed);
     if (v == 0) {
         int dev = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev));
         if (v <= 0) v = 1;
         n.store(v, std::memory_order_relaxed);
     }
@@ -2036,11 +2044,11 @@ void check(const Segment* seg, int nseg, int64_t w_cols, int64_t tokens, int64_t
 int raster_group(int tok_tiles) {
     static std::atomic<int> cached[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     int g = dev >= 0 && dev < 64 ? cached[dev].load(std::memory_order_relaxed) : 0;
     if (g == 0) {
         int l2 = 0;
-        cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev));
         const char* e = std::getenv("BASALT_I8_RASTER");
         const bool set = e != nullptr && *e != '\0';   // set but empty: unset
         g = set ? std::atoi(e) : l2 >= (64 << 20) ? 4 : -1;
@@ -2074,7 +2082,7 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
             int splits = 1, int* part = nullptr, StreamK sk = {}, bool persist = false) {
     static std::atomic<bool> raised[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "i8 gemm: device %d out of range", dev); std::exit(1); }
     if (!raised[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(gemm_kernel<C>, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM) != cudaSuccess) {
@@ -2110,11 +2118,12 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
         p.sk_tok0 = sk.tok0;
         p.sk_ctas = sk.ctas;
         p.sk_units = tiles * (tok_all - sk.tok0) * p.k_tiles;
-        cudaMemsetAsync(sk.sums, 0, (size_t) (tokens - (int64_t) sk.tok0 * C::BT) * (size_t) seg[0].rows * 4, stream);
+        BASALT_GPU_CHECK(cudaMemsetAsync(sk.sums, 0, (size_t) (tokens - (int64_t) sk.tok0 * C::BT) * (size_t) seg[0].rows * 4, stream));
     }
     p.persist = persist;
     const int64_t grid = persist ? std::min<int64_t>(p.tiles, sm_count()) : (int64_t) p.tiles * splits + sk.ctas;
     gemm_kernel<C><<<(unsigned) grid, C::NT, C::SMEM, stream>>>(p);
+    BASALT_GPU_CHECK_LAUNCH();
     ck("gemm");
     if (sk.ctas > 0) {
         const int64_t t0 = (int64_t) sk.tok0 * C::BT, nt = tokens - t0, n = nt * (seg[0].rows / 2);
@@ -2122,6 +2131,7 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
                                                : (void*) (static_cast<float*>(seg[0].dst) + t0 * seg[0].ld_dst);
         finish_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, stream>>>(sk.sums, seg[0].rows, 1, (int) nt, (int) seg[0].rows,
                                                                        p.a_scale + t0, p.seg[0].scale, dst, seg[0].ld_dst, (int) epi);
+        BASALT_GPU_CHECK_LAUNCH();
         ck("finish");
     }
     for (int i = 0; splits > 1 && i < nseg; ++i) {
@@ -2129,6 +2139,7 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
         finish_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, stream>>>(part + p.seg[i].part_off, p.part_ld, splits, (int) tokens,
                                                                        (int) seg[i].rows, p.a_scale, p.seg[i].scale, seg[i].dst,
                                                                        seg[i].ld_dst, (int) epi);
+        BASALT_GPU_CHECK_LAUNCH();
         ck("finish");
     }
 }
@@ -2154,6 +2165,7 @@ void quantize_into(const void* x, In in, int64_t rows, int64_t cols, int64_t ld,
         quantize_kernel<__half><<<grid, QT, 0, s>>>(static_cast<const __half*>(x), cols, ld, codes, sc);
     else
         quantize_kernel<__nv_bfloat16><<<grid, QT, 0, s>>>(static_cast<const __nv_bfloat16*>(x), cols, ld, codes, sc);
+        BASALT_GPU_CHECK_LAUNCH();
     ck("quantize");
 }
 
@@ -2291,10 +2303,14 @@ void gemv_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     const unsigned grid = (unsigned) ((rows + GV_WARPS - 1) / GV_WARPS);
     const cudaStream_t st = (cudaStream_t) stream;
     switch (tokens) {
-    case 1: gemv_kernel<1><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    case 2: gemv_kernel<2><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    case 3: case 4: gemv_kernel<4><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    default: gemv_kernel<8><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
+    case 1: gemv_kernel<1><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols);
+    BASALT_GPU_CHECK_LAUNCH(); break;
+    case 2: gemv_kernel<2><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols);
+    BASALT_GPU_CHECK_LAUNCH(); break;
+    case 3: case 4: gemv_kernel<4><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols);
+    BASALT_GPU_CHECK_LAUNCH(); break;
+    default: gemv_kernel<8><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols);
+    BASALT_GPU_CHECK_LAUNCH(); break;
     }
     ck("gemv");
 }

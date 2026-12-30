@@ -1,5 +1,6 @@
 // src/core/loader.cpp - see loader.hpp.
 #include "basalt/core/loader.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/load_progress.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -333,10 +334,10 @@ struct Loader::Impl {
         const bool had = cudaGetDevice(&prev) == cudaSuccess;
         for (auto& m : streams)
             for (auto& [d, s] : m) {
-                (void) cudaSetDevice(d);
-                (void) cudaEventDestroy(s.ev[0]);
-                (void) cudaEventDestroy(s.ev[1]);
-                (void) cudaStreamDestroy(s.stream);
+                BASALT_GPU_CHECK_QUIET(cudaSetDevice(d));
+                BASALT_GPU_CHECK_QUIET(cudaEventDestroy(s.ev[0]));
+                BASALT_GPU_CHECK_QUIET(cudaEventDestroy(s.ev[1]));
+                BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s.stream));
             }
         if (had) (void) cudaSetDevice(prev);   // the caller's device is as it was
         free_staging();
@@ -458,10 +459,10 @@ bool Loader::prepare(const std::vector<int>& devices, std::string& err) {
         for (int d : devices)
             if (impl_->stream(wi, d < 0 ? prev : d) == nullptr) {
                 err = "cannot create the copy stream of device " + std::to_string(d);
-                (void) cudaSetDevice(prev);
+                BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
                 return false;
             }
-    (void) cudaSetDevice(prev);
+    BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
     return true;
 }
 Loader::~Loader() = default;
@@ -582,7 +583,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         for (int d : devices)
             if (cudaSetDevice(d) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
                 err = "cannot select device " + std::to_string(d) + " for the load";
-                (void) cudaSetDevice(prev_device);
+                BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev_device));
                 return false;
             }
     }
@@ -783,7 +784,7 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
 
         // every copy this worker issued is complete before the plan is
         for (auto& [d, s] : devs) {
-            (void) cudaSetDevice(d);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(d));
             const cudaError_t e = cudaStreamSynchronize(s->stream);
             if (e != cudaSuccess) fail(std::string("copy to device ") + std::to_string(d) + ": " + cudaGetErrorString(e));
         }

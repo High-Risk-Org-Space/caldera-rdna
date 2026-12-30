@@ -15,6 +15,7 @@
 // which the caller's next-but-one layer may rewrite only after `join` (each layer starts after the main card's stream
 // reached it).
 #include "basalt/prefill/peer_share.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -101,7 +102,7 @@ struct PeerShare::Impl {
         cv.wait(lk, [&] { return jobs.empty() && !busy; });
     }
     void work() {
-        cudaSetDevice(peer);
+        BASALT_GPU_CHECK(cudaSetDevice(peer));
         for (;;) {
             std::function<void()> f;
             {
@@ -173,7 +174,7 @@ struct PeerShare::Impl {
         ctx->run(p, ps);
         L.act(gu, h, l, ps);
         mmq::quantize(h, nullptr, hq, L.d_type, d.n_ff, d.n_ff, l.rows, ps);
-        cudaStreamWaitEvent(ps, ev_out[b], 0);   // the last rows out of this buffer have left
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ps, ev_out[b], 0));   // the last rows out of this buffer have left
         mmq::Product q = p;
         q.w = l.stage + L.down_off + L.d_stride * (size_t) l.q0;
         q.type = L.d_type;
@@ -321,7 +322,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         m->main = main_device;
         const core::OnDevice od(main_device);
         int lo = 0, hi = 0;
-        cudaDeviceGetStreamPriorityRange(&lo, &hi);
+        BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
         ok = ok && cudaStreamCreateWithFlags(&m->s_main, cudaStreamNonBlocking) == cudaSuccess &&
              cudaStreamCreateWithPriority(&m->s_rows, cudaStreamNonBlocking, hi) == cudaSuccess &&
              cudaEventCreateWithFlags(&m->ev_x, cudaEventDisableTiming) == cudaSuccess &&

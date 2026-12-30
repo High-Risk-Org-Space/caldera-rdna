@@ -2,6 +2,7 @@
 // dispatch to the kernel instantiations (window_gemm_f8.cu, window_gemm_nvfp4.cu).
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "window_gemm_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #if !defined(BASALT_BACKEND_HIP)
@@ -229,7 +230,7 @@ int sm_count() {
     const auto it = known.find(dev);
     if (it != known.end()) return it->second;
     int v = 0;
-    cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev));
     return known[dev] = v > 0 ? v : 1;
 }
 
@@ -239,7 +240,7 @@ int resident(const Kernel& k) {
     static std::mutex mu;
     static std::map<std::pair<int, const void*>, int> known;   // per device and kernel: blocks per SM
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     int per_sm = 0;
     {
         std::lock_guard<std::mutex> lock(mu);
@@ -248,9 +249,9 @@ int resident(const Kernel& k) {
             per_sm = it->second;
         } else {
 #if !defined(BASALT_BACKEND_HIP)
-            cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem);
+            BASALT_GPU_CHECK(cudaFuncSetAttribute(k.fn, cudaFuncAttributeMaxDynamicSharedMemorySize, k.smem));
 #endif
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem);
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, k.fn, k.threads, k.smem));
             check("window gemm: occupancy");
             per_sm = known[{dev, (const void*) k.fn}] = std::max(1, per_sm);
         }
@@ -357,6 +358,7 @@ void q8_planes(const void* blocks, int64_t rows, int64_t K, void* planes, void* 
     if (K % 32 != 0) refuse("Q8 planes of K not a multiple of 32", Call{});
     const int64_t n = rows * (K / 32);
     q8_planes_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>((const uint8_t*) blocks, rows, K, (uint8_t*) planes);
+    BASALT_GPU_CHECK_LAUNCH();
     check("window gemm: q8 planes");
 }
 

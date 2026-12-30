@@ -1,6 +1,7 @@
 // src/kernels/cuda/fp8_gemm.cu - see include/basalt/kernels/fp8_gemm.hpp.  NInfer's row-scaled A8 TMA GEMM and its
 // activation quantizer (ninfer src/ops/linear/kernels/fp8/fp8_a8.cu, fp8_a8_tma_mma.cuh; Apache-2.0).
 #include "basalt/log.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/fp8_gemm.hpp"
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -474,7 +475,7 @@ bool fp8_is_gfx12() {
     static int cached = -1;
     if (cached < 0) {
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         cudaDeviceProp prop{};
         cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
     }
@@ -485,7 +486,7 @@ static bool fp8_is_gfx11() {
     static int cached = -1;
     if (cached < 0) {
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         cudaDeviceProp prop{};
         cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
     }
@@ -496,7 +497,7 @@ static bool fp8_has_wmma() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
     return cached != 0;
@@ -1181,15 +1182,18 @@ void fp8_a8_gemm_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx12_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx11_128_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_has_wmma()) {
         const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
         const int block = fp8_is_gfx11() ? 256 : 128;
         fp8_a8_gemm_wmma_kernel<0><<<grid, block, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
         fp8_a8_gemm_hip_kernel<0><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
@@ -1204,15 +1208,18 @@ void fp8_a8_gemm_f32(const Fp8A8Gemm& g, float* y, void* stream) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx12_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx11_128_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_has_wmma()) {
         const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
         const int block = fp8_is_gfx11() ? 256 : 128;
         fp8_a8_gemm_wmma_kernel<1><<<grid, block, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
         fp8_a8_gemm_hip_kernel<1><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
@@ -1227,11 +1234,13 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream) {
         const dim3 grid((g.rows / 2 + 63) / 64, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx12_kernel<2><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_has_wmma()) {
         const dim3 grid((g.rows / 2 + 31) / 32, (g.tokens + 63) / 64);
         const int block = fp8_is_gfx11() ? 256 : 128;
         fp8_a8_gemm_wmma_kernel<2><<<grid, block, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, nullptr, nullptr);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((g.rows / 2 + 15) / 16, (g.tokens + 15) / 16);
         fp8_a8_gemm_hip_kernel<2><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(
@@ -1246,15 +1255,18 @@ void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* 
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx12_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_is_gfx11() && g.tokens >= 64 && g.rows >= 64) {
         const dim3 grid((g.rows + 127) / 128, (g.tokens + 127) / 128);
         fp8_a8_gemm_wmma_gfx11_128_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (fp8_has_wmma()) {
         const dim3 grid((g.rows + 63) / 64, (g.tokens + 63) / 64);
         const int block = fp8_is_gfx11() ? 256 : 128;
         fp8_a8_gemm_wmma_kernel<3><<<grid, block, 0, (cudaStream_t) stream>>>(
             g.x, g.x_scales, g.w, g.w_scales, g.rows, g.k, g.tokens, y, beta, routed);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((g.rows + 15) / 16, (g.tokens + 15) / 16);
         fp8_a8_gemm_hip_kernel<3><<<grid, dim3(16, 16), 0, (cudaStream_t) stream>>>(

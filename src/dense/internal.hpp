@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/core/pooled_kv.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/dense/model.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/batch_driver.hpp"
@@ -41,7 +42,7 @@ constexpr int kTypeNvfp4Planes = 45;   // NVFP4_PLANES matrices (Linear::type, n
 /// and the chunk holds its next layers while a round's drafts run (model::beside_yield), so decoding never stalls.
 inline int decode_priority() {
     int lo = 0, hi = 0;
-    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
     return lo;
 }
 

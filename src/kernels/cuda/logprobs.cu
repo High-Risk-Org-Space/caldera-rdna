@@ -1,5 +1,6 @@
 // src/kernels/cuda/logprobs.cu - a pick's log probability and its row's likeliest tokens (see the header).
 #include "basalt/kernels/logprobs.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -185,7 +186,9 @@ void row_logprobs(const float* logits, int n_rows, int n_vocab, const int32_t* p
     const cudaStream_t st = (cudaStream_t) stream;
     chunk_kernel<<<dim3((unsigned) row_logprobs_chunks(n_vocab), (unsigned) n_rows), kThreads, 0, st>>>(logits, ld, n_vocab, top,
                                                                                                         scratch);
+    BASALT_GPU_CHECK_LAUNCH();
     merge_kernel<<<n_rows, kThreads, 0, st>>>(logits, ld, n_vocab, picks, top, out, scratch);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::kernels

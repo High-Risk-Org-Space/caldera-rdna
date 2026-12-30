@@ -6,6 +6,7 @@
 #pragma once
 
 #include "mmq_common.cuh"
+#include "basalt/gpu/check.hpp"
 
 #include <climits>
 #include <cstdint>
@@ -997,6 +998,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
              channel_ratio_fd, nchannels_y_fd, stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
              sample_ratio_fd, nsamples_y_fd, stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
              ntx_fd);
+        BASALT_GPU_CHECK_LAUNCH();
         return;
     }
 
@@ -1026,6 +1028,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
          channel_ratio_fd, nchannels_y_fd, stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
          sample_ratio_fd, nsamples_y_fd, stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
          ntx_fd);
+    BASALT_GPU_CHECK_LAUNCH();
 
     if (!fixup_needed) {
         return;
@@ -1036,6 +1039,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
         (args.ids_dst, args.expert_bounds, args.dst, tmp_fixup.ptr, blocks_per_ne00_fd, args.nrows_x, args.ncols_dst,
          args.nrows_dst, nchannels_y_fd, args.stride_channel_dst, nsamples_y_fd, args.stride_sample_dst,
          ntx_fd);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 template <ggml_type type, int J, bool fallback>

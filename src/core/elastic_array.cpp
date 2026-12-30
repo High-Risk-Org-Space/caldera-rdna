@@ -1,5 +1,6 @@
 // src/core/elastic_array.cpp - see elastic_array.hpp.
 #include "basalt/core/elastic_array.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/device.hpp"
 #include "basalt/core/on_device.hpp"
@@ -25,7 +26,7 @@ ElasticArray::~ElasticArray() {
     if (!base_) return;
     const OnDevice on_device(device_);
     if (plain_) {
-        cudaFree(base_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(base_));
         return;
     }
     if (cudaDeviceSynchronize() != cudaSuccess) return;

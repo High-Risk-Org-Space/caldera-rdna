@@ -12,6 +12,8 @@
 // prmt's sign-replicating mode instead of the SIMD compare and subtract.
 #pragma once
 
+#include "basalt/gpu/check.hpp"
+
 namespace gu2 {
 
 __device__ __forceinline__ uint32_t ldw(const uint8_t* p) { return __ldg((const unsigned int*) p); }
@@ -506,6 +508,7 @@ template<typename... KArgs, typename... Args>
 void launch_dependent_smem(void (*kernel)(KArgs...), dim3 grid, size_t smem, cudaStream_t s, Args... args) {
 #if defined(BASALT_BACKEND_HIP)
     kernel<<<grid, dim3(256), smem, s>>>(args...);
+    BASALT_GPU_CHECK_LAUNCH();
 #else
     cudaLaunchAttribute at[1];
     at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
@@ -517,7 +520,7 @@ void launch_dependent_smem(void (*kernel)(KArgs...), dim3 grid, size_t smem, cud
     cfg.stream = s;
     cfg.attrs = at;
     cfg.numAttrs = 1;
-    (void) cudaLaunchKernelEx(&cfg, kernel, args...);   // an error stays for the caller's check
+    BASALT_GPU_CHECK_QUIET(cudaLaunchKernelEx(&cfg, kernel, args...));   // an error stays for the caller's check
 #endif
 }
 

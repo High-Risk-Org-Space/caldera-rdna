@@ -5,6 +5,7 @@
 // score/id order keys of src/ops/common/cuda/reduce.cuh. The head here is the pack's int8 rows with FP32 row scales in
 // place of FP8 rows with BF16 scales: a code widens to BF16 exactly.
 #include "basalt/kernels/head_topk.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/i8p.cuh"
 #include "basalt/kernels/q80p.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -641,13 +642,14 @@ void launch_mma(const uint16_t* x, Map map, int columns, const uint8_t* codes, c
     constexpr int smem = (int) sizeof(Storage<TileColumns, kBlockK>);
     static bool attr = false;
     if (!attr) {
-        cudaFuncSetAttribute(topk_mma_kernel<TileColumns, kBlockK>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(topk_mma_kernel<TileColumns, kBlockK>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
         attr = true;
     }
     const dim3 grid((unsigned) producers, (unsigned) ((columns + TileColumns - 1) / TileColumns));
     topk_mma_kernel<TileColumns, kBlockK><<<grid, Schedule<TileColumns, kBlockK>::kThreads, smem, s>>>(
         reinterpret_cast<const __nv_bfloat16*>(x), map, codes, scales, ids, rows, partial,
         producers, columns);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace

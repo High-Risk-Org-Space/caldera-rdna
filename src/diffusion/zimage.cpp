@@ -1,5 +1,6 @@
 // src/diffusion/zimage.cpp - Z-Image-Turbo S3-DiT + VAE decoder pipeline.
 #include "basalt/diffusion/zimage.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/diffusion/kernels.hpp"
@@ -51,7 +52,7 @@ struct DeviceBuf {
     }
     void reset() {
         if (ptr) {
-            (void) cudaFree(ptr);
+            BASALT_GPU_CHECK_QUIET(cudaFree(ptr));
             ptr = nullptr;
         }
         count = 0;

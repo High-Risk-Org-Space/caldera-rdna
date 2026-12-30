@@ -1,5 +1,6 @@
 // src/kernels/cuda/mx_screen.cu - see include/basalt/kernels/mx_screen.hpp.
 #include "basalt/kernels/mx_screen.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/head_proxy.cuh"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -129,13 +130,14 @@ void pack(const void* head_mxfp8, int n_in, int64_t n_rows, int64_t row0, int64_
     if (n_in == 2048) mx_screen_pack_kernel<2048><<<blocks, 128, 0, s>>>(h, n_rows, row0, n, (uint4*) screen, sc);
     else if (n_in == 3072) mx_screen_pack_kernel<3072><<<blocks, 128, 0, s>>>(h, n_rows, row0, n, (uint4*) screen, sc);
     else mx_screen_pack_kernel<4096><<<blocks, 128, 0, s>>>(h, n_rows, row0, n, (uint4*) screen, sc);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 }  // namespace
 
 void mx_screen_pack(const void* head_mxfp8, int n_in, int64_t n_rows, void* screen, void* stream) {
     check_width(n_in, "mx_screen_pack");
     const cudaStream_t s = (cudaStream_t) stream;
-    cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
+    BASALT_GPU_CHECK(cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s));   // the last tile's rows past n_rows score as zeros
     pack(head_mxfp8, n_in, n_rows, 0, n_rows, screen, s);
     check("mx_screen_pack");
 }

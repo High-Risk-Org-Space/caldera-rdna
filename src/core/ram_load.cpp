@@ -1,5 +1,6 @@
 // src/core/ram_load.cpp - the RAM tier's memory: allocation, pinning and registration.
 #include "basalt/core/ram_load.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
@@ -274,7 +275,7 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
             p.registered_bytes = register_bytes;
             return p;
         }
-        (void) cudaHostUnregister(base);
+        BASALT_GPU_CHECK_QUIET(cudaHostUnregister(base));
     }
     p.refused = cudaGetErrorString(e);
     // read here: an error left set would be reported by the next unrelated call that checks
@@ -289,7 +290,7 @@ void unpin_ram(void* base, const RamPin& p) {
     if (p.sliced) {
         for (uint64_t off : p.slice_starts) (void) cudaHostUnregister((uint8_t*) base + off);
     } else if (p.registered_bytes > 0) {
-        (void) cudaHostUnregister(base);
+        BASALT_GPU_CHECK_QUIET(cudaHostUnregister(base));
     }
 }
 
