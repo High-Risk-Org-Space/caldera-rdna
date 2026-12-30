@@ -15,6 +15,7 @@
 // crosses between the cards where walk.hpp's split_walk says, the row buffers the next card reads going through page-locked
 // RAM (consumer cards have no peer access). The whole window, both cards' launches and the crossings, is one graph.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/core/pooled_kv.hpp"
@@ -143,21 +144,21 @@ struct Shared {
         prompt.reset();
         cpu.reset();
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         for (auto [d, p] : bufs) {
-            cudaSetDevice(d);
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(d));
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
         }
-        cudaSetDevice(dev);
-        if (hand) cudaFreeHost(hand);
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(dev));
+        if (hand) BASALT_GPU_CHECK_QUIET(cudaFreeHost(hand));
     }
     bool init(InklingModel& m, cudaStream_t stream, int max_pulls, std::string& err) {
         max_rows = call_rows_of(m);
         if (!alloc_scratch(m, x, m.device(), true, err)) return false;
         if (m.cards() > 1) {
-            cudaSetDevice(m.card_device(1));
+            BASALT_GPU_CHECK(cudaSetDevice(m.card_device(1)));
             const bool ok = alloc_scratch(m, x1, m.card_device(1), false, err);
-            cudaSetDevice(m.device());
+            BASALT_GPU_CHECK(cudaSetDevice(m.device()));
             if (!ok) return false;
             tap_slot0 = max_pulls;
             hand_slots = max_pulls + kDsTargets;
@@ -269,8 +270,8 @@ public:
     explicit Session(InklingModel& m) : m_(m), g_(m.geo()) {}
     ~Session() override {
         if (sh_) std::erase(sh_->heat_sessions, this);
-        if (stream_) cudaStreamSynchronize(stream_);
-        if (lane_[1].stream) cudaStreamSynchronize(lane_[1].stream);
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
+        if (lane_[1].stream) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(lane_[1].stream));
         if (!drain_fills()) {   // a fill that may still run keeps what it writes: the buffers and the shared scratch
             (void) new std::shared_ptr<Shared>(sh_);
             return;
@@ -295,30 +296,30 @@ public:
             }
         }
         for (auto [d, p] : bufs_) {
-            cudaSetDevice(d);
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(d));
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
         }
-        for (void* p : pinned_) cudaFreeHost(p);
+        for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         if (Lane& k = lane_[1]; k.stream) {
-            cudaSetDevice(k.device);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(k.device));
             for (cudaEvent_t e : {k.ra_ev, k.ra_join, k.gs_ev, k.pf_ev, k.pf_join, k.fl_ev, k.fl_join, k.hand, io_ev1_})
-                if (e) cudaEventDestroy(e);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
             for (cudaStream_t st : {k.ra_st, k.pf_st, k.fl_st, k.stream})
-                if (st) cudaStreamDestroy(st);
+                if (st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
         }
-        cudaSetDevice(m_.device());
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(m_.device()));
         for (cudaEvent_t e : {hand0_, io_ev0_})
-            if (e) cudaEventDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
         for (cudaEvent_t e : stage_ev_)
-            if (e) cudaEventDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
         for (cudaEvent_t e : {ra_ev_, ra_join_, gs_ev_, pf_ev_, pf_join_, fl_ev_, fl_join_})
-            if (e) cudaEventDestroy(e);
-        if (ra_st_) cudaStreamDestroy(ra_st_);
-        if (pf_st_) cudaStreamDestroy(pf_st_);
-        if (fl_st_) cudaStreamDestroy(fl_st_);
-        if (stream_) cudaStreamDestroy(stream_);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (ra_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ra_st_));
+        if (pf_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(pf_st_));
+        if (fl_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(fl_st_));
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
         if (d_hist_) {
-            cudaFree(d_hist_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_hist_));
             d_hist_ = nullptr;
         }
     }
@@ -348,14 +349,14 @@ public:
             Lane& k = lane_[1];
             k.device = m_.card_device(1);
             k.guess_pf = guess_prefetch_fits(k.device);
-            cudaSetDevice(k.device);
+            BASALT_GPU_CHECK(cudaSetDevice(k.device));
             bool sok = cudaStreamCreateWithFlags(&k.stream, cudaStreamNonBlocking) == cudaSuccess &&
                        cudaStreamCreateWithFlags(&k.ra_st, cudaStreamNonBlocking) == cudaSuccess &&
                        cudaStreamCreateWithFlags(&k.pf_st, cudaStreamNonBlocking) == cudaSuccess &&
                        cudaStreamCreateWithFlags(&k.fl_st, cudaStreamNonBlocking) == cudaSuccess;
             for (cudaEvent_t* e : {&k.ra_ev, &k.ra_join, &k.gs_ev, &k.pf_ev, &k.pf_join, &k.fl_ev, &k.fl_join, &k.hand, &io_ev1_})
                 sok = sok && cudaEventCreateWithFlags(e, cudaEventDisableTiming) == cudaSuccess;
-            cudaSetDevice(m_.device());
+            BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
             for (cudaEvent_t* e : {&hand0_, &io_ev0_}) sok = sok && cudaEventCreateWithFlags(e, cudaEventDisableTiming) == cudaSuccess;
             if (!sok) {
                 err = "cannot create the second card's streams";
@@ -395,7 +396,7 @@ public:
             for (int c = 0; c < 2; ++c) {
                 if (!need[c] || (pooled_rings() && !rings[c])) continue;
                 const int dev = c == 0 ? m_.device() : lane_[1].device;
-                cudaSetDevice(dev);
+                BASALT_GPU_CHECK(cudaSetDevice(dev));
                 void* slab = nullptr;
                 if (pooled_rings()) {
                     if (!(slab = pooled_[c].add_fixed(rings[c], err))) { ok = false; break; }
@@ -408,7 +409,7 @@ public:
                 arena_dev_[c] = dev;
                 arena_ptr_[c] = static_cast<uint8_t*>(slab);
             }
-            cudaSetDevice(m_.device());
+            BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
         }
         int max_slot = 0;
         for (const Visit& v : g_.visits) max_slot = std::max(max_slot, v.slot);
@@ -417,7 +418,7 @@ public:
         for (const Visit& v : g_.visits) {
             VisitCache& c = vc_[(size_t) v.slot];
             slot_card_[(size_t) v.slot] = m_.card_of(v.layer);
-            cudaSetDevice(m_.card_device(m_.card_of(v.layer)));   // a visit's caches on its layer's card
+            BASALT_GPU_CHECK(cudaSetDevice(m_.card_device(m_.card_of(v.layer))));   // a visit's caches on its layer's card
             c.ring = g_.swa[(size_t) v.layer];
             c.cap = visit_cells(c.ring, (int64_t) g_.window, ctx);
             const size_t bytes = (size_t) kKvHeads * (size_t) c.cap * visit_row_bytes(c.ring);
@@ -436,22 +437,22 @@ public:
         }
         if (pooled_rings()) arena_rem_[0] = arena_rem_[1] = 0;   // the counters below are allocated, not pooled
         if (Lane& k = lane_[1]; k.stream) {   // the second card's running counts
-            cudaSetDevice(k.device);
+            BASALT_GPU_CHECK(cudaSetDevice(k.device));
             k.ex_tally = (uint32_t*) alloc((size_t) expert_pairs() * 4, ok);
             k.rec_blobs = (unsigned long long*) alloc((size_t) g_.visits.size() * kAheadExperts * 8, ok);
             k.rec_n = (int32_t*) alloc((size_t) g_.visits.size() * 4, ok);
-            if (ok) cudaMemset(k.ex_tally, 0, (size_t) expert_pairs() * 4);
-            if (ok) cudaMemset(k.rec_n, 0, (size_t) g_.visits.size() * 4);
+            if (ok) BASALT_GPU_CHECK(cudaMemset(k.ex_tally, 0, (size_t) expert_pairs() * 4));
+            if (ok) BASALT_GPU_CHECK(cudaMemset(k.rec_n, 0, (size_t) g_.visits.size() * 4));
             for (const VisitCache& c : vc_)
                 if (ok && !pooled_rings() && slot_card_[(size_t) (&c - vc_.data())] == 1) {
-                    cudaMemset(c.k_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4);
-                    cudaMemset(c.v_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4);
-                    cudaMemset(c.a_ring, 0, (size_t) kConvRing * E * 4);
-                    cudaMemset(c.m_ring, 0, (size_t) kConvRing * E * 4);
+                    BASALT_GPU_CHECK(cudaMemset(c.k_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4));
+                    BASALT_GPU_CHECK(cudaMemset(c.v_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4));
+                    BASALT_GPU_CHECK(cudaMemset(c.a_ring, 0, (size_t) kConvRing * E * 4));
+                    BASALT_GPU_CHECK(cudaMemset(c.m_ring, 0, (size_t) kConvRing * E * 4));
                 }
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
         }
-        cudaSetDevice(m_.device());
+        BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
         ex_tally_ = (uint32_t*) alloc((size_t) expert_pairs() * 4, ok);
         if (m_.copies()) {   // the kept rows' lookups that rank the copies (decode_kept)
             heat_tally_ = (uint32_t*) alloc((size_t) expert_pairs() * 4, ok);
@@ -502,14 +503,14 @@ public:
         lane_[1].x = &sh_->x1;
         for (const VisitCache& c : vc_) {   // (a pooled region's pages come zeroed when it is mapped)
             if (pooled_rings() || slot_card_[(size_t) (&c - vc_.data())] != 0) continue;
-            cudaMemsetAsync(c.k_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4, stream_);
-            cudaMemsetAsync(c.v_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4, stream_);
-            cudaMemsetAsync(c.a_ring, 0, (size_t) kConvRing * E * 4, stream_);
-            cudaMemsetAsync(c.m_ring, 0, (size_t) kConvRing * E * 4, stream_);
+            BASALT_GPU_CHECK(cudaMemsetAsync(c.k_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4, stream_));
+            BASALT_GPU_CHECK(cudaMemsetAsync(c.v_ring, 0, (size_t) kConvRing * kKvHeads * kHeadDim * 4, stream_));
+            BASALT_GPU_CHECK(cudaMemsetAsync(c.a_ring, 0, (size_t) kConvRing * E * 4, stream_));
+            BASALT_GPU_CHECK(cudaMemsetAsync(c.m_ring, 0, (size_t) kConvRing * E * 4, stream_));
         }
-        if (ok) cudaMemsetAsync(ex_tally_, 0, (size_t) expert_pairs() * 4, stream_);
-        if (ok && heat_tally_) cudaMemsetAsync(heat_tally_, 0, (size_t) expert_pairs() * 4, stream_);
-        if (ok) cudaMemsetAsync(rec_n_, 0, (size_t) g_.visits.size() * 4, stream_);
+        if (ok) BASALT_GPU_CHECK(cudaMemsetAsync(ex_tally_, 0, (size_t) expert_pairs() * 4, stream_));
+        if (ok && heat_tally_) BASALT_GPU_CHECK(cudaMemsetAsync(heat_tally_, 0, (size_t) expert_pairs() * 4, stream_));
+        if (ok) BASALT_GPU_CHECK(cudaMemsetAsync(rec_n_, 0, (size_t) g_.visits.size() * 4, stream_));
         if (cudaStreamSynchronize(stream_) != cudaSuccess) {
             err = "the session stream failed during initialization";
             return false;
@@ -583,7 +584,7 @@ public:
                 for (int i = 0; i < n; ++i) r.row_tokens[t0 + i] = picks_[(size_t) i];
             if (last && r.next_token) *r.next_token = picks_[(size_t) head - 1];
             if (last && r.logits)
-                cudaMemcpyAsync(r.logits, logits_ + (size_t) (head - 1) * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost, stream_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_ + (size_t) (head - 1) * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost, stream_));
         }
         if (const model::Result done = end_call("the window failed"); !done.ok()) return done;
         stale_ = false;
@@ -700,7 +701,7 @@ protected:
         if (h == 0) { logits_ = nullptr; return; }
         logits_ = blog_ + (size_t) (sg.row0 + sg.rows - h) * V;
         logits_gen_ = sh_->logits_gen;
-        if (r.logits) cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream);
+        if (r.logits) BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream));
     }
     // A batch window whose every request draws greedily with no logit bias and no penalty: the leader draws every row of
     // the window in one launch (a row's pick reads its own logits only, so each segment's picks are its own draw's) and
@@ -832,7 +833,7 @@ public:
             if (heat_tally_) fold_rows(k);
             for (int i = 0; i < k; ++i) hist_.push_back(r.tokens[t + i]);
             if (r.progress && (((t - t0) / kWindowRows) % 64 == 63 || t + k == t0 + n)) {
-                cudaStreamSynchronize(stream_);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
                 r.progress(t + k);
             }
         }
@@ -920,7 +921,7 @@ public:
         if (!logits_ || logits_gen_ != sh_->logits_gen || row0 < 0 || n < 1 || row0 + n > head_rows_) return {model::Status::Error, "inkling2: the session keeps the last window's logits only"};
         float* d_out = lp_ + bk::row_logprobs_scratch_floats(n, g_.n_vocab);
         int32_t* d_pick = pick_ + 16;
-        cudaMemcpyAsync(d_pick, picks, (size_t) n * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_pick, picks, (size_t) n * 4, cudaMemcpyHostToDevice, stream_));
         bk::row_logprobs(logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, d_pick, top, d_out, lp_, stream_);
         if (cudaMemcpyAsync(out, d_out, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_) != cudaSuccess ||
             cudaStreamSynchronize(stream_) != cudaSuccess)
@@ -1227,7 +1228,7 @@ public:
         }
         m_.account((int64_t) backing_bytes() - (int64_t) base);
         if (backed_keep == 0 && holding_) {   // the conversation left: its window graphs with it, and their count
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
             graphs_.clear();
             m_.account(-(int64_t) graph_room_);
             graph_room_ = 0;
@@ -1409,8 +1410,8 @@ public:
         if (m_.wedged()) return wedged();
         if (positions < 0 || positions > backed_) return {model::Status::Error, "inkling2: positions past the backed caches"};
         const core::OnDevice on_main(m_.device());
-        cudaStreamSynchronize(stream_);
-        if (lane_[1].stream) cudaStreamSynchronize(lane_[1].stream);   // the second card's caches stand on its stream
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
+        if (lane_[1].stream) BASALT_GPU_CHECK(cudaStreamSynchronize(lane_[1].stream));   // the second card's caches stand on its stream
         kv.clear();
         const size_t run = (size_t) positions * cell_bytes();
         for (const VisitCache& c : vc_) {
@@ -1441,8 +1442,8 @@ public:
         if (positions < 0 || positions > m_.context()) return {model::Status::Error, "inkling2: positions past the context"};
         if (std::string e; !ensure_positions(positions, e)) return grow_failed(e);
         const core::OnDevice on_main(m_.device());
-        cudaStreamSynchronize(stream_);
-        if (lane_[1].stream) cudaStreamSynchronize(lane_[1].stream);   // the second card's caches stand on its stream
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
+        if (lane_[1].stream) BASALT_GPU_CHECK(cudaStreamSynchronize(lane_[1].stream));   // the second card's caches stand on its stream
         const size_t run = (size_t) positions * cell_bytes();
         size_t i = 0;
         for (const VisitCache& c : vc_) {
@@ -1708,9 +1709,9 @@ private:
         const bool defer_guess = full && full_keys >= 16384;
         const auto launch_guess_prefetch = [&]() {
             const bk::NativeExpertLayout Lx = bk::native_expert_layout(w.gu_type, w.d_type, E, g_.n_ff_exp);
-            cudaEventRecord(k.pf_ev, k.stream);
-            cudaStreamWaitEvent(k.pf_st, k.pf_ev, 0);
-            cudaStreamWaitEvent(k.pf_st, k.gs_ev, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(k.pf_ev, k.stream));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.pf_st, k.pf_ev, 0));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.pf_st, k.gs_ev, 0));
             expert_prefetch(x.gs_ids_ + (size_t) vi * kGuessExperts, kGuessExperts / rows * rows, w.blob_table,
                             (uint64_t) Lx.down_off & ~(uint64_t) 15, x.pf_sink_, k.pf_st);
             k.pf_on = true;
@@ -1775,8 +1776,8 @@ private:
         // before the experts runs (it starts once the output projection is done)
         if (!guess && rows <= kDecodeRows) {
             const bk::NativeExpertLayout Lx = bk::native_expert_layout(w.gu_type, w.d_type, E, g_.n_ff_exp);
-            cudaEventRecord(k.ra_ev, k.stream);
-            cudaStreamWaitEvent(k.ra_st, k.ra_ev, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(k.ra_ev, k.stream));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.ra_st, k.ra_ev, 0));
             expert_read_ahead(k.rec_blobs + (size_t) vi * kAheadExperts, k.rec_n + vi, (uint64_t) Lx.down_off & ~(uint64_t) 15, k.ra_st);
             k.ra_on = true;
         }
@@ -1828,7 +1829,7 @@ private:
         ra.weight_scale = g_.expert_scale;
         ra.gate = bk::RouterGate::Sigmoid;
         const bool guess_next = guess && k.guess_pf && vi + 1 < (int) g_.visits.size() && m_.card_of(g_.visits[(size_t) vi + 1].layer) == card;
-        if (guess_next) cudaEventRecord(k.ra_ev, k.stream);   // the MLP input is in
+        if (guess_next) BASALT_GPU_CHECK(cudaEventRecord(k.ra_ev, k.stream));   // the MLP input is in
         // the routed ids: a visit's own slot when the session ranks its copies by kept rows (decode_kept), else the scratch
         int32_t* const ids = k.win_ids ? k.win_ids + (size_t) vi * sh_->max_rows * g_.n_used : x.ids_;
         if (g_.n_expert == 128 && rows <= kDecodeRows) {
@@ -1840,9 +1841,9 @@ private:
             const LayerWeights& nw = m_.layer(g_.visits[(size_t) vi + 1].layer);
             bk::RouterArgs ga = ra;
             ga.k = kGuessExperts / rows;
-            cudaStreamWaitEvent(k.ra_st, k.ra_ev, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.ra_st, k.ra_ev, 0));
             bk::router(nrm, nw.router, nw.router_bias, rows, ga, x.gs_log_, x.gs_ids_ + (size_t) (vi + 1) * kGuessExperts, x.gs_w_, k.ra_st);
-            cudaEventRecord(k.gs_ev, k.ra_st);
+            BASALT_GPU_CHECK(cudaEventRecord(k.gs_ev, k.ra_st));
             k.ra_on = true;
         }
         if (g_.n_expert == 128 && rows <= kDecodeRows) {
@@ -1977,20 +1978,20 @@ private:
         }
         bk::WindowSegs empty_segs{};
         std::memcpy(io + 2 * mr, wsegs ? wsegs : &empty_segs, sizeof(bk::WindowSegs));
-        cudaMemcpyAsync(io_d_, io, (size_t) stride * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(io_d_, io, (size_t) stride * 4, cudaMemcpyHostToDevice, stream_));
         if (Lane& k = lane_[1]; k.stream) {   // the positions to the second card too, after its last window, before this one
-            cudaEventRecord(io_ev0_, stream_);
-            cudaSetDevice(k.device);
-            cudaStreamWaitEvent(k.stream, io_ev0_, 0);
-            cudaMemcpyAsync(k.x->io_d_, io, (size_t) stride * 4, cudaMemcpyHostToDevice, k.stream);
-            cudaEventRecord(io_ev1_, k.stream);
-            cudaSetDevice(m_.device());
-            cudaStreamWaitEvent(stream_, io_ev1_, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(io_ev0_, stream_));
+            BASALT_GPU_CHECK(cudaSetDevice(k.device));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.stream, io_ev0_, 0));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(k.x->io_d_, io, (size_t) stride * 4, cudaMemcpyHostToDevice, k.stream));
+            BASALT_GPU_CHECK(cudaEventRecord(io_ev1_, k.stream));
+            BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, io_ev1_, 0));
         }
-        cudaEventRecord(stage_ev_[slot], stream_);
+        BASALT_GPU_CHECK(cudaEventRecord(stage_ev_[slot], stream_));
         float* x0 = buf(Buf::X0);
         if (emb) {
-            cudaMemcpyAsync(x0, emb, RE * 4, cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(x0, emb, RE * 4, cudaMemcpyHostToDevice, stream_));
         } else {
             bk::iq_embed_rows(kTypeBF16, m_.embedding(), (size_t) E * 2, tok_d_, rows, E, emb_, stream_);
             bk::rms_norm_rows(emb_, m_.embed_norm(), rows, E, g_.rms_eps, x0, stream_);
@@ -2031,8 +2032,8 @@ private:
                 body(rows, head, full_keys);
             } catch (...) {   // the stream leaves the capture before the call's cleanup syncs it
                 cudaGraph_t dropped = nullptr;
-                cudaStreamEndCapture(stream_, &dropped);
-                if (dropped) cudaGraphDestroy(dropped);
+                BASALT_GPU_CHECK(cudaStreamEndCapture(stream_, &dropped));
+                if (dropped) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(dropped));
                 cudaGetLastError();
                 throw;
             }
@@ -2111,12 +2112,12 @@ private:
     // A card's side streams join its window stream.
     static void join_sides(Lane& k) {
         if (k.ra_on) {
-            cudaEventRecord(k.ra_join, k.ra_st);
-            cudaStreamWaitEvent(k.stream, k.ra_join, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(k.ra_join, k.ra_st));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.stream, k.ra_join, 0));
         }
         if (k.pf_on) {
-            cudaEventRecord(k.pf_join, k.pf_st);
-            cudaStreamWaitEvent(k.stream, k.pf_join, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(k.pf_join, k.pf_st));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(k.stream, k.pf_join, 0));
         }
         const bool fill = k.fl_on;
         k.ra_on = k.pf_on = k.fl_on = false;
@@ -2134,14 +2135,14 @@ private:
         Lane& b = lane_[sg.card];
         const size_t n = (size_t) rows * g_.n_embd, slot = (size_t) sh_->max_rows * g_.n_embd;
         join_sides(a);
-        cudaSetDevice(a.device);
+        BASALT_GPU_CHECK(cudaSetDevice(a.device));
         for (size_t i = 0; i < sg.pull.size(); ++i)
-            cudaMemcpyAsync(sh_->hand + i * slot, a.x->role_[(int) sg.pull[i]], n * 4, cudaMemcpyDeviceToHost, a.stream);
-        cudaEventRecord(a.hand, a.stream);
-        cudaSetDevice(b.device);
-        cudaStreamWaitEvent(b.stream, a.hand, 0);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(sh_->hand + i * slot, a.x->role_[(int) sg.pull[i]], n * 4, cudaMemcpyDeviceToHost, a.stream));
+        BASALT_GPU_CHECK(cudaEventRecord(a.hand, a.stream));
+        BASALT_GPU_CHECK(cudaSetDevice(b.device));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(b.stream, a.hand, 0));
         for (size_t i = 0; i < sg.pull.size(); ++i)
-            cudaMemcpyAsync(b.x->role_[(int) sg.pull[i]], sh_->hand + i * slot, n * 4, cudaMemcpyHostToDevice, b.stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(b.x->role_[(int) sg.pull[i]], sh_->hand + i * slot, n * 4, cudaMemcpyHostToDevice, b.stream));
     }
 
     // DSPARK HOOK: a second-card visit's input rows to the drafter's tap on the first card (through a page-locked slot of
@@ -2150,12 +2151,12 @@ private:
         Lane& a = lane_[1];
         const size_t n = (size_t) rows * g_.n_embd;
         float* slot = sh_->hand + (size_t) (sh_->tap_slot0 + t) * sh_->max_rows * g_.n_embd;
-        cudaMemcpyAsync(slot, rows_dev, n * 4, cudaMemcpyDeviceToHost, a.stream);
-        cudaEventRecord(a.hand, a.stream);
-        cudaSetDevice(m_.device());
-        cudaStreamWaitEvent(stream_, a.hand, 0);
-        cudaMemcpyAsync(dspark_.tap(t), slot, n * 4, cudaMemcpyHostToDevice, stream_);
-        cudaSetDevice(a.device);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(slot, rows_dev, n * 4, cudaMemcpyDeviceToHost, a.stream));
+        BASALT_GPU_CHECK(cudaEventRecord(a.hand, a.stream));
+        BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, a.hand, 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dspark_.tap(t), slot, n * 4, cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaSetDevice(a.device));
     }
 
     void visits_and_head(int rows, int head, int64_t full_keys) {
@@ -2189,7 +2190,7 @@ private:
                 }
                 for (int i = 0; i < s.n_blocks; ++i) blocks[i] = kb(s.blocks[i]);
                 if (int t = dspark_.slot_of_visit(s.visit); t >= 0 && !tapped_in) {   // DSPARK HOOK: the visit's input rows
-                    if (sg.card == 0) cudaMemcpyAsync(dspark_.tap(t), kb(s.hid), RE * 4, cudaMemcpyDeviceToDevice, stream_);
+                    if (sg.card == 0) BASALT_GPU_CHECK(cudaMemcpyAsync(dspark_.tap(t), kb(s.hid), RE * 4, cudaMemcpyDeviceToDevice, stream_));
                     else tap_across(t, kb(s.hid), rows);
                 }
                 // the next visit's tap, when its input is this visit's output on the first card, is written by this visit's
@@ -2221,8 +2222,8 @@ private:
             if (head > 0) {
                 Lane& k0 = lane_[0];
                 join_sides(k0);
-                cudaEventRecord(k0.ra_ev, stream_);
-                cudaStreamWaitEvent(k0.ra_st, k0.ra_ev, 0);
+                BASALT_GPU_CHECK(cudaEventRecord(k0.ra_ev, stream_));
+                BASALT_GPU_CHECK(cudaStreamWaitEvent(k0.ra_st, k0.ra_ev, 0));
                 k0.ra_on = true;
                 cst = k0.ra_st;
             }
@@ -2386,7 +2387,7 @@ private:
                 }
                 if (d_hist_) {
                     (void) core::window_sync::host_sync(st);
-                    cudaFree(d_hist_);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_hist_));
                 }
                 d_hist_ = fresh;
                 d_hist_len_ = n;

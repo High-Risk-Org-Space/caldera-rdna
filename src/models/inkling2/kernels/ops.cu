@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/ops.cu - Inkling 2's block-residual mixes, loop-controller glue, attention preparation
 // (short convolutions, clips, cache writes), output gate, post-sublayer convolutions, expert plan and sum, and softcap.
 #include "basalt/kernels/doorbell.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_plan.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
@@ -356,7 +357,7 @@ __global__ void ring_store_kernel(const float* __restrict__ x, int ld, int off, 
 
 void ring_store(const float* x, int ld, int off, int width, const int32_t* pos, int rows, float* ring, cudaStream_t s) {
     const int n = rows < kConvRing ? rows : kConvRing;
-    ring_store_kernel<<<dim3((unsigned) ((width + 255) / 256), (unsigned) n), 256, 0, s>>>(x, ld, off, width, pos, rows, ring);
+    ring_store_kernel<<<dim3((unsigned) ((width + 255) / 256), (unsigned) n), 256, 0, s>>>(x, ld, off, width, pos, rows, ring); BASALT_GPU_CHECK_LAUNCH();
 }
 
 __global__ void attn_gate_kernel(const float* __restrict__ attn, const float* __restrict__ yq, int64_t yq_ld, int n4,
@@ -615,9 +616,9 @@ void attnres_mix(const MixStates& st, const float* queries, int n_q, int rows, f
     if (st.n < 1 || st.n > kMaxMix) throw std::runtime_error("inkling2 attnres_mix: state count");
     cudaStream_t s = (cudaStream_t) stream;
     switch (n_q) {
-        case 1: attnres_mix_kernel<1><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); break;
-        case 3: attnres_mix_kernel<3><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); break;
-        case 4: attnres_mix_kernel<4><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); break;
+        case 1: attnres_mix_kernel<1><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 3: attnres_mix_kernel<3><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 4: attnres_mix_kernel<4><<<rows, kMixThreads, 0, s>>>(st, queries, eps, out, out_stride); BASALT_GPU_CHECK_LAUNCH(); break;
         default: throw std::runtime_error("inkling2 attnres_mix: query count");
     }
     check("attnres_mix");

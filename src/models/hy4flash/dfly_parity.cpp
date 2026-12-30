@@ -3,6 +3,7 @@
 // random weights (the real width E = 3072, the head screen's, with two layers, eight heads and a 300-token vocabulary) over
 // random "target" caches and selections. Synthetic: no model, no checkpoint.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/hy4flash/dfly_kernels.hpp"
@@ -75,7 +76,7 @@ Mat rand_mat(uint64_t rows, uint64_t cols, float sd) {
 template <class T>
 T* upload(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, std::max<size_t>(h.size() * sizeof(T), 16));
+    BASALT_GPU_CHECK(cudaMalloc(&d, std::max<size_t>(h.size() * sizeof(T), 16)));
     basalt::core::device_copy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
     return d;
 }
@@ -104,8 +105,8 @@ void test_kernels() {
         for (float& x : olat) x = gauss(1.f);
         uint16_t* dkvb = upload(kvb.bits);
         float *dq = upload(q), *dol = upload(olat), *dqa = nullptr, *dout = nullptr;
-        cudaMalloc(&dqa, (size_t) rows * H * kDflyRank * 4);
-        cudaMalloc(&dout, (size_t) rows * H * kDflyV * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dqa, (size_t) rows * H * kDflyRank * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&dout, (size_t) rows * H * kDflyV * 4));
         dfly_absorb_k(dkvb, dq, H * 256, 256, rows, H, dqa, nullptr);
         dfly_expand_v(dkvb, dol, rows, H, dout, nullptr);
         std::vector<double> wa((size_t) rows * H * kDflyRank), wo((size_t) rows * H * kDflyV);
@@ -127,7 +128,7 @@ void test_kernels() {
         const double ea = max_rel(download(dqa, wa.size()), wa), eo = max_rel(download(dout, wo.size()), wo);
         std::printf("kernels heads %d rows %d: absorb_k %.2e expand_v %.2e\n", H, rows, ea, eo);
         CHECK(ea < 1e-5 && eo < 1e-5);
-        cudaFree(dkvb); cudaFree(dq); cudaFree(dol); cudaFree(dqa); cudaFree(dout);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dkvb)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dol)); BASALT_GPU_CHECK_QUIET(cudaFree(dqa)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     }
     {   // absorb_k at the drafter's geometry: microseconds a call and the key rows' bytes over that time
         const int H = 32;
@@ -135,28 +136,28 @@ void test_kernels() {
         std::vector<float> q((size_t) 8 * H * 256, 0.5f);
         uint16_t* dkvb = upload(kvb.bits);
         float *dq = upload(q), *dqa = nullptr;
-        cudaMalloc(&dqa, (size_t) 8 * H * kDflyRank * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dqa, (size_t) 8 * H * kDflyRank * 4));
         cudaStream_t bs = nullptr;
-        cudaStreamCreate(&bs);
+        BASALT_GPU_CHECK(cudaStreamCreate(&bs));
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (int rows : {1, 2, 4, 8}) {
             constexpr int kCalls = 200;
             dfly_absorb_k(dkvb, dq, H * 256, 256, rows, H, dqa, nullptr);
-            cudaEventRecord(e0, bs);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, bs));
             for (int i = 0; i < kCalls; ++i) dfly_absorb_k(dkvb, dq, H * 256, 256, rows, H, dqa, bs);
-            cudaEventRecord(e1, bs);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, bs));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             const double us = 1e3 * ms / kCalls, bytes = (double) H * kDflyNope * kDflyRank * 2;
             std::printf("absorb_k heads %d rows %d: %.1f us a call, %.0f GB/s of key rows\n", H, rows, us, bytes / us / 1e3);
         }
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
-        cudaStreamDestroy(bs);
-        cudaFree(dkvb); cudaFree(dq); cudaFree(dqa);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(bs));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dkvb)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dqa));
     }
     // gather (by cells, and by position) and the gated add
     std::vector<uint16_t> cache(50 * kDflyRowWidth);
@@ -164,7 +165,7 @@ void test_kernels() {
     std::vector<int32_t> cells = {49, 0, 7, 7, 31};
     uint16_t *dc = upload(cache), *dout = nullptr;
     int32_t* dcells = upload(cells);
-    cudaMalloc(&dout, 50 * kDflyRowWidth * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&dout, 50 * kDflyRowWidth * 2));
     dfly_gather_rows(dc, dcells, 5, kDflyRowWidth, dout, nullptr);
     std::vector<uint16_t> got = download(dout, 5 * kDflyRowWidth);
     bool same = true;
@@ -183,9 +184,9 @@ void test_kernels() {
         for (float& x : kv) x = gauss(3.f);
         for (float& x : nw) x = 1.f + gauss(0.5f);
         float *dq = upload(q), *dqa = upload(qa), *dkv = upload(kv), *dnw = upload(nw), *dqc = nullptr;
-        cudaMalloc(&dqc, (size_t) n8 * a.heads * kDflyRowWidth * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dqc, (size_t) n8 * a.heads * kDflyRowWidth * 4));
         uint8_t* d8 = nullptr;
-        cudaMalloc(&d8, (size_t) n8 * kFp8RowBytes);
+        BASALT_GPU_CHECK(cudaMalloc(&d8, (size_t) n8 * kFp8RowBytes));
         mla_prepare(dq, dqa, dkv, dnw, a, 0, n8, 0, dqc, d8, nullptr);
         std::vector<uint8_t> rows8 = download(d8, (size_t) n8 * kFp8RowBytes);
         dfly_gather_rows_fp8(d8, dcells, 5, dout, nullptr);
@@ -215,19 +216,19 @@ void test_kernels() {
         }
         std::printf("gather fp8 rows: %s\n", exact ? "exact" : "FAIL");
         CHECK(exact);
-        cudaFree(dq); cudaFree(dqa); cudaFree(dkv); cudaFree(dnw); cudaFree(dqc); cudaFree(d8);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dqa)); BASALT_GPU_CHECK_QUIET(cudaFree(dkv)); BASALT_GPU_CHECK_QUIET(cudaFree(dnw)); BASALT_GPU_CHECK_QUIET(cudaFree(dqc)); BASALT_GPU_CHECK_QUIET(cudaFree(d8));
     }
     std::vector<float> gotf;
     std::vector<float> a(300), b(300), g(300);
     for (int i = 0; i < 300; ++i) { a[(size_t) i] = gauss(1.f); b[(size_t) i] = gauss(1.f); g[(size_t) i] = gauss(1.f); }
     float *da = upload(a), *db = upload(b), *dg = upload(g), *dr = nullptr;
-    cudaMalloc(&dr, 300 * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dr, 300 * 4));
     dfly_gate_add(da, db, dg, 300, dr, nullptr);
     gotf = download(dr, 300);
     bool exact = true;
     for (int i = 0; i < 300; ++i) exact = exact && std::fabs(gotf[(size_t) i] - (a[(size_t) i] + g[(size_t) i] * b[(size_t) i])) < 1e-6f;   // the device fuses the multiply-add
     CHECK(exact);
-    cudaFree(dc); cudaFree(dcells); cudaFree(dout); cudaFree(da); cudaFree(db); cudaFree(dg); cudaFree(dr);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dc)); BASALT_GPU_CHECK_QUIET(cudaFree(dcells)); BASALT_GPU_CHECK_QUIET(cudaFree(dout)); BASALT_GPU_CHECK_QUIET(cudaFree(da)); BASALT_GPU_CHECK_QUIET(cudaFree(db)); BASALT_GPU_CHECK_QUIET(cudaFree(dg)); BASALT_GPU_CHECK_QUIET(cudaFree(dr));
 }
 
 // ---- the tap -------------------------------------------------------------------------------------------------------------
@@ -251,7 +252,7 @@ void test_tap() {
     CHECK(tap->source_row(101) == -1);          // layer 5's selection is missing
     tap->selection(5, 0, nullptr, -1, nullptr);
     CHECK(tap->source_row(101) == 0 && tap->source_row(102) == -1 && tap->source_row(100) == -1);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     CHECK(tap->count(0, 0) == 4 && tap->count(1, 0) == -1);
     CHECK(download(tap->cells(0, 0), 4) == cells);
     CHECK(download(tap->hidden_row(1), 16) == h1);
@@ -266,7 +267,7 @@ void test_tap() {
     CHECK(tap->source_row(201) == 0);
     tap->invalidate();
     CHECK(tap->source_row(201) == -1);
-    cudaFree(dh0); cudaFree(dh1); cudaFree(dcells);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dh0)); BASALT_GPU_CHECK_QUIET(cudaFree(dh1)); BASALT_GPU_CHECK_QUIET(cudaFree(dcells));
 }
 
 // ---- the block pass ------------------------------------------------------------------------------------------------------
@@ -601,8 +602,8 @@ void test_block() {
         CHECK(worst_conf < 3e-2);
         CHECK(checked >= n - 1);
     }
-    cudaStreamDestroy(st);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     CHECK(cudaGetLastError() == cudaSuccess);
 }
 

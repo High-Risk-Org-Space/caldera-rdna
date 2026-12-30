@@ -1,5 +1,6 @@
 // src/models/inkling2/kernels/dspark.cu - the DSpark drafter's own kernels (basalt/models/inkling2/dspark_kernels.hpp).
 #include "basalt/models/inkling2/dspark_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/head_proxy.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -890,14 +891,14 @@ size_t dspark_screen_bytes(int n_in, int64_t n_rows) { return px::bytes(n_rows, 
 
 void dspark_screen_pack(const void* q8_0, int n_in, int64_t n_rows, void* screen, void* stream) {
     const cudaStream_t s = (cudaStream_t) stream;
-    cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
+    BASALT_GPU_CHECK(cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s));   // the last tile's rows past n_rows score as zeros
     const int64_t total = px::tiles(n_rows) * 32 * (n_in / 32);
     const unsigned grid = (unsigned) ((total + 127) / 128);
     uint16_t* sc = px::scales(screen, n_rows, n_in);
     if (n_in == kWidth)
-        screen_pack_kernel<kWidth><<<grid, 128, 0, s>>>(static_cast<const uint8_t*>(q8_0), n_rows, (uint4*) screen, sc);
+        { screen_pack_kernel<kWidth><<<grid, 128, 0, s>>>(static_cast<const uint8_t*>(q8_0), n_rows, (uint4*) screen, sc); BASALT_GPU_CHECK_LAUNCH(); }
     else if (n_in == kDsRank)
-        screen_pack_kernel<kDsRank><<<grid, 128, 0, s>>>(static_cast<const uint8_t*>(q8_0), n_rows, (uint4*) screen, sc);
+        { screen_pack_kernel<kDsRank><<<grid, 128, 0, s>>>(static_cast<const uint8_t*>(q8_0), n_rows, (uint4*) screen, sc); BASALT_GPU_CHECK_LAUNCH(); }
     else
         throw std::runtime_error("inkling2 dspark screen: rows of " + std::to_string(n_in) + " values");
     check("screen pack");
@@ -1623,7 +1624,7 @@ void dspark_head_pick_batch(const DsHead& h, const void* hq, const void* latq_st
     const int64_t n_pad = dspark_screen_rows(h.n_vocab);
     static bool smem_set[64] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (!smem_set[dev] && cudaFuncSetAttribute(head_step_mma_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                                (int) sizeof(StepSmem)) != cudaSuccess)
         throw std::runtime_error("inkling2 dspark head pick batch: shared memory");

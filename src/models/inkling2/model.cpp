@@ -1,6 +1,7 @@
 // src/models/inkling2/model.cpp - loads an Inkling 2 pack: every weight to the main card (with the layer split the later
 // layers' to the second), the embedding to mapped host memory, then the context sized from what the weights leave.
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -168,26 +169,26 @@ InklingModel::InklingModel() = default;
 InklingModel::~InklingModel() {
     // an upload that may still run keeps everything it reads or writes (and the stream it runs on)
     if (!drain_loan_upload() || loan_stuck_) return;
-    if (loan_event_) cudaEventDestroy((cudaEvent_t) loan_event_);
-    if (loan_stream_) cudaStreamDestroy((cudaStream_t) loan_stream_);
+    if (loan_event_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy((cudaEvent_t) loan_event_));
+    if (loan_stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy((cudaStream_t) loan_stream_));
     peer_.reset();
     for (const auto& [d, p] : peer_bufs_) {
-        cudaSetDevice(d);
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(d));
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
-    if (!peer_bufs_.empty()) cudaSetDevice(device_);
-    for (void* p : dev_) cudaFree(p);
+    if (!peer_bufs_.empty()) BASALT_GPU_CHECK_QUIET(cudaSetDevice(device_));
+    for (void* p : dev_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     for (size_t g = 0; g < copy_maps_.size(); ++g) core::vmm::unmap(copies_va_ + g * copy_lay_.gran, copy_lay_.gran, copy_maps_[g]);
     if (copies_va_) core::vmm::release_range(copies_va_, copy_reserved_);
     if (loan_stage_) {
         core::vmm::unmap_only(loan_stage_, loan_stage_bytes_);
         core::vmm::release_range(loan_stage_, loan_stage_bytes_);
     }
-    if (loan_addr_) cudaFreeHost(loan_addr_);
+    if (loan_addr_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(loan_addr_));
     release_expert_ranges();
     for (unsigned long long h : staging_) core::vmm::release(h);
-    if (spill_host_) cudaFreeHost(spill_host_);
-    if (embd_host_) cudaFreeHost(embd_host_);
+    if (spill_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(spill_host_));
+    if (embd_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_host_));
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -256,7 +257,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         program::log_vram_reserve("basalt inkling2", reserve);
         spare_ = reserve.how == program::VramReserve::How::Default ? 0 : (uint64_t) reserve.mib * kMiB;   // (0: each step's own default)
     }
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     ldev_ = device_;
     fp8_ = req.kv == "fp8";
     nvfp4_ = req.kv == "nvfp4";
@@ -333,7 +334,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         bool runs = false;
         for (int l = g.loop_start; l < g.loop_end; ++l) runs = runs || card_of(l) == c;
         if (!runs) continue;
-        cudaSetDevice(card_device(c));
+        BASALT_GPU_CHECK(cudaSetDevice(card_device(c)));
         if (!(msg_queries_[c] = reinterpret_cast<float*>(device_buf((uint64_t) (g.loop_end - g.loop_start) * msg_floats * 4))))
             return fail("out of device memory loading the loop's message queries");
     }
@@ -345,15 +346,15 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
     for (int l = 0; l < g.n_layers; ++l) {
         LayerWeights& w = layers_[(size_t) l];
         ldev_ = card_device(card_of(l));   // the layer's weights on its card
-        cudaSetDevice(ldev_);
+        BASALT_GPU_CHECK(cudaSetDevice(ldev_));
         const bool full = !g.swa[(size_t) l];
         const std::string b = "blk." + std::to_string(l) + ".";
         // the fused projection
         if (!(w.proj = device_buf((uint64_t) kProj * kQ8Row))) return fail("out of device memory loading layer " + std::to_string(l));
-        cudaMemset(w.proj, 0, (size_t) kProj * kQ8Row);
+        BASALT_GPU_CHECK(cudaMemset(w.proj, 0, (size_t) kProj * kQ8Row));
         if (trunk_bf16_ && !(w.proj_bf16 = reinterpret_cast<uint16_t*>(device_buf((uint64_t) kProj * kWidth * 2))))
             return fail("out of device memory loading the BF16 trunk of layer " + std::to_string(l));
-        if (w.proj_bf16 != nullptr) cudaMemset(w.proj_bf16, 0, (size_t) kProj * kWidth * 2);
+        if (w.proj_bf16 != nullptr) BASALT_GPU_CHECK(cudaMemset(w.proj_bf16, 0, (size_t) kProj * kWidth * 2));
         for (const ProjPart& part : kProjParts) {
             if (part.full_only && !full) continue;
             const TensorRef* t = pack_.find(b + part.suffix);
@@ -455,7 +456,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         w.expert_stride = expert_stride(el.gu_type, el.d_type, el.blob_bytes);
     }
     ldev_ = device_;
-    cudaSetDevice(device_);
+    BASALT_GPU_CHECK(cudaSetDevice(device_));
     fp8_ = req.kv == "fp8";
     int8_ = req.kv == "int8";
     nvfp4_ = req.kv == "nvfp4";
@@ -541,15 +542,15 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             if (req.expert_cache > 0) return fail("--expert-cache takes one card; the layer split keeps every expert on its card");
             if (model::Result r = load_experts(reads, file, experts); !r.ok()) return r;
             for (int c = 0; c < 2; ++c) {
-                cudaSetDevice(card_device(c));
+                BASALT_GPU_CHECK(cudaSetDevice(card_device(c)));
                 size_t fb = 0, tb = 0;
                 basalt::core::gpu_mem_info(&fb, &tb);
                 if (model::Result r = size_pool(c, fb); !r.ok()) {
-                    cudaSetDevice(device_);
+                    BASALT_GPU_CHECK(cudaSetDevice(device_));
                     return r;
                 }
             }
-            cudaSetDevice(device_);
+            BASALT_GPU_CHECK(cudaSetDevice(device_));
             ctx_ = want;
         } else {
         // the experts: all on the card when they fit beside the slots' own buffers and the least pool; else the least routed
@@ -841,7 +842,7 @@ model::Result InklingModel::load_experts(core::LoadPlan& reads, int file, uint64
         std::vector<unsigned long long> table((size_t) g.n_expert);
         const std::vector<int32_t>& slot = spill_.slot.empty() ? std::vector<int32_t>() : spill_.slot[(size_t) l];
         const int dev = card_device(card_of(l));   // the layer's card (a spill runs on one card only)
-        cudaSetDevice(dev);
+        BASALT_GPU_CHECK(cudaSetDevice(dev));
         if (slot.empty()) {
             // the prompt path reads the last expert's down rows (n_ff 1152 columns) on to a multiple of 256 values: zeros there
             const uint64_t past = std::max<uint64_t>(
@@ -861,7 +862,7 @@ model::Result InklingModel::load_experts(core::LoadPlan& reads, int file, uint64
             } else if (!(w.experts = device_buf(eb + past))) {
                 return fail("out of device memory loading layer " + std::to_string(l) + "'s experts");
             }
-            if (past) cudaMemset(w.experts + eb, 0, past);
+            if (past) BASALT_GPU_CHECK(cudaMemset(w.experts + eb, 0, past));
             if (w.expert_stride == el.blob_bytes) {
                 core::LoadItem it;
                 it.file = file;
@@ -871,7 +872,7 @@ model::Result InklingModel::load_experts(core::LoadPlan& reads, int file, uint64
                 it.device = dev;
                 reads.add(it);
             } else {
-                cudaMemset(w.experts, 0, eb);
+                BASALT_GPU_CHECK(cudaMemset(w.experts, 0, eb));
                 for (int e = 0; e < g.n_expert; ++e) {
                     core::LoadItem it;
                     it.file = file;
@@ -909,7 +910,7 @@ model::Result InklingModel::load_experts(core::LoadPlan& reads, int file, uint64
             uint8_t* host = spill_host_ + host_at[(size_t) l];
             w.spill_host = host;
             spill_arena_[(size_t) l] = host;
-            if (w.expert_stride != el.blob_bytes && r.own) cudaMemset(w.experts, 0, r.own);
+            if (w.expert_stride != el.blob_bytes && r.own) BASALT_GPU_CHECK(cudaMemset(w.experts, 0, r.own));
             for (int e = 0; e < g.n_expert; ++e) {
                 const int s = slot[(size_t) e];
                 core::LoadItem it;
@@ -947,7 +948,7 @@ model::Result InklingModel::load_experts(core::LoadPlan& reads, int file, uint64
             basalt::core::device_copy(w.blob_table, table.data(), table.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess)
             return fail("out of device memory loading layer " + std::to_string(l) + "'s expert table");
     }
-    cudaSetDevice(device_);
+    BASALT_GPU_CHECK(cudaSetDevice(device_));
     return {};
 }
 
@@ -998,11 +999,11 @@ model::SplitSpec InklingModel::split_spec(const model::GpuCards& c) const {
                    (req.spec >= 2 ? 1000ull << 20 : 0),
                kCardSpare + shared_bytes(g, false, false, n_sess) + slot_rest * n_sess};
     for (const model::GpuCards::Card& card : c.cards) {
-        cudaSetDevice(card.device);
+        BASALT_GPU_CHECK(cudaSetDevice(card.device));
         size_t free_b = 0, total_b = 0;
         s.room.push_back(basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess ? free_b : 0);
     }
-    cudaSetDevice(device_);
+    BASALT_GPU_CHECK(cudaSetDevice(device_));
     return s;
 }
 
@@ -1099,7 +1100,7 @@ void InklingModel::fill_prefill_arena() {
     arena_filled_ = true;
     const Geometry& g = pack_.geo;
     const int peer_dev = peer_->device();
-    cudaSetDevice(peer_dev);
+    BASALT_GPU_CHECK(cudaSetDevice(peer_dev));
     int64_t filled = 0, peer_total = 0;
     double filled_bytes = 0;
     for (int l = 0; l < g.n_layers; ++l) {
@@ -1160,7 +1161,7 @@ void InklingModel::fill_prefill_arena() {
                 filled_bytes += (double) stride;
             }
     }
-    cudaSetDevice(device_);
+    BASALT_GPU_CHECK(cudaSetDevice(device_));
     if (filled > 0) {
         basalt::log::info("basalt inkling2", "gpu-mode peer arena: %lld of the second card's %lld experts filled into %.2f GiB of arena; prompts run part of each arena-filled layer's rows on the main card",
                           (long long) filled, (long long) peer_total, filled_bytes / (double) kGiB);
@@ -1206,8 +1207,8 @@ bool InklingModel::peer_place(const model::PeerPlacement& p, std::string& err) {
     uint64_t bytes = 0;
     for (int64_t b : sizes) bytes += (uint64_t) (b + 255) / 256 * 256;
     peer_bytes_ = bytes - (uint64_t) ((int64_t) kSlotGuard);
-    cudaSetDevice(peer_->device());
-    cudaMemset(peer_->slot_ptr(0), 0, bytes);   // the padding after each blob and the guard
+    BASALT_GPU_CHECK(cudaSetDevice(peer_->device()));
+    BASALT_GPU_CHECK(cudaMemset(peer_->slot_ptr(0), 0, bytes));   // the padding after each blob and the guard
     peer_map_.assign((size_t) g.n_layers, nullptr);
     for (int l = 0; l < g.n_layers; ++l) {
         if (peer_n_[(size_t) l] == 0) continue;
@@ -1221,14 +1222,14 @@ bool InklingModel::peer_place(const model::PeerPlacement& p, std::string& err) {
         peer_n_[(size_t) l] = j;   // the count is the map's own: the held run it numbered
         void* d = nullptr;
         if (cudaMalloc(&d, (size_t) ne * 4) != cudaSuccess || basalt::core::device_copy(d, map.data(), (size_t) ne * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
-            cudaSetDevice(device_);
+            BASALT_GPU_CHECK(cudaSetDevice(device_));
             err = "gpu-mode peer: out of device memory for the expert maps";
             return false;
         }
         peer_bufs_.emplace_back(peer_->device(), d);
         peer_map_[(size_t) l] = static_cast<int32_t*>(d);
     }
-    cudaSetDevice(device_);
+    BASALT_GPU_CHECK(cudaSetDevice(device_));
     // the main card's slots: a layer's RAM experts first, the second card's last (a chunk stages the first run only)
     for (int l = 0; l < g.n_layers; ++l) {
         if (peer_n_[(size_t) l] == 0) continue;
@@ -1256,20 +1257,20 @@ model::Result InklingModel::attach(const model::LoadRequest&, std::vector<std::u
         const int64_t nb_e = E / 32;
         for (int c = 0; c < cards(); ++c) {
             if (const auto error = cudaSetDevice(card_device(c)); error != cudaSuccess) {
-                cudaSetDevice(device_);
+                BASALT_GPU_CHECK(cudaSetDevice(device_));
                 return {model::Status::Error, std::string("inkling2: cannot select the layer's device: ") + cudaGetErrorString(error)};
             }
             if (int8_) {
                 try {
                     attention_decode_int8_init();
                 } catch (const std::runtime_error& error) {
-                    cudaSetDevice(device_);
+                    BASALT_GPU_CHECK(cudaSetDevice(device_));
                     return {model::Status::Error, error.what()};
                 }
             }
             void* tmp = nullptr;
             if (cudaMalloc(&tmp, std::max(proj_b, out_b)) != cudaSuccess) {
-                cudaSetDevice(device_);
+                BASALT_GPU_CHECK(cudaSetDevice(device_));
                 return {model::Status::Error, "inkling2: out of device memory converting Q8_0 projections to planes"};
             }
             for (int l = 0; l < pack_.geo.n_layers; ++l) {
@@ -1286,24 +1287,24 @@ model::Result InklingModel::attach(const model::LoadRequest&, std::vector<std::u
                 const uint16_t* out_sc = reinterpret_cast<const uint16_t*>(w.out + (size_t) E * 3072);
                 prefill::q8::transpose_scales(out_sc, E, 3072, w.out_sc_t, nullptr);
             }
-            cudaDeviceSynchronize();
-            cudaFree(tmp);
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
+            BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
         }
-        cudaSetDevice(device_);
+        BASALT_GPU_CHECK(cudaSetDevice(device_));
     }
     if (dspark_)   // DSPARK HOOK: the drafter's head folds, once the reads have landed
         if (model::Result r = dspark_->finish(head_, embd_dev_, embed_norm_, nullptr); !r.ok()) return r;
     {   // Repack lm_head from Q8_0 blocks to aligned q8_planes in-place (zero extra persistent VRAM).
         const int64_t V = pack_.geo.n_vocab, E = pack_.geo.n_embd;
         const size_t head_b = (size_t) V * (size_t) (E / 32 * 34);
-        cudaSetDevice(device_);
+        BASALT_GPU_CHECK(cudaSetDevice(device_));
         void* tmp = nullptr;
         if (cudaMalloc(&tmp, head_b) != cudaSuccess)
             return {model::Status::Error, "inkling2: out of device memory converting lm_head to q8_planes"};
         kernels::wgemm::q8_planes(head_, V, E, tmp, nullptr);
         basalt::core::device_copy(head_, tmp, head_b, cudaMemcpyDeviceToDevice);
-        cudaDeviceSynchronize();
-        cudaFree(tmp);
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
+        BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
     }
     for (auto& s : sessions)
         if (model::Result r = s->prepare(); !r.ok()) return r;
@@ -1761,8 +1762,8 @@ bool InklingModel::loan_ready() {
     cudaEvent_t uploaded = nullptr;
     if (cudaStreamCreateWithFlags(&copy, cudaStreamNonBlocking) != cudaSuccess ||
         cudaEventCreateWithFlags(&uploaded, cudaEventDisableTiming) != cudaSuccess) {
-        if (copy) cudaStreamDestroy(copy);
-        cudaFreeHost(loan_addr_);
+        if (copy) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(loan_addr_));
         loan_addr_ = nullptr;
         cudaGetLastError();
         return false;

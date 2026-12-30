@@ -1,5 +1,6 @@
 // src/models/hy4flash/dfly_kernels.cu - kernels of the DFly2 drafter (include/basalt/models/hy4flash/dfly_kernels.hpp).
 #include "basalt/models/hy4flash/dfly_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/hy4flash/kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -124,31 +125,31 @@ __global__ void gate_add_kernel(const float* __restrict__ base, const float* __r
 
 void dfly_absorb_k(const uint16_t* kvb, const float* q, int q_stride, int q_head, int rows, int heads, float* q_abs, void* stream) {
     if (rows < 1 || rows > kMaxRows) throw std::invalid_argument("dfly_absorb_k: rows");
-    absorb_k_kernel<<<dim3(heads, kDflyRank / 128), dim3(64, kAbsorbSlices), 0, (cudaStream_t) stream>>>(kvb, q, q_stride, q_head, rows, q_abs, heads);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    absorb_k_kernel<<<dim3(heads, kDflyRank / 128), dim3(64, kAbsorbSlices), 0, (cudaStream_t) stream>>>(kvb, q, q_stride, q_head, rows, q_abs, heads); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void dfly_expand_v(const uint16_t* kvb, const float* olat, int rows, int heads, float* out, void* stream) {
     if (rows < 1 || rows > kMaxRows) throw std::invalid_argument("dfly_expand_v: rows");
-    expand_v_kernel<<<dim3(heads, kDflyV / 8), 256, 0, (cudaStream_t) stream>>>(kvb, olat, rows, heads, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    expand_v_kernel<<<dim3(heads, kDflyV / 8), 256, 0, (cudaStream_t) stream>>>(kvb, olat, rows, heads, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void dfly_gather_rows(const uint16_t* cache, const int32_t* cells, int n, int width, uint16_t* out, void* stream) {
     if (n < 1) return;
-    gather_kernel<<<n, 192, 0, (cudaStream_t) stream>>>(cache, cells, width, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    gather_kernel<<<n, 192, 0, (cudaStream_t) stream>>>(cache, cells, width, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void dfly_gather_rows_fp8(const uint8_t* cache, const int32_t* cells, int n, uint16_t* out, void* stream) {
     if (n < 1) return;
-    gather_fp8_kernel<<<n, 192, 0, (cudaStream_t) stream>>>(cache, cells, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    gather_fp8_kernel<<<n, 192, 0, (cudaStream_t) stream>>>(cache, cells, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void dfly_gate_add(const float* base, const float* fused, const float* gate, int n, float* out, void* stream) {
-    gate_add_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(base, fused, gate, n, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    gate_add_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(base, fused, gate, n, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 }  // namespace basalt::models::hy4flash

@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/dflash2.cu - Inkling 2's DFlash 2 block-diffusion drafter kernels
 // (include/basalt/models/inkling2/dflash2_kernels.hpp).
 #include "basalt/models/inkling2/dflash2_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
@@ -837,7 +838,7 @@ void dflash2_pack_tap_bf16(const float* tap, int64_t tap_stride, int rows, void*
     if (rows <= 0) return;
     launch_pdl(pack_tap_bf16_kernel, dim3((unsigned) rows, 36u), dim3(256), 0, (cudaStream_t) stream, tap, tap_stride,
                static_cast<uint16_t*>(act_bf16));
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("pack_tap_bf16");
 }
 
@@ -845,22 +846,22 @@ void dflash2_pack_tap_q8_1(const float* tap, int64_t tap_stride, int rows, void*
     if (rows <= 0) return;
     launch_pdl(pack_tap_q8_1_kernel, dim3((unsigned) rows, 36u), dim3(256), 0, (cudaStream_t) stream, tap, tap_stride,
                static_cast<Q81*>(act_q8_1));
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("pack_tap_q8_1");
 }
 
 void dflash2_split_fc_q8(const void* fc_q8_full, void* fc_q8_parts, void* stream) {
     constexpr int64_t total = (int64_t) kWidth * kDf2Targets * kHeadNb;
     split_fc_q8_kernel<<<(unsigned) ((total + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
-        static_cast<const uint8_t*>(fc_q8_full), static_cast<uint8_t*>(fc_q8_parts));
-    if (!stream) cudaDeviceSynchronize();
+        static_cast<const uint8_t*>(fc_q8_full), static_cast<uint8_t*>(fc_q8_parts)); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("split_fc_q8");
 }
 
 void dflash2_make_mask(const uint16_t* embedding, int32_t mask_id, const float* embed_norm, float eps, float* mask_out,
                        void* stream) {
-    make_mask_kernel<<<1, kThreads, 0, (cudaStream_t) stream>>>(embedding, mask_id, embed_norm, eps, mask_out);
-    if (!stream) cudaDeviceSynchronize();
+    make_mask_kernel<<<1, kThreads, 0, (cudaStream_t) stream>>>(embedding, mask_id, embed_norm, eps, mask_out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("make_mask");
 }
 
@@ -869,7 +870,7 @@ void dflash2_block_inputs_batch(const uint16_t* embedding, const int32_t* meta, 
     if (count <= 0 || block <= 0) return;
     launch_pdl(block_inputs_batch_kernel, dim3((unsigned) block, (unsigned) count), dim3(kThreads), 0, (cudaStream_t) stream,
                embedding, meta, embed_norm, eps, mask, block, x);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("block_inputs_batch");
 }
 
@@ -879,7 +880,7 @@ void dflash2_conv2_pack(const float* z, const float* dyn, int64_t ld_dyn, const 
     if (rows <= 0) return;
     launch_pdl(conv2_pack_kernel, dim3((unsigned) rows), dim3(kThreads), 0, (cudaStream_t) stream, z, dyn, ld_dyn, base, block,
                static_cast<uint16_t*>(act_bf16), y_opt);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("conv2_pack");
 }
 
@@ -888,7 +889,7 @@ void dflash2_conv2_add(const float* z, const float* dyn, int64_t ld_dyn, const f
     const int rows = count * block;
     if (rows <= 0) return;
     launch_pdl(conv2_add_kernel, dim3((unsigned) rows), dim3(kThreads), 0, (cudaStream_t) stream, z, dyn, ld_dyn, base, block, x);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("conv2_add");
 }
 
@@ -899,7 +900,7 @@ void dflash2_conv2_add_norm_pack(const float* z, const float* dyn, int64_t ld_dy
     if (rows <= 0) return;
     launch_pdl(conv2_add_norm_pack_kernel, dim3((unsigned) rows), dim3(512), 0, (cudaStream_t) stream, z, dyn, ld_dyn,
                base, block, x, norm_w, eps, static_cast<uint16_t*>(act_bf16), xn_out);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("conv2_add_norm_pack");
 }
 
@@ -910,7 +911,7 @@ void dflash2_block_qk_prep_batch(const float* q, const float* kb, const float* v
     if (rows <= 0) return;
     launch_pdl(block_qk_prep_batch_kernel, dim3((unsigned) rows, (unsigned) (kDf2Heads + kDf2KvHeads)), dim3(kDf2HeadDim), 0,
                (cudaStream_t) stream, q, kb, vb, q_norm, k_norm, eps, make_df2_rope(rope_base), meta, block, q_out, kv, cap);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("block_qk_prep_batch");
 }
 
@@ -920,7 +921,7 @@ void dflash2_norm_draft_pack(const float* x, const float* norm_w, float eps, int
     if (rows <= 0) return;
     launch_pdl(norm_draft_pack_kernel, dim3((unsigned) rows), dim3(512), 0, (cudaStream_t) stream, x, norm_w, eps, block,
                n_drafts, static_cast<uint16_t*>(act_bf16), static_cast<Q81*>(hq_q8_1), hd_opt);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("norm_draft_pack");
 }
 
@@ -942,7 +943,7 @@ void dflash2_top16(const float* logits, const void* head_q8, bool head_planes, c
                cols, ld, cap, part, part_lse);
     launch_pdl(top16_rescore_kernel, dim3((unsigned) rows), dim3(512), 0, (cudaStream_t) stream, part, part_lse, chunks,
                head_q8, head_planes, static_cast<const Q81*>(hq), n_vocab, cap, cand_out, tail_lse_out, col_map, cols);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("top16");
 }
 
@@ -953,7 +954,7 @@ void dflash2_select(const int32_t* meta, int meta_stride, const int32_t* cand, c
     if (count <= 0 || n_drafts <= 0) return;
     launch_pdl(select_kernel, dim3((unsigned) count), dim3(512), 0, (cudaStream_t) stream, meta, meta_stride, cand,
                tail_lse, g, pred, succ, n_drafts, cap, ids_out, ids_stride, conf_out, conf_stride, col_of, pred_all, succ_all);
-    if (!stream) cudaDeviceSynchronize();
+    if (!stream) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     check("select");
 }
 

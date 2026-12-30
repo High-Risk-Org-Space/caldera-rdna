@@ -6,6 +6,7 @@
 // The forward follows vLLM's Inkling 2 DSpark draft (vllm/models/inkling2/nvidia/dspark.py, Apache-2.0, Copyright
 // contributors to the vLLM project).
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/inkling2/dspark.hpp"
 #include "models/inkling2/dflash2.hpp"
 
@@ -96,8 +97,8 @@ void ws_need(const DsparkGeometry& d, size_t& partial, size_t& tickets) {
 DsparkWeights::DsparkWeights() = default;
 
 DsparkWeights::~DsparkWeights() {
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* DsparkWeights::mapped(size_t bytes, bool& ok) {
@@ -267,7 +268,7 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
         for (int k = 0; k < kDsTargets; ++k) z += std::exp((double) raw[j * kDsTargets + k] - m);
         for (int k = 0; k < kDsTargets; ++k) al[j * kDsTargets + k] = (float) (std::exp((double) raw[j * kDsTargets + k] - m) / z);
     }
-    cudaMemcpyAsync(alpha, al, sizeof(al), cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(alpha, al, sizeof(al), cudaMemcpyHostToDevice, s));
     void *tmp_fold = nullptr, *tmp_ctx = nullptr;
     float* tmp_fold_b = nullptr;
     struct TmpCleanup {
@@ -275,9 +276,9 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
         float** b;
         void** c;
         ~TmpCleanup() {
-            if (*a) cudaFree(*a);
-            if (*b) cudaFree(*b);
-            if (*c) cudaFree(*c);
+            if (*a) BASALT_GPU_CHECK_QUIET(cudaFree(*a));
+            if (*b) BASALT_GPU_CHECK_QUIET(cudaFree(*b));
+            if (*c) BASALT_GPU_CHECK_QUIET(cudaFree(*c));
         }
     } cleanup{&tmp_fold, &tmp_fold_b, &tmp_ctx};
     try {
@@ -293,8 +294,8 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
         dspark_screen_pack(tmp_fold, kDsRank, n_vocab, fold_sc, s);
         dspark_screen_order(tmp_fold_b, n_vocab, fold_bp, s);
         if (cudaStreamSynchronize(s) != cudaSuccess) throw std::runtime_error("the drafter's folds failed");
-        cudaFree(tmp_fold); tmp_fold = nullptr;
-        cudaFree(tmp_fold_b); tmp_fold_b = nullptr;
+        BASALT_GPU_CHECK_QUIET(cudaFree(tmp_fold)); tmp_fold = nullptr;
+        BASALT_GPU_CHECK_QUIET(cudaFree(tmp_fold_b)); tmp_fold_b = nullptr;
         // Compact each layer's block products from Q8_0 directly into tight NVFP4-plane allocations and free the
         // oversized Q8_0 buffers right away (~118 MiB reclaimed before elastic spill sizes its GPU expert pool).
         // Also repack k_ctx_p/v_ctx_p in-place to Q8 planes + transposed scale planes (dropping duplicate Q8_0 copies).
@@ -302,11 +303,11 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
         uint64_t reclaimed = 0;
         for (DsparkLayer& L : layer) {
             bk::wgemm::q8_planes(L.k_ctx_p, kKV, kE, tmp_ctx, s);
-            cudaMemcpyAsync(L.k_ctx_p, tmp_ctx, ctx_b_sz, cudaMemcpyDeviceToDevice, s);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(L.k_ctx_p, tmp_ctx, ctx_b_sz, cudaMemcpyDeviceToDevice, s));
             const uint16_t* ksc = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(L.k_ctx_p) + (size_t) kKV * kE);
             basalt::prefill::q8::transpose_scales(ksc, kKV, kE, L.k_ctx_sc_t, s);
             bk::wgemm::q8_planes(L.v_ctx_p, kKV, kE, tmp_ctx, s);
-            cudaMemcpyAsync(L.v_ctx_p, tmp_ctx, ctx_b_sz, cudaMemcpyDeviceToDevice, s);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(L.v_ctx_p, tmp_ctx, ctx_b_sz, cudaMemcpyDeviceToDevice, s));
             const uint16_t* vsc = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(L.v_ctx_p) + (size_t) kKV * kE);
             basalt::prefill::q8::transpose_scales(vsc, kKV, kE, L.v_ctx_sc_t, s);
             const struct { void** w; uint64_t rows, K; } m[kFp4Mats] = {
@@ -322,13 +323,13 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
                 if (cudaStreamSynchronize(s) != cudaSuccess) throw std::runtime_error("rounding its products failed");
                 *m[i].w = fp4;
                 if (auto it = std::find(allocs_.begin(), allocs_.end(), old_w); it != allocs_.end()) allocs_.erase(it);
-                cudaFree(old_w);
+                BASALT_GPU_CHECK_QUIET(cudaFree(old_w));
                 bytes_ -= q8_b;
                 reclaimed += q8_b > fp4_b ? (uint64_t) (q8_b - fp4_b) : 0;
             }
         }
         if (cudaStreamSynchronize(s) != cudaSuccess) throw std::runtime_error("the drafter's context planes failed");
-        cudaFree(tmp_ctx); tmp_ctx = nullptr;
+        BASALT_GPU_CHECK_QUIET(cudaFree(tmp_ctx)); tmp_ctx = nullptr;
         if (reclaimed > 0)
             basalt::log::info("basalt inkling2", "drafter: compacted NVFP4 block products, reclaimed %.1f MiB VRAM (no persistent fold, single Q8-plane k_ctx/v_ctx)",
                               (double) reclaimed / (double) (1ull << 20));
@@ -339,7 +340,7 @@ model::Result DsparkWeights::finish(const void* head_q8, const uint16_t* emb, co
     auto free_once = [&](void* ptr, uint64_t sz) {
         if (!ptr) return;
         if (auto it = std::find(allocs_.begin(), allocs_.end(), ptr); it != allocs_.end()) allocs_.erase(it);
-        cudaFree(ptr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(ptr));
         bytes_ -= sz;
     };
     free_once(rnn_w, (uint64_t) kDsRnn * (2 * kDsRank + 2 * kE) * 2);
@@ -401,7 +402,7 @@ const DsparkWeights::SharedScratch* DsparkWeights::ensure_shared_scratch(int64_t
     bool ok = true;
     auto alloc_z = [&](size_t bytes) -> void* {
         void* p = self->dev(bytes, ok);
-        if (p) cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+        if (p) BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
         return p;
     };
     auto f = [&](size_t count) { return (float*) alloc_z(count * 4); };
@@ -444,7 +445,7 @@ const DsparkWeights::SharedScratch* DsparkWeights::ensure_shared_scratch(int64_t
     }
     if (!ok) {
         while (self->allocs_.size() > allocs0) {
-            cudaFree(self->allocs_.back());
+            BASALT_GPU_CHECK_QUIET(cudaFree(self->allocs_.back()));
             self->allocs_.pop_back();
         }
         self->bytes_ = bytes0;
@@ -463,18 +464,18 @@ DsparkHook::DsparkHook() = default;
 
 DsparkHook::~DsparkHook() {
     for (cudaGraphExec_t g : g_stage_)
-        if (g) cudaGraphExecDestroy(g);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g));
     for (cudaGraphExec_t g : g_head_)
-        if (g) cudaGraphExecDestroy(g);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g));
     for (cudaGraphExec_t g : g_head_tail_)
-        if (g) cudaGraphExecDestroy(g);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g));
     if (dump_) {
         basalt::log::info("basalt inkling2", "--diag-dump: %lld drafts, %lld screened picks differ from the exact head's",
                           (long long) dump_drafts_, (long long) dump_differ_);
         std::fclose(dump_);
     }
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* DsparkHook::dev(size_t bytes, bool& ok) {
@@ -491,7 +492,7 @@ void* DsparkHook::dev(size_t bytes, bool& ok) {
         ok = false;
         return nullptr;
     }
-    cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
     allocs_.push_back(p);
     return p;
 }
@@ -525,7 +526,7 @@ bool DsparkHook::init(const DsparkWeights* w, const Geometry& g, int64_t context
         void* slab = nullptr;
         if (cudaMalloc(&slab, need) != cudaSuccess) ok = false;
         else {
-            cudaMemset(slab, 0, need);
+            BASALT_GPU_CHECK(cudaMemset(slab, 0, need));
             allocs_.push_back(slab);
             slab_ptr_ = static_cast<uint8_t*>(slab);
             slab_rem_ = need;
@@ -725,7 +726,7 @@ void DsparkHook::note(int64_t pos0, int rows) {
     hi_ = pos0 + rows;
     if (dump_) {   // 'C', pos0, rows, then each row's four features
         std::vector<float> h((size_t) kDsTargets * rows * kE), row((size_t) kDsTargets * kE);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         for (int k = 0; k < kDsTargets; ++k)
             basalt::core::device_copy(h.data() + (size_t) k * rows * kE, tap(k), (size_t) rows * kE * 4, cudaMemcpyDeviceToHost);
         const int32_t n = rows;
@@ -813,8 +814,8 @@ void DsparkHook::stage(int k, int n, void* stream) {
         dspark_head_pick(head, hq_, lq, approx_, i, head_scr_, prev_, ids_d_, conf_d_, w.w1, w1_row_, stream, h_eff_q_,
                          draw_meta_d_, q_ids_d_ + (size_t) i * kDsQMax, q_p_d_ + (size_t) i * kDsQMax);
     }
-    cudaMemcpyAsync(ids_h_, ids_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
-    cudaMemcpyAsync(conf_h_, conf_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ids_h_, ids_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(conf_h_, conf_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
 }
 
 // Stage k as a graph: captured the first time, then launched. False when the stream cannot capture (the stage then ran
@@ -831,14 +832,14 @@ bool DsparkHook::stage_graph(int k, int n, void* stream) {
         try {
             stage(k, n, stream);
         } catch (...) {
-            cudaStreamEndCapture(st, &graph);
-            if (graph) cudaGraphDestroy(graph);
+            BASALT_GPU_CHECK(cudaStreamEndCapture(st, &graph));
+            if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
             (void) cudaGetLastError();
             throw;
         }
         const cudaError_t ce = cudaStreamEndCapture(st, &graph);
         const cudaError_t ci = ce == cudaSuccess ? cudaGraphInstantiateWithFlags(&g, graph, 0) : ce;
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         if (ci != cudaSuccess) {
             (void) cudaGetLastError();
             g = nullptr;
@@ -871,8 +872,8 @@ void DsparkHook::stage_tail(int i0, int n_end, void* stream) {
         dspark_head_pick(head, hq_, lq, approx_, i, head_scr_, prev_, ids_d_, conf_d_, w.w1, w1_row_, stream, h_eff_q_,
                          draw_meta_d_, q_ids_d_ + (size_t) i * kDsQMax, q_p_d_ + (size_t) i * kDsQMax);
     }
-    cudaMemcpyAsync(ids_h_ + i0, ids_d_ + i0, (size_t) rem * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
-    cudaMemcpyAsync(conf_h_ + i0, conf_d_ + i0, (size_t) rem * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ids_h_ + i0, ids_d_ + i0, (size_t) rem * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(conf_h_ + i0, conf_d_ + i0, (size_t) rem * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
 }
 
 bool DsparkHook::stage_tail_graph(int i0, int n_end, void* stream) {
@@ -888,7 +889,7 @@ bool DsparkHook::stage_tail_graph(int i0, int n_end, void* stream) {
         stage_tail(i0, n_end, stream);
         const cudaError_t ce = cudaStreamEndCapture(st, &graph);
         const cudaError_t ci = ce == cudaSuccess ? cudaGraphInstantiateWithFlags(&g, graph, 0) : ce;
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         if (ci != cudaSuccess) {
             (void) cudaGetLastError();
             g = nullptr;
@@ -918,7 +919,7 @@ model::Result DsparkHook::draft_begin(int32_t anchor, int64_t pos, int n, void* 
     const DsparkGeometry& d = w_->geo;
     meta_h_[0] = anchor;
     meta_h_[1] = (int32_t) pos;
-    cudaMemcpyAsync(meta_d_, meta_h_, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(meta_d_, meta_h_, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, (cudaStream_t) stream));
     if (draw && draw->temperature > 0.0f) {
         *draw_meta_h_ = *draw;
         draw_meta_h_->anchor = anchor;
@@ -928,7 +929,7 @@ model::Result DsparkHook::draft_begin(int32_t anchor, int64_t pos, int n, void* 
         draw_meta_h_->anchor = anchor;
         draw_meta_h_->pos = (int32_t) pos;
     }
-    cudaMemcpyAsync(draw_meta_d_, draw_meta_h_, sizeof(DsDrawMeta), cudaMemcpyHostToDevice, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(draw_meta_d_, draw_meta_h_, sizeof(DsDrawMeta), cudaMemcpyHostToDevice, (cudaStream_t) stream));
     // the stages captured as graphs (not with --diag-dump, whose head writes more); the attention between them runs
     // directly: its window follows the position
     if (dump_ || !stream) graphs_ = false;
@@ -1217,8 +1218,8 @@ bool DsparkHook::restore_cells(const std::vector<core::ConversationKv>& kv, size
 DsparkBatch::DsparkBatch() = default;
 
 DsparkBatch::~DsparkBatch() {
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* DsparkBatch::dev(size_t bytes, bool& ok) {
@@ -1227,7 +1228,7 @@ void* DsparkBatch::dev(size_t bytes, bool& ok) {
         ok = false;
         return nullptr;
     }
-    cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
     allocs_.push_back(p);
     return p;
 }
@@ -1399,7 +1400,7 @@ model::Result DsparkBatch::draft(DsparkHook* const* hooks, const int32_t* anchor
     const DsparkWeights& w = *w_;
     const DsparkGeometry& d = w.geo;
     const cudaStream_t st = (cudaStream_t) stream;
-    cudaMemcpyAsync(meta_d_, meta_h_, (size_t) B * 2 * sizeof(int32_t), cudaMemcpyHostToDevice, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(meta_d_, meta_h_, (size_t) B * 2 * sizeof(int32_t), cudaMemcpyHostToDevice, st));
     namespace wg = bk::wgemm;
     const auto mat = [](const void* p, int64_t rows, const float* scale, float* y, int64_t ld_y) {
         return wg::Matrix{(const uint8_t*) p, rows, scale, y, ld_y};
@@ -1497,8 +1498,8 @@ model::Result DsparkBatch::draft(DsparkHook* const* hooks, const int32_t* anchor
                                        w1_row_ + (size_t) b0 * kDsRank, st, h_eff_q_);
             }
         }
-        cudaMemcpyAsync(ids_h_, ids_d_, (size_t) B * kDsBlock * 4, cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(conf_h_, conf_d_, (size_t) B * kDsBlock * 4, cudaMemcpyDeviceToHost, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ids_h_, ids_d_, (size_t) B * kDsBlock * 4, cudaMemcpyDeviceToHost, st));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(conf_h_, conf_d_, (size_t) B * kDsBlock * 4, cudaMemcpyDeviceToHost, st));
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("inkling2: the drafter: ") + e.what()};
     }

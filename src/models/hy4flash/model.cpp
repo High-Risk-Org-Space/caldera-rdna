@@ -1,6 +1,7 @@
 // src/models/hy4flash/model.cpp - loads a Hy4-flash pack: the dense tensors to the main card, the embedding to host memory,
 // the routed experts to RAM.
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "models/hy4flash/model.hpp"
@@ -84,11 +85,11 @@ Hy4Model::~Hy4Model() {
         scratch_[(size_t) c].reset();
         shared_tier_[(size_t) c].tier.reset();
         if (shared_tier_[(size_t) c].h_x) {
-            cudaFreeHost(shared_tier_[(size_t) c].h_x);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(shared_tier_[(size_t) c].h_x));
             shared_tier_[(size_t) c].h_x = nullptr;
         }
         if (shared_tier_[(size_t) c].h_rows) {
-            cudaFreeHost(shared_tier_[(size_t) c].h_rows);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(shared_tier_[(size_t) c].h_rows));
             shared_tier_[(size_t) c].h_rows = nullptr;
         }
     }
@@ -96,7 +97,7 @@ Hy4Model::~Hy4Model() {
         void* p = t.q8_planes_base ? (t.q8_planes_row0 == 0 ? t.q8_planes_base : nullptr) : t.ptr;
         if (p) {
             const core::OnDevice dev(t.device >= 0 ? t.device : device_);
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
         }
     }
     if (fd_ >= 0) platform::close_fd(fd_);
@@ -231,11 +232,11 @@ class OnDevice {
 public:
     explicit OnDevice(int dev) : dev_(dev) {
         got_ = cudaGetDevice(&prev_) == cudaSuccess;
-        if (got_ && prev_ != dev_) (void) cudaSetDevice(dev_);
+        if (got_ && prev_ != dev_) BASALT_GPU_CHECK_QUIET(cudaSetDevice(dev_));
     }
     OnDevice(const OnDevice&) = delete;
     OnDevice& operator=(const OnDevice&) = delete;
-    ~OnDevice() { if (got_ && prev_ != dev_) (void) cudaSetDevice(prev_); }
+    ~OnDevice() { if (got_ && prev_ != dev_) BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev_)); }
 
 private:
     int prev_ = -1, dev_;
@@ -387,7 +388,7 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
     std::string err;
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "hy4flash: " + err};
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     const Geometry& g = pack_.geo;
     tier_lo_ = {g.n_dense, g.n_dense};
     tier_n_ = {g.n_layers - g.n_dense, g.n_layers - g.n_dense};
@@ -475,7 +476,7 @@ model::Result Hy4Model::plan(const model::LoadRequest& req, core::LoadPlan& read
         const uint64_t past = !t.shape.empty() && prefill::mmq::supported(d.type) ? prefill::mmq::read_past_bytes(d.type, (int64_t) t.shape[0]) : 0;
         if (cudaMalloc(&d.ptr, d.bytes + past) != cudaSuccess) return {model::Status::Error, "hy4flash: out of device memory loading " + name};
         if (past > 0 && cudaMemset((uint8_t*) d.ptr + d.bytes, 0, past) != cudaSuccess) {
-            cudaFree(d.ptr);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d.ptr));
             return {model::Status::Error, "hy4flash: cannot clear the tail of " + name};
         }
         core::LoadItem it;
@@ -660,12 +661,12 @@ model::Result Hy4Model::attach(const model::LoadRequest&, std::vector<std::uniqu
                          basalt::core::device_copy(dst + codes_a + codes_b + sc_a, src + codes_b, sc_b, cudaMemcpyDeviceToDevice) == cudaSuccess;
                 }
                 if (!ok) {
-                    cudaFree(packed);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(packed));
                     return {model::Status::Error, "hy4flash: device copy failed packing " + na + " + " + nb};
                 }
-                cudaDeviceSynchronize();
-                cudaFree(a.ptr);
-                cudaFree(b.ptr);
+                BASALT_GPU_CHECK(cudaDeviceSynchronize());
+                BASALT_GPU_CHECK_QUIET(cudaFree(a.ptr));
+                BASALT_GPU_CHECK_QUIET(cudaFree(b.ptr));
                 a.ptr = dst;
                 a.q8_planes = true;
                 a.q8_planes_base = packed;
@@ -683,14 +684,14 @@ model::Result Hy4Model::attach(const model::LoadRequest&, std::vector<std::uniqu
             for (int l = 0; l < pack_.geo.n_layers; ++l) {
                 const std::string p = "blk." + std::to_string(l) + ".";
                 if (auto r = pack_pair(p + "attn_q_a.weight", p + "attn_kv_a_mqa.weight"); !r.ok()) {
-                    cudaFree(tmp);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
                     return r;
                 }
                 const auto [ga, ub] = l < pack_.geo.n_dense
                     ? std::pair<std::string, std::string>{p + "ffn_gate.weight", p + "ffn_up.weight"}
                     : std::pair<std::string, std::string>{p + "ffn_gate_shexp.weight", p + "ffn_up_shexp.weight"};
                 if (auto r = pack_pair(ga, ub); !r.ok()) {
-                    cudaFree(tmp);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
                     return r;
                 }
             }
@@ -699,13 +700,13 @@ model::Result Hy4Model::attach(const model::LoadRequest&, std::vector<std::uniqu
                 const int64_t n_in = (int64_t) d.shape[0], n_out = (int64_t) d.shape[1];
                 kernels::wgemm::q8_planes(d.ptr, n_out, n_in, tmp, nullptr);
                 if (basalt::core::device_copy(d.ptr, tmp, (size_t) d.bytes, cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                    cudaFree(tmp);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
                     return {model::Status::Error, "hy4flash: device copy failed converting " + name + " to planes"};
                 }
                 d.q8_planes = true;
             }
-            cudaDeviceSynchronize();
-            cudaFree(tmp);
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
+            BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
         }
     }
     for (size_t c = 0; c < shared_tier_.size(); ++c) {   // a tier reserves and backs its slots on the card that runs its layers

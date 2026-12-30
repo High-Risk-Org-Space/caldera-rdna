@@ -27,7 +27,7 @@ import re
 import sys
 
 ROOTS = ["src", "include", "tests", "tools", "examples"]
-EXTS = (".cpp", ".cu", ".hpp", ".h", ".cuh", ".cc")
+EXTS = (".cpp", ".cu", ".hpp", ".h", ".cuh", ".cc", ".inc")
 API = re.compile(r"\b(cuda[A-Z]\w*|hip[A-Z]\w*|cublas\w*|hipblas\w*)\s*\(")
 # Names that return text/void or are the check itself: never a discarded error code.
 EXEMPT_NAMES = {
@@ -107,7 +107,13 @@ def classify_file(path, text):
             tail = text[offsets[i]:offsets[i] + 4000]
             semi = tail.find(";")
             after = tail[semi:semi + 2500] if semi >= 0 else ""
-            if "BASALT_GPU_CHECK_LAUNCH" in after or "GetLastError" in after:
+            # Local launch-check helpers (void check(const char*) / check_launch(...)
+            # in the model kernels) throw on cudaGetLastError themselves; a launch
+            # followed by one is checked, not bare. check(bool, ...) does not match:
+            # the string must be the first argument.
+            if ("BASALT_GPU_CHECK_LAUNCH" in after or "GetLastError" in after
+                    or re.search(r'\bcheck_launch\s*\(', after)
+                    or re.search(r'\bcheck\s*\(\s*"', after)):
                 counts["launch_checked"] += 1
             else:
                 counts["launch"] += 1

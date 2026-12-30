@@ -9,6 +9,7 @@
 // kDecodeRows rows touches distinct slots, and none of the kConv - 1 its rows read before it (kDecodeRows + kConv - 1 <=
 // kConvRing).
 #include "basalt/kernels/expert_rows.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
@@ -1015,9 +1016,9 @@ void controllers(const CtrlArgs& a, int streams, int rows, void* stream) {
         const size_t sm = (size_t) O * kWidth * 4;
         static thread_local int set_dev = -1;
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         if (set_dev != dev) {
-            cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm);
+            BASALT_GPU_CHECK(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sm));
             set_dev = dev;
         }
         if (a.rank % O) throw std::runtime_error("inkling2 controllers: rank");

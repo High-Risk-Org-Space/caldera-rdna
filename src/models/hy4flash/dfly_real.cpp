@@ -3,6 +3,7 @@
 // in fp32). usage: hy4flash_dfly_real DIR DFLY.safetensors DENSE.safetensors
 //        hy4flash_dfly_real --pack PACK.basalt DFLY.safetensors: the pack's dfly section as the loader places it, byte for byte against the file
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/platform/file.hpp"
 #include "models/hy4flash/dfly.hpp"
@@ -80,7 +81,7 @@ static int check_pack(const std::string& pack_path, const std::string& dfly_path
     basalt::models::hy4flash::Pack pack;
     std::string err;
     if (!basalt::models::hy4flash::open_pack(pack_path, pack, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
-    cudaFree(nullptr);
+    BASALT_GPU_CHECK_QUIET(cudaFree(nullptr));
     basalt::core::LoadPlan plan;
     const int fd = basalt::platform::open_fd_utf8(pack_path);
     std::unique_ptr<DflyWeights> w;
@@ -88,7 +89,7 @@ static int check_pack(const std::string& pack_path, const std::string& dfly_path
     if (!r.ok() || !w) { std::fprintf(stderr, "dfly_plan: %s\n", r.message.c_str()); return 1; }
     basalt::core::Loader loader(8);
     if (!loader.prepare({0}, err) || !loader.run(plan, err)) { std::fprintf(stderr, "load: %s\n", err.c_str()); return 1; }
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     St dfly;
     open_st(dfly_path, dfly, "model.dfly_layers.");
     int bad = 0;
@@ -154,7 +155,7 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> raw = read_at(dense_path, hw.offset, hw.bytes);
         std::vector<uint8_t> q(raw.size() / 2 / 32 * 34);
         basalt::core::quantize_bf16_q8_0((const uint16_t*) raw.data(), raw.size() / 2, q.data());
-        cudaMalloc(&head, q.size());
+        BASALT_GPU_CHECK(cudaMalloc(&head, q.size()));
         basalt::core::device_copy(head, q.data(), q.size(), cudaMemcpyHostToDevice);
     }
     w.head_q8 = head;
@@ -176,7 +177,7 @@ int main(int argc, char** argv) {
     }
 
     float* dhid = nullptr;
-    cudaMalloc(&dhid, (size_t) E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dhid, (size_t) E * 4));
     basalt::core::device_copy(dhid, hidb.data(), (size_t) E * 4, cudaMemcpyHostToDevice);
     auto tap = DflyTap::create(d, 2056, err);
     tap->begin_window(T - 1);
@@ -186,7 +187,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 5; ++i) {
         const std::vector<uint8_t> b = slurp(dir + "/kv" + std::to_string(i) + ".u16");
         uint16_t* p = nullptr;
-        cudaMalloc(&p, b.size());
+        BASALT_GPU_CHECK(cudaMalloc(&p, b.size()));
         basalt::core::device_copy(p, b.data(), b.size(), cudaMemcpyHostToDevice);
         dkv.push_back(p);
     }
@@ -202,7 +203,7 @@ int main(int argc, char** argv) {
     std::vector<const void*> caches(dkv.begin(), dkv.end());
     int bad = 0;
     cudaStream_t st = nullptr;
-    if (argc > 4 && std::string(argv[4]) == "stream") cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking);   // as the session's
+    if (argc > 4 && std::string(argv[4]) == "stream") BASALT_GPU_CHECK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));   // as the session's
     for (int rep = 0; rep < 3; ++rep) {
         const auto t0 = std::chrono::steady_clock::now();
         if (!run->begin(anchor, T, n, *tap, 0, caches.data(), st, err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
