@@ -2559,7 +2559,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
 #define X(N)                                                                                        \
     case N:                                                                                         \
         set_smem<0, N, FP8>();                                                                      \
-        exl3_dequant_kernel<0, N, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a);
+        exl3_dequant_kernel<0, N, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a); \
         BASALT_GPU_CHECK_LAUNCH();                   \
         break;
             STQ_PAIR_RATES(X)
@@ -2573,7 +2573,7 @@ void dequant_matrices(int type, DqArgs& a, int nm, cudaStream_t s) {
 #define X(K2)                                                                                 \
     case K2:                                                                                  \
         set_smem<K2, 0, FP8>();                                                               \
-        exl3_dequant_kernel<K2, 0, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a);
+        exl3_dequant_kernel<K2, 0, FP8><<<(unsigned) base, kDqT, dq_smem, s>>>(a); \
         BASALT_GPU_CHECK_LAUNCH();            \
         break;
         EXL3_RATES(X)
