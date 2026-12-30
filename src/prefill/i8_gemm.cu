@@ -1421,7 +1421,6 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
                 if (seg[i].planes)
                     i8_gemm_wmma_16x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                    BASALT_GPU_CHECK_LAUNCH();
                 else
                     i8_gemm_wmma_16x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
@@ -1448,7 +1447,6 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
                 if (seg[i].planes)
                     i8_gemm_wmma_64x64_kernel<true><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
-                    BASALT_GPU_CHECK_LAUNCH();
                 else
                     i8_gemm_wmma_64x64_kernel<false><<<grid, 128, 0, (cudaStream_t) stream>>>(
                         seg[i].w, ws, seg[i].rows, w_cols, a, as, tokens, seg[i].dst, seg[i].ld_dst, (int) epi);
@@ -2163,10 +2161,8 @@ void quantize_into(const void* x, In in, int64_t rows, int64_t cols, int64_t ld,
     const unsigned grid = (unsigned) rows;
     if (in == In::F32)
         quantize_kernel<float><<<grid, QT, 0, s>>>(static_cast<const float*>(x), cols, ld, codes, sc);
-        BASALT_GPU_CHECK_LAUNCH();
     else if (in == In::F16)
         quantize_kernel<__half><<<grid, QT, 0, s>>>(static_cast<const __half*>(x), cols, ld, codes, sc);
-        BASALT_GPU_CHECK_LAUNCH();
     else
         quantize_kernel<__nv_bfloat16><<<grid, QT, 0, s>>>(static_cast<const __nv_bfloat16*>(x), cols, ld, codes, sc);
         BASALT_GPU_CHECK_LAUNCH();

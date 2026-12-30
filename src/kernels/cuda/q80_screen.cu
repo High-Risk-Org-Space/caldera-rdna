@@ -560,10 +560,8 @@ void q80_screen_pack(const void* head_q8_0, int n_in, int64_t n_rows, void* scre
     uint16_t* sc = px::scales(screen, n_rows, n_in);
     if (n_in == 2048 && planes)
         q80_screen_pack_kernel<2048, true><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
-        BASALT_GPU_CHECK_LAUNCH();
     else if (n_in == 2048)
         q80_screen_pack_kernel<2048, false><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
-        BASALT_GPU_CHECK_LAUNCH();
     else
         q80_screen_pack_kernel<3072, false><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
         BASALT_GPU_CHECK_LAUNCH();

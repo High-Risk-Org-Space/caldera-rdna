@@ -46,8 +46,9 @@ Before (dev e2b197b): 17,213 sites = 6,335 bare + 843 unchecked launches +
 9,109 checked + 244 checked launches + 544 other + 138 shim.
 Unchecked total: 7,178.
 
-After this sweep: 17,213 sites = 5,969 bare + 497 unchecked launches +
-9,465 checked + 590 checked launches + 554 other + 138 shim.
+After this sweep: 17,218 sites (5 added by the new helper test's fake call
+strings) = 5,969 bare + 497 unchecked launches + 9,470 checked + 590 checked
+launches + 554 other + 138 shim.
 Unchecked total: 6,466. Converted/exempted: 712 = 366 bare (356 wrapped in
 BASALT_GPU_CHECK/QUIET + 10 BASALT_GPU_IGNORE) + 346 launches now followed by
 BASALT_GPU_CHECK_LAUNCH (or an existing GetLastError check after an if/else chain).

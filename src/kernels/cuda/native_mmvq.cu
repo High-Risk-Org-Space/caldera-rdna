@@ -2443,8 +2443,7 @@ void native_shexp_q6k(const float* x, void* x_q8_1, const void* w_gate, const vo
     const unsigned qb = unsigned((n_embd + QUANT_THREADS - 1) / QUANT_THREADS);
     native_quantize_q8_1_kernel<<<qb, QUANT_THREADS, 0, s>>>(x, static_cast<Q81Block*>(x_q8_1), n_embd);
     BASALT_GPU_CHECK_LAUNCH();
-#define SHEXP_GU(N) case N: shexp_q6k_gu_kernel<N><<<grid, threads, 0, s>>>(x, xq, wg, wu, w_gate_inp, gate, up, g, n_embd, n_ff);
-BASALT_GPU_CHECK_LAUNCH(); break
+#define SHEXP_GU(N) case N: shexp_q6k_gu_kernel<N><<<grid, threads, 0, s>>>(x, xq, wg, wu, w_gate_inp, gate, up, g, n_embd, n_ff); BASALT_GPU_CHECK_LAUNCH(); break
     switch (mmvf_block_size(n_embd)) {
         SHEXP_GU(32); SHEXP_GU(64); SHEXP_GU(96); SHEXP_GU(128);
         SHEXP_GU(160); SHEXP_GU(192); SHEXP_GU(224); SHEXP_GU(256);

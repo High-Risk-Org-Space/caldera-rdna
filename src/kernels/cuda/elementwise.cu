@@ -313,10 +313,8 @@ void gather_rows(const uint8_t* src, int64_t row_bytes, const int32_t* ids, int6
     const cudaStream_t s = (cudaStream_t) stream;
     if (row_bytes % 16 == 0)
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>((const uint4*) src, row_bytes / 16, ids, n, (uint4*) dst);
-        BASALT_GPU_CHECK_LAUNCH();
     else if (row_bytes % 4 == 0)
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>((const uint32_t*) src, row_bytes / 4, ids, n, (uint32_t*) dst);
-        BASALT_GPU_CHECK_LAUNCH();
     else
         gather_rows_kernel<<<48 * 8, 256, 0, s>>>(src, row_bytes, ids, n, dst);
         BASALT_GPU_CHECK_LAUNCH();

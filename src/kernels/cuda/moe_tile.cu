@@ -351,7 +351,6 @@ void rows_xh(const NativeExpertLayout& L, const float* x, int rows, uint16_t* xh
     if (L.gu_type == xt::kMxfp8)
         rows_xh_copy_kernel<true><<<rblocks + cblocks, 256, 0, s>>>(x, words, rblocks, (const uint32_t*) src, (uint32_t*) dst,
                                                                     n_words, reinterpret_cast<uint32_t*>(xh));
-        BASALT_GPU_CHECK_LAUNCH();
     else
         rows_xh_copy_kernel<false><<<rblocks + cblocks, 256, 0, s>>>(x, words, rblocks, (const uint32_t*) src, (uint32_t*) dst,
                                                                      n_words, reinterpret_cast<uint32_t*>(xh));

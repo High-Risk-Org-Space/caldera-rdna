@@ -271,7 +271,6 @@ void swiglu_clamped_quantize_mmq_q8_1_cuda(
         if (has_tails)
             swiglu_clamped_quantize_mmq_q8_1<L, true><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, tail_ptrs, tail_blobs, tail_stride, tail_off, tail_bounds, tail_n);
-            BASALT_GPU_CHECK_LAUNCH();
         else
             swiglu_clamped_quantize_mmq_q8_1<L, false><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, nullptr, nullptr, 0, 0, nullptr, 0);

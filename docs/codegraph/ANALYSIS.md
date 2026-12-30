@@ -4,7 +4,7 @@ Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25408 function definitions in 2071 source
 files; 37060 call edges resolved to a single definition,
-52028 ambiguous, 54982 external or
+52028 ambiguous, 54981 external or
 unresolved. 1828 functions are GPU kernels (`__global__` or launch
 sites); 8012 are test functions.
 
@@ -34,7 +34,7 @@ can appear twice.
 | `engine/program` | 961 | 73 | 1550 | 1312 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1688 | 167 |
 | `tests/kernels` | 668 | 78 | 88 | 2711 | 668 |
-| `engine/prefill` | 631 | 26 | 405 | 1320 | 0 |
+| `engine/prefill` | 631 | 26 | 405 | 1319 | 0 |
 | `engine/models/hy4flash` | 617 | 28 | 750 | 851 | 77 |
 | `serve` | 545 | 15 | 781 | 1460 | 0 |
 | `engine/models/mistral5` | 543 | 45 | 687 | 714 | 63 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (54982) are dominated by
+External/unresolved edges (54981) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

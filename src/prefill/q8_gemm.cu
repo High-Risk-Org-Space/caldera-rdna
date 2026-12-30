@@ -533,7 +533,6 @@ void quantize_h(const uint16_t* x, bool bf16, int64_t rows, int64_t cols, int64_
     if (bf16)
         q8_quantize_kernel<2><<<grid, 256, 0, (cudaStream_t) stream>>>(
             x, rows, cols, ld, static_cast<int8_t*>(act), act_scales(act, rows, cols), act_scale_ld(rows));
-        BASALT_GPU_CHECK_LAUNCH();
     else
         q8_quantize_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(
             x, rows, cols, ld, static_cast<int8_t*>(act), act_scales(act, rows, cols), act_scale_ld(rows));

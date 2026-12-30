@@ -2035,7 +2035,6 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     p.epi = (int) epi;
     if (bf16)
         gemm_kernel<true><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (cudaStream_t) stream>>>(p);
-        BASALT_GPU_CHECK_LAUNCH();
     else
         gemm_kernel<false><<<(unsigned) (tiles * p.tok_tiles), NT, SMEM, (cudaStream_t) stream>>>(p);
         BASALT_GPU_CHECK_LAUNCH();

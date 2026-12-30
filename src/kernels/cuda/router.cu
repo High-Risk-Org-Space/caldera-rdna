@@ -471,7 +471,6 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
                 router_logits_xreg_kernel<W, 3, kXregTok><<<grid, kLogitThreads, 0, st>>>(
                     x + (size_t) t0 * a.n_embd, gate, a.n_embd, a.n_expert, nt, e_per_block,
                     logits + (size_t) t0 * a.n_expert);
-                BASALT_GPU_CHECK_LAUNCH();
             else
                 router_logits_xreg_kernel<W, 5, kXregTok><<<grid, kLogitThreads, 0, st>>>(
                     x + (size_t) t0 * a.n_embd, gate, a.n_embd, a.n_expert, nt, e_per_block,

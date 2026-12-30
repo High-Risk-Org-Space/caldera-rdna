@@ -2220,15 +2220,12 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
         if (yq)
             gdn_out_norm_token_kernel<In, NormOut::I8, HV><<<(unsigned) T, NT, 0, s>>>(
                 z, gamma, eps, y, reinterpret_cast<uint8_t*>(yq), yq_scale, nullptr, nullptr, nullptr, nullptr, act);
-            BASALT_GPU_CHECK_LAUNCH();
         else if (y8)
             gdn_out_norm_token_kernel<In, NormOut::E4M3, HV><<<(unsigned) T, NT, 0, s>>>(z, gamma, eps, y, y8, y8_scale, nullptr,
                                                                                     nullptr, nullptr, nullptr, act);
-            BASALT_GPU_CHECK_LAUNCH();
         else if (yn16)
             gdn_out_norm_token_kernel<In, NormOut::Bf16, HV><<<(unsigned) T, NT, 0, s>>>(
                 z, gamma, eps, y, nullptr, nullptr, reinterpret_cast<__nv_bfloat16*>(yn16), rowmax, nullptr, nullptr, act);
-            BASALT_GPU_CHECK_LAUNCH();
         else if (y16 || yn)
             gdn_out_norm_token_kernel<In, NormOut::Half, HV><<<(unsigned) T, NT, 0, s>>>(z, gamma, eps, y, nullptr, nullptr,
                                                                                     nullptr, nullptr, y16, yn, act);
