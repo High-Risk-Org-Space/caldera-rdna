@@ -2,6 +2,7 @@
 // reference, independence from the window width and position, tie order, a microbench, and (with --fixture DIR)
 // real layers against the per-layer fixtures.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/deepseek41/kernels.hpp"
 #include "test_util.hpp"
@@ -312,7 +313,7 @@ int main(int argc, char** argv) {
             v.expect(pw_max < 1e-4, "prompt router weights rel error");
             v.expect(pid_diff == p_near, "prompt router ids differ beyond near-ties");
         }
-        for (auto g : gates) cudaFree(g);
+        for (auto g : gates) BASALT_GPU_CHECK_QUIET(cudaFree(g));
     }
 
     // ---- fixtures: ffn input = rms_norm(hc_ffn_pre) * ffn_norm.weight, router weights from the pack

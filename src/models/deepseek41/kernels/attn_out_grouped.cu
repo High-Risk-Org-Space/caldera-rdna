@@ -24,6 +24,7 @@
 // Each output row runs the arithmetic of native_q5_k_mmvq / native_q6_k_mmvq / native_q8_0_mmvq with one column
 // (same q8_1 activation, same per-block order, same cross-warp and shuffle reduction), so the results are bitwise equal.
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/attn.hpp"
 #include "attn_out_grouped.hpp"
 
@@ -280,14 +281,14 @@ void launch(const void* wo_a, const void* xq, float* oa, int n_tokens, cudaStrea
     const auto* w = static_cast<const typename F::Block*>(wo_a);
     const auto* x = static_cast<const Q81Block*>(xq);
     switch (n_tokens) {
-        case 1: wo_a_grouped_kernel<F><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 2: wo_a_grouped_tokens_kernel<F, 2><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 3: wo_a_grouped_tokens_kernel<F, 3><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 4: wo_a_grouped_tokens_kernel<F, 4><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 5: wo_a_grouped_tokens_kernel<F, 5><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 6: wo_a_grouped_tokens_kernel<F, 6><<<grid, block, 0, s>>>(w, x, oa); break;
-        case 7: wo_a_grouped_tokens_kernel<F, 7><<<grid, block, 0, s>>>(w, x, oa); break;
-        default: wo_a_grouped_tokens_kernel<F, 8><<<grid, block, 0, s>>>(w, x, oa); break;
+        case 1: wo_a_grouped_kernel<F><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 2: wo_a_grouped_tokens_kernel<F, 2><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 3: wo_a_grouped_tokens_kernel<F, 3><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 4: wo_a_grouped_tokens_kernel<F, 4><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 5: wo_a_grouped_tokens_kernel<F, 5><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 6: wo_a_grouped_tokens_kernel<F, 6><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 7: wo_a_grouped_tokens_kernel<F, 7><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
+        default: wo_a_grouped_tokens_kernel<F, 8><<<grid, block, 0, s>>>(w, x, oa); BASALT_GPU_CHECK_LAUNCH(); break;
     }
 }
 

@@ -5,6 +5,7 @@
 // with the positions, window bounds and top-k ids of the whole chunk held on the device. The window rows of a
 // sub-chunk are staged in a larger ring than the decode ring, which still receives the rows decode will read.
 #include "models/deepseek41/attn_batch.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -74,13 +75,13 @@ public:
     ~Impl() override {
         core::OnDevice g(m_.device());
         if (pos_copied_) {
-            if (pos_live_) cudaEventSynchronize(pos_copied_);
-            cudaEventDestroy(pos_copied_);
+            if (pos_live_) BASALT_GPU_CHECK_QUIET(cudaEventSynchronize(pos_copied_));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(pos_copied_));
         }
-        if (h_pos_) cudaFreeHost(h_pos_);
-        for (void* p : allocs_) cudaFree(p);
+        if (h_pos_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_pos_));
+        for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         for (Fixed& f : fixed_)
-            if (f.host) cudaFreeHost(f.host);
+            if (f.host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(f.host));
     }
 
     bool init(std::string& err) {
@@ -108,7 +109,7 @@ public:
         }
         if (ok) {
             mmq::iota(ident_, (int64_t) S, nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
         }
         if (!ok) err = "out of device memory for the batched attention";
         return ok;
@@ -146,7 +147,7 @@ public:
 private:
     // positions, window bounds and visible compressed rows of the whole chunk
     void upload_positions(int64_t pos0, int T, cudaStream_t st) {
-        if (pos_live_) cudaEventSynchronize(pos_copied_);
+        if (pos_live_) BASALT_GPU_CHECK(cudaEventSynchronize(pos_copied_));
         int32_t* pos = h_pos_;
         int32_t* start = pos + T;
         int32_t* n = start + T;
@@ -165,8 +166,8 @@ private:
         d_n_ = d_start_ + T;
         d_lim_[0] = d_n_ + T;
         d_lim_[1] = d_lim_[0] + T;
-        cudaMemcpyAsync(d_pos_buf_, h_pos_, (size_t) 5 * (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, st);
-        cudaEventRecord(pos_copied_, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_pos_buf_, h_pos_, (size_t) 5 * (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, st));
+        BASALT_GPU_CHECK(cudaEventRecord(pos_copied_, st));
         pos_live_ = true;
         chunk_pos0_ = pos0;
         chunk_n_ = T;
@@ -189,7 +190,7 @@ private:
             bd[0] = 0;
             bd[1] = S;
             for (int g = 0; g <= kAttnGroups; ++g) bd[2 + g] = g * S;
-            cudaMemcpyAsync(f.dev, h, (size_t) (kAttnGroups * S + 16) * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(f.dev, h, (size_t) (kAttnGroups * S + 16) * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream));
         }
         wo_ids_ = f.dev;
         bounds_ = f.dev + (size_t) kAttnGroups * S;
@@ -384,7 +385,7 @@ private:
     bool alloc(P** p, size_t bytes) {
         void* v = nullptr;
         if (cudaMalloc(&v, bytes) != cudaSuccess) return false;
-        cudaMemset(v, 0, bytes);
+        BASALT_GPU_CHECK(cudaMemset(v, 0, bytes));
         allocs_.push_back(v);
         *p = (P*) v;
         return true;

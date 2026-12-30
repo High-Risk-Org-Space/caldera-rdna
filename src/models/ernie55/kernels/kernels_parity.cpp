@@ -10,6 +10,7 @@
 //   7. MLA-DSA + Lightning Indexer pipeline: dsa_qkv_rope_and_store, dsa_indexer_prepare,
 //      dsa_indexer_topk_merge, dsa_mla_attention w/ Q8_0 kv_b and attn_sink
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/ernie55/cache_layout.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -52,7 +53,7 @@ struct DevBuf {
         if (n) CUDA_CHECK(cudaMalloc(&ptr, n * sizeof(T)));
     }
     ~DevBuf() {
-        if (ptr) cudaFree(ptr);
+        if (ptr) BASALT_GPU_CHECK_QUIET(cudaFree(ptr));
     }
     DevBuf(const DevBuf&) = delete;
     DevBuf& operator=(const DevBuf&) = delete;
@@ -1673,7 +1674,7 @@ void test_dsa_indexer_batched128() {
     }
     dsa_indexer_select_cached(d_scores.ptr, scores_stride, dpos.ptr, tw, top_k, win, d_sel.ptr, nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
-    cublasDestroy(hb);
+    BASALT_GPU_IGNORE(cublasDestroy(hb), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor");
 
     std::vector<float> h_scores(all_nan.size());
     h_scores.assign(h_scores.size(), 0.0f);

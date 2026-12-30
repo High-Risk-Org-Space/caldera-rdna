@@ -2,6 +2,7 @@
 // drafter's geometry (5120 -> 2304 -> 5120 MXFP4 experts, 512-wide latents, a 129280-row rank-256 Markov table), with
 // a microbench line for the expert kernels; and a drafter that keeps some experts computes what the whole one does on them.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/deepseek41/kernels.hpp"
@@ -98,8 +99,8 @@ int main() {
     std::normal_distribution<float> nd(0.f, 1.f);
     constexpr int kT = 5, kK = 3, kE = 16, kIn = 5120, kFF = 2304, kOut = 5120;
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
 
     // ---- routed experts
     const auto gate = random_mxfp4(rng, (size_t) kE * kFF, kIn), up = random_mxfp4(rng, (size_t) kE * kFF, kIn);
@@ -384,15 +385,15 @@ int main() {
 
     // ---- microbench: one layer's expert work for a 5-row block (bytes are what the kernels touch)
     float ms = 0;
-    cudaEventRecord(e0, qs);
+    BASALT_GPU_CHECK(cudaEventRecord(e0, qs));
     constexpr int kReps = 20;
     for (int i = 0; i < kReps; ++i) {
         dspark_moe_gate_up(dg.p, du.p, kIn, kFF, dxq.p, did.p, kT, kK, 10.f, nullptr, dhq.p, qs);
         dspark_moe_down(dd.p, kFF, kOut, dhq.p, did.p, kT, kK, nullptr, dout.p, qs);
     }
-    cudaEventRecord(e1, qs);
-    cudaEventSynchronize(e1);
-    cudaEventElapsedTime(&ms, e0, e1);
+    BASALT_GPU_CHECK(cudaEventRecord(e1, qs));
+    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
     const double bytes = (double) kT * kK * (2.0 * kFF * mxfp4_row_bytes(kIn) + (double) kOut * mxfp4_row_bytes(kFF));
     std::printf("bench: 5 rows x top-3 expert layer %.1f us (%.0f GB/s of pair-reads)\n", 1000.0 * ms / kReps,
                 bytes / (ms / kReps * 1e-3) / 1e9);
@@ -620,11 +621,11 @@ int main() {
         dspark_sample_row(ds_log.p, kV, ds_meta.p, 3, ds_pick.p, ds_qids.p, ds_qp.p, ds_ws.p, qs);
         check(cudaStreamEndCapture(qs, &sg), "sample capture end");
         check(cudaGraphInstantiateWithFlags(&sge, sg, 0), "sample graph instantiate");
-        cudaGraphDestroy(sg);
+        BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(sg));
         parity_ok &= check_case("graph_r1", s_logits, ds_log, {1000, 11ull, 64, 1, 0.7f, 0.95f, 0.05f}, 3, sge);
         parity_ok &= check_case("graph_r2", s_logits, ds_log, {2000, 22ull, 20, 1, 1.1f, 0.90f, 0.01f}, 3, sge);
         parity_ok &= check_case("graph_r3", s_logits, ds_log, {3000, 33ull, 8, 2, 0.5f, 0.85f, 0.0f}, 3, sge);
-        cudaGraphExecDestroy(sge);
+        BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(sge));
         std::printf("%-22s %s\n", "sample_row parity", parity_ok ? "ok" : "FAIL");
         if (!parity_ok) ++failures;
 
@@ -634,14 +635,14 @@ int main() {
             check(basalt::core::device_copy(ds_meta.p, &bm, sizeof(bm), cudaMemcpyHostToDevice), "bm meta");
             for (int i = 0; i < 5; ++i)
                 dspark_sample_row(ds_log.p, kV, ds_meta.p, 0, ds_pick.p, ds_qids.p, ds_qp.p, ds_ws.p, qs);
-            cudaEventRecord(e0, qs);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, qs));
             constexpr int kSReps = 50;
             for (int i = 0; i < kSReps; ++i)
                 dspark_sample_row(ds_log.p, kV, ds_meta.p, 0, ds_pick.p, ds_qids.p, ds_qp.p, ds_ws.p, qs);
-            cudaEventRecord(e1, qs);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, qs));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float sms = 0.0f;
-            cudaEventElapsedTime(&sms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&sms, e0, e1));
             std::printf("bench: dspark_sample_row (V=%d, k=64) %.1f us\n", kV, 1000.0 * sms / kSReps);
         }
 
@@ -705,7 +706,7 @@ int main() {
                 if (h_pair[0] == h_pair[1]) ++accepted;
                 ++counts[h_pair[1]];
             }
-            cudaFreeHost(h_pair);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_pair));
             const double alpha_emp = (double) accepted / (double) kDraws;
             const double alpha_se = std::sqrt(alpha_theory * (1.0 - alpha_theory) / (double) kDraws);
             bool dist_ok = std::fabs(alpha_emp - alpha_theory) < 4.5 * alpha_se;
@@ -895,10 +896,10 @@ int main() {
             }
             check(cudaStreamEndCapture(qs, &mg), "markov batch capture end");
             check(cudaGraphInstantiateWithFlags(&mge, mg, 0), "markov batch instantiate");
-            cudaGraphDestroy(mg);
+            BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(mg));
             check(cudaGraphLaunch(mge, qs), "markov batch launch");
             check(cudaStreamSynchronize(qs), "markov batch sync");
-            cudaGraphExecDestroy(mge);
+            BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(mge));
 
             // Solo reference over each slot and step
             Dev<float> sw1p(256), scol(kV), sconf(1);
@@ -958,10 +959,10 @@ int main() {
                                     dsws_b.p, qs);
                 check(cudaStreamEndCapture(qs, &bsg), "sample batch capture end");
                 check(cudaGraphInstantiateWithFlags(&bsge, bsg, 0), "sample batch instantiate");
-                cudaGraphDestroy(bsg);
+                BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(bsg));
                 check(cudaGraphLaunch(bsge, qs), "sample batch launch");
                 check(cudaStreamSynchronize(qs), "sample batch sync");
-                cudaGraphExecDestroy(bsge);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(bsge));
                 const auto btok_s = dbtok_s.down(), bqids = dbqids.down();
                 const auto bqp = dbqp.down();
 
@@ -991,22 +992,22 @@ int main() {
                 constexpr int kMReps = 20;
                 for (int r = 0; r < 3; ++r)
                     dspark_markov_bias_batch(dw2.p, dbw1p.p, dblog.p, kV, kS, kSteps, 0, dbcol.p, qs);
-                cudaEventRecord(e0, qs);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, qs));
                 for (int r = 0; r < kMReps; ++r)
                     for (int s = 0; s < kS; ++s)
                         dspark_markov_bias(dw2.p, dbw1p.p + (size_t) s * 256, dblog.p + (size_t) s * kSteps * kV, kV,
                                            dbcol.p + (size_t) s * kV, qs);
-                cudaEventRecord(e1, qs);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, qs));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms_serial = 0.0f;
-                cudaEventElapsedTime(&ms_serial, e0, e1);
-                cudaEventRecord(e0, qs);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_serial, e0, e1));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, qs));
                 for (int r = 0; r < kMReps; ++r)
                     dspark_markov_bias_batch(dw2.p, dbw1p.p, dblog.p, kV, kS, kSteps, 0, dbcol.p, qs);
-                cudaEventRecord(e1, qs);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, qs));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms_batch = 0.0f;
-                cudaEventElapsedTime(&ms_batch, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_batch, e0, e1));
                 std::printf("bench: markov_bias x%d serial %.1f us vs batch %.1f us (%.2fx)\n", kS,
                             1000.0 * ms_serial / kMReps, 1000.0 * ms_batch / kMReps,
                             ms_batch > 0.0f ? ms_serial / ms_batch : 0.0f);

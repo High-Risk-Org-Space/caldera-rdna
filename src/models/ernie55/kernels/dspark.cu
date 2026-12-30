@@ -5,6 +5,7 @@
 //   - dspark_markov_multimax_argmax: fused (base + markov_bias) -> multimax -> GPU argmax
 //   - dspark_confidence: sigmoid(dot(conf_w, [hcout; markov_embed]))
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/pdl.hpp"
 
@@ -444,7 +445,7 @@ __global__ void dspark_markov_q8_multimax_argmax_p1(const float* __restrict__ ba
 void mhc_stream_mean(const float* res, int n_tokens, int n_embd, float* out, int out_stride, void* stream) {
     if (n_tokens <= 0 || n_embd <= 0) return;
     const dim3 grid((n_embd + 255) / 256, n_tokens);
-    mhc_stream_mean_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(res, n_tokens, n_embd, out, out_stride);
+    mhc_stream_mean_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(res, n_tokens, n_embd, out, out_stride); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dspark_kv_ctx_store(const float* kv_in, const float* kv_norm_w, int64_t pos0, int n_tokens, int head_dim,
@@ -470,15 +471,15 @@ void dspark_markov_multimax_argmax(const float* base_logits, const float* markov
                                    const float* mmt, int n_vocab, float* scratch_val, int32_t* scratch_idx,
                                    int32_t* out_tok, void* stream) {
     dspark_markov_multimax_argmax_p1<<<kArgmaxBlocks, 256, 0, (cudaStream_t) stream>>>(
-        base_logits, markov_bias, mmr, mmt, n_vocab, scratch_val, scratch_idx);
+        base_logits, markov_bias, mmr, mmt, n_vocab, scratch_val, scratch_idx); BASALT_GPU_CHECK_LAUNCH();
     dspark_markov_multimax_argmax_p2<<<1, kArgmaxBlocks, 0, (cudaStream_t) stream>>>(
-        scratch_val, scratch_idx, kArgmaxBlocks, out_tok);
+        scratch_val, scratch_idx, kArgmaxBlocks, out_tok); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dspark_confidence(const float* conf_w, const float* hcout_row, const float* markov_embed, int n_embd, int rank,
                        float* out_conf, void* stream) {
     dspark_confidence_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(conf_w, hcout_row, markov_embed, n_embd, rank,
-                                                                   out_conf);
+                                                                   out_conf); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dspark_conf_h(const float* conf_w, const float* hcout, int n_gen, int n_embd, float* out_conf_h, void* stream) {

@@ -1,5 +1,6 @@
 // src/models/ernie55/kernels/dspark_parity.cpp - GPU vs FP64 CPU parity tests for ERNIE-5.5 DSpark kernels.
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -34,13 +35,13 @@ void test_mhc_stream_mean() {
     for (float& v : res) v = dist(rng);
 
     float *d_res = nullptr, *d_out = nullptr;
-    cudaMalloc(&d_res, res.size() * sizeof(float));
-    cudaMalloc(&d_out, out.size() * sizeof(float));
-    cudaMemset(d_out, 0, out.size() * sizeof(float));
-    cudaMemcpy(d_res, res.data(), res.size() * sizeof(float), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_res, res.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_out, out.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMemset(d_out, 0, out.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMemcpy(d_res, res.data(), res.size() * sizeof(float), cudaMemcpyHostToDevice));
 
     mhc_stream_mean(d_res, T, H, d_out + H, stride, nullptr);   // write into slot 1
-    cudaMemcpy(out.data(), d_out, out.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(out.data(), d_out, out.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
     double max_err = 0.0;
     for (int t = 0; t < T; ++t) {
@@ -51,8 +52,8 @@ void test_mhc_stream_mean() {
             max_err = std::max(max_err, std::abs((double) out[(size_t) t * stride + H + c] - ref));
         }
     }
-    cudaFree(d_res);
-    cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_res));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     check_err("mhc_stream_mean", max_err, 1e-6);
 }
 
@@ -74,19 +75,19 @@ void test_dspark_ctx_and_swa_attn() {
 
     float *d_kvin = nullptr, *d_nw = nullptr, *d_q = nullptr, *d_bkv = nullptr, *d_sink = nullptr, *d_out = nullptr;
     uint16_t* d_ring = nullptr;
-    cudaMalloc(&d_kvin, kv_in.size() * sizeof(float));
-    cudaMalloc(&d_nw, norm_w.size() * sizeof(float));
-    cudaMalloc(&d_ring, (size_t) win_cap * head_dim * sizeof(uint16_t));
-    cudaMalloc(&d_q, q.size() * sizeof(float));
-    cudaMalloc(&d_bkv, bkv.size() * sizeof(float));
-    cudaMalloc(&d_sink, sink.size() * sizeof(float));
-    cudaMalloc(&d_out, q.size() * sizeof(float));
+    BASALT_GPU_CHECK(cudaMalloc(&d_kvin, kv_in.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_nw, norm_w.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_ring, (size_t) win_cap * head_dim * sizeof(uint16_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_q, q.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_bkv, bkv.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_sink, sink.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_out, q.size() * sizeof(float)));
 
-    cudaMemcpy(d_kvin, kv_in.data(), kv_in.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_nw, norm_w.data(), norm_w.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_q, q.data(), q.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_bkv, bkv.data(), bkv.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_sink, sink.data(), sink.size() * sizeof(float), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(d_kvin, kv_in.data(), kv_in.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_nw, norm_w.data(), norm_w.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_q, q.data(), q.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_bkv, bkv.data(), bkv.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_sink, sink.data(), sink.size() * sizeof(float), cudaMemcpyHostToDevice));
 
     dspark_kv_ctx_store(d_kvin, d_nw, 0, n_ctx, head_dim, win_cap, rms_eps, rt, d_ring, nullptr);
     dspark_swa_block_attn(d_q, d_ring, d_bkv, d_sink, n_ctx, 0, n_block, n_heads, head_dim, win_size, win_cap, d_out,
@@ -94,8 +95,8 @@ void test_dspark_ctx_and_swa_attn() {
 
     std::vector<uint16_t> h_ring((size_t) win_cap * head_dim);
     std::vector<float> h_out(q.size());
-    cudaMemcpy(h_ring.data(), d_ring, h_ring.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_out.data(), d_out, h_out.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h_ring.data(), d_ring, h_ring.size() * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(h_out.data(), d_out, h_out.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
     // FP64 reference for ctx_store (verify last row)
     double ring_err = 0.0;
@@ -162,7 +163,7 @@ void test_dspark_ctx_and_swa_attn() {
     }
     check_err("dspark_swa_block_attn", attn_err, 5e-3);
 
-    cudaFree(d_kvin); cudaFree(d_nw); cudaFree(d_ring); cudaFree(d_q); cudaFree(d_bkv); cudaFree(d_sink); cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kvin)); BASALT_GPU_CHECK_QUIET(cudaFree(d_nw)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ring)); BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_bkv)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sink)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
 }
 
 void test_markov_multimax_argmax_and_conf() {
@@ -193,24 +194,24 @@ void test_markov_multimax_argmax_and_conf() {
 
     float *d_base = nullptr, *d_bias = nullptr, *d_mmr = nullptr, *d_mmt = nullptr, *d_sv = nullptr;
     int32_t *d_si = nullptr, *d_tok = nullptr;
-    cudaMalloc(&d_base, V * sizeof(float));
-    cudaMalloc(&d_bias, V * sizeof(float));
-    cudaMalloc(&d_mmr, 4 * sizeof(float));
-    cudaMalloc(&d_mmt, 4 * sizeof(float));
-    cudaMalloc(&d_sv, 256 * sizeof(float));
-    cudaMalloc(&d_si, 256 * sizeof(int32_t));
-    cudaMalloc(&d_tok, sizeof(int32_t));
-    cudaMemcpy(d_base, base.data(), V * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_bias, bias.data(), V * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mmr, mmr.data(), 4 * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mmt, mmt.data(), 4 * sizeof(float), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_base, V * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_bias, V * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mmr, 4 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mmt, 4 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_sv, 256 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_si, 256 * sizeof(int32_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_tok, sizeof(int32_t)));
+    BASALT_GPU_CHECK(cudaMemcpy(d_base, base.data(), V * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_bias, bias.data(), V * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_mmr, mmr.data(), 4 * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_mmt, mmt.data(), 4 * sizeof(float), cudaMemcpyHostToDevice));
 
     dspark_markov_multimax_argmax(d_base, d_bias, d_mmr, d_mmt, V, d_sv, d_si, d_tok, nullptr);
     int32_t got_tok = -1;
-    cudaMemcpy(&got_tok, d_tok, sizeof(int32_t), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(&got_tok, d_tok, sizeof(int32_t), cudaMemcpyDeviceToHost));
     check_err("dspark_markov_multimax_argmax", std::abs(got_tok - best_i), 0.0);
 
-    cudaFree(d_base); cudaFree(d_bias); cudaFree(d_mmr); cudaFree(d_mmt); cudaFree(d_sv); cudaFree(d_si); cudaFree(d_tok);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_base)); BASALT_GPU_CHECK_QUIET(cudaFree(d_bias)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mmr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mmt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sv)); BASALT_GPU_CHECK_QUIET(cudaFree(d_si)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tok));
 
     // Confidence head test
     std::vector<float> cw(H + R), hc(H), me(R);
@@ -223,20 +224,20 @@ void test_markov_multimax_argmax_and_conf() {
     const double ref_conf = 1.0 / (1.0 + std::exp(-dot));
 
     float *d_cw = nullptr, *d_hc = nullptr, *d_me = nullptr, *d_cf = nullptr;
-    cudaMalloc(&d_cw, cw.size() * sizeof(float));
-    cudaMalloc(&d_hc, hc.size() * sizeof(float));
-    cudaMalloc(&d_me, me.size() * sizeof(float));
-    cudaMalloc(&d_cf, sizeof(float));
-    cudaMemcpy(d_cw, cw.data(), cw.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_hc, hc.data(), hc.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_me, me.data(), me.size() * sizeof(float), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_cw, cw.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_hc, hc.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_me, me.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_cf, sizeof(float)));
+    BASALT_GPU_CHECK(cudaMemcpy(d_cw, cw.data(), cw.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_hc, hc.data(), hc.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_me, me.data(), me.size() * sizeof(float), cudaMemcpyHostToDevice));
 
     dspark_confidence(d_cw, d_hc, d_me, H, R, d_cf, nullptr);
     float got_conf = -1.f;
-    cudaMemcpy(&got_conf, d_cf, sizeof(float), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(&got_conf, d_cf, sizeof(float), cudaMemcpyDeviceToHost));
     check_err("dspark_confidence", std::abs((double) got_conf - ref_conf), 1e-6);
 
-    cudaFree(d_cw); cudaFree(d_hc); cudaFree(d_me); cudaFree(d_cf);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_cw)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hc)); BASALT_GPU_CHECK_QUIET(cudaFree(d_me)); BASALT_GPU_CHECK_QUIET(cudaFree(d_cf));
 }
 
 // The Q8_0 rows the runtime would carry: { fp16 d ; int8 qs[32] } per 32 columns, the ggml rounding (kernels_parity's).
@@ -315,34 +316,34 @@ void test_conf_h_and_fused_markov() {
           *d_cw = nullptr, *d_ch = nullptr;
     void* d_mw2 = nullptr;
     int32_t *d_si = nullptr, *d_tok = nullptr;
-    cudaMalloc(&d_base, V * sizeof(float));
-    cudaMalloc(&d_mw2, mw2_q8.size());
-    cudaMalloc(&d_me, R * sizeof(float));
-    cudaMalloc(&d_mmr, 4 * sizeof(float));
-    cudaMalloc(&d_mmt, 4 * sizeof(float));
-    cudaMalloc(&d_sv, 256 * sizeof(float));
-    cudaMalloc(&d_si, 256 * sizeof(int32_t));
-    cudaMalloc(&d_tok, sizeof(int32_t));
-    cudaMalloc(&d_hcout, hcout.size() * sizeof(float));
-    cudaMalloc(&d_cw, cw.size() * sizeof(float));
-    cudaMalloc(&d_ch, 3 * sizeof(float));
-    cudaMemcpy(d_base, base.data(), V * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mw2, mw2_q8.data(), mw2_q8.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_me, me.data(), R * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mmr, mmr.data(), 4 * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mmt, mmt.data(), 4 * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_hcout, hcout.data(), hcout.size() * sizeof(float), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_cw, cw.data(), cw.size() * sizeof(float), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_base, V * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mw2, mw2_q8.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&d_me, R * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mmr, 4 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mmt, 4 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_sv, 256 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_si, 256 * sizeof(int32_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_tok, sizeof(int32_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_hcout, hcout.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_cw, cw.size() * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMalloc(&d_ch, 3 * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMemcpy(d_base, base.data(), V * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_mw2, mw2_q8.data(), mw2_q8.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_me, me.data(), R * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_mmr, mmr.data(), 4 * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_mmt, mmt.data(), 4 * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_hcout, hcout.data(), hcout.size() * sizeof(float), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_cw, cw.data(), cw.size() * sizeof(float), cudaMemcpyHostToDevice));
 
     dspark_markov_q8_multimax_argmax(d_base, d_mw2, d_me, d_mmr, d_mmt, V, R, d_sv, d_si, d_tok, nullptr);
     int32_t got_tok = -1;
-    cudaMemcpy(&got_tok, d_tok, sizeof(int32_t), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(&got_tok, d_tok, sizeof(int32_t), cudaMemcpyDeviceToHost));
     check_err("dspark_markov_q8_multimax_argmax", std::abs(got_tok - best_i), 0.0);
 
     // the head side of the confidence, for three rows
     dspark_conf_h(d_cw, d_hcout, 3, H, d_ch, nullptr);
     float got_ch[3] = {-1.f, -1.f, -1.f};
-    cudaMemcpy(got_ch, d_ch, sizeof(got_ch), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(got_ch, d_ch, sizeof(got_ch), cudaMemcpyDeviceToHost));
     double ch_err = 0.0;
     for (int i = 0; i < 3; ++i) {
         double dot = 0.0;
@@ -351,8 +352,8 @@ void test_conf_h_and_fused_markov() {
     }
     check_err("dspark_conf_h", ch_err, 1e-5);
 
-    cudaFree(d_base); cudaFree(d_mw2); cudaFree(d_me); cudaFree(d_mmr); cudaFree(d_mmt); cudaFree(d_sv);
-    cudaFree(d_si); cudaFree(d_tok); cudaFree(d_hcout); cudaFree(d_cw); cudaFree(d_ch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_base)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mw2)); BASALT_GPU_CHECK_QUIET(cudaFree(d_me)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mmr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mmt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sv));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_si)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tok)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hcout)); BASALT_GPU_CHECK_QUIET(cudaFree(d_cw)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ch));
 }
 
 }  // namespace

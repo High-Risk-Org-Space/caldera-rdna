@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q8_1_fm.cuh"
 #include "basalt/models/deepseek41/attn.hpp"
 
@@ -62,7 +63,7 @@ void q_latent(const void* x_q8_1, const QPathWeights& w, int n_tokens, float* qr
     if (n_tokens < 1 || n_tokens > kAttnMaxRows) throw std::invalid_argument("q_latent: n_tokens");
     kernels::native_mmvq(w.wq_a_type, w.wq_a, x_q8_1, qr, kAttnEmbd, kAttnQRank, n_tokens, stream);
     rms_norm_rows_kernel<<<n_tokens, 256, 0, (cudaStream_t) stream>>>(qr, w.q_norm, kAttnQRank, w.rms_eps,
-                                                                       static_cast<kernels::Q81Fm*>(qr_q8_1));
+                                                                       static_cast<kernels::Q81Fm*>(qr_q8_1)); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void q_heads(const QPathWeights& w, int n_tokens, const int32_t* pos, const RopeTable& rope, const void* qr_q8_1,

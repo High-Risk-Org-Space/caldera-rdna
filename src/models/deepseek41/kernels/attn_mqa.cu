@@ -22,6 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/models/deepseek41/attn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "basalt/kernels/mqa_chunk.cuh"
 #include "cache_rows.cuh"
@@ -579,16 +580,16 @@ void check_launch(const char* what) {
 int sm_count_dev() {
     static std::atomic<int> cached[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev >= 0 && dev < 64) {
         int s = cached[dev].load(std::memory_order_relaxed);
         if (s > 0) return s;
-        cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev));
         if (s > 0) cached[dev].store(s, std::memory_order_relaxed);
         return s > 0 ? s : 1;
     }
     int s = 0;
-    cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev));
     return s > 0 ? s : 1;
 }
 
@@ -598,7 +599,7 @@ template <class W, class C>
 void launch_partial(const MqaArgs& a, int n_win, int n_total, float* o_part, float* ml, cudaStream_t s) {
     const int sms = sm_count_dev();
     if (n_total * (kAttnHeads / 8) * a.n_tokens <= sms)
-        mqa_partial_kernel<W, C, 8><<<dim3(n_total, kAttnHeads / 8, a.n_tokens), kBlockThreads, 0, s>>>(a, n_win, n_total, o_part, ml);
+        { mqa_partial_kernel<W, C, 8><<<dim3(n_total, kAttnHeads / 8, a.n_tokens), kBlockThreads, 0, s>>>(a, n_win, n_total, o_part, ml); BASALT_GPU_CHECK_LAUNCH(); }
     else
         mqa_partial_kernel<W, C, 16><<<dim3(n_total, kAttnHeads / 16, a.n_tokens), kBlockThreads, 0, s>>>(a, n_win, n_total, o_part,
                                                                                                          ml);
@@ -610,8 +611,8 @@ void launch_partial_batch(const MqaBatchArgs& a, int row0, int tile_rows, int n_
                           float* ml, cudaStream_t s) {
     const int sms = sm_count_dev();
     if (n_total * (kAttnHeads / 8) * tile_rows <= sms)
-        mqa_partial_batch_kernel<W, C, 8><<<dim3(n_total, kAttnHeads / 8, tile_rows), kBlockThreads, 0, s>>>(
-            a, row0, n_win, n_total, o_part, ml);
+        { mqa_partial_batch_kernel<W, C, 8><<<dim3(n_total, kAttnHeads / 8, tile_rows), kBlockThreads, 0, s>>>(
+            a, row0, n_win, n_total, o_part, ml); BASALT_GPU_CHECK_LAUNCH(); }
     else
         mqa_partial_batch_kernel<W, C, 16><<<dim3(n_total, kAttnHeads / 16, tile_rows), kBlockThreads, 0, s>>>(
             a, row0, n_win, n_total, o_part, ml);

@@ -5,6 +5,7 @@
 // same blobs; one expert of the launch takes no rows. Without tails swiglu_split_clamped is the plain clamped SwiGLU
 // (checked against a CPU float reference). Prints microbench lines.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -571,7 +572,7 @@ int main() {
             swiglu_split_clamped(gu.p, h.p, rows, FF, kLimit, s, &tails);
         }), (double) rows * 3 * FF * 4);
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf(v.failures ? "FAILED\n" : "PASS\n");
     return v.failures ? 1 : 0;
 }

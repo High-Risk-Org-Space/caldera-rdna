@@ -4,6 +4,7 @@
 //
 // The stage structure follows llama.cpp's DeepSeek-V4.1 DSpark graph (MIT, Copyright (c) 2023-2026 The ggml authors).
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "models/deepseek41/dspark.hpp"
 
@@ -178,56 +179,56 @@ struct DsparkDrafter::Impl {
     explicit Impl(const DsModel& m) : main(m) {}
     ~Impl() {
         core::OnDevice g(device);
-        if (stage_st) cudaStreamSynchronize(stage_st);
-        if (br_st) cudaStreamSynchronize(br_st);
-        if (st) cudaStreamSynchronize(st);
-        for (void* p : allocs) cudaFree(p);
-        if (h_feat) cudaFreeHost(h_feat);
-        if (h_pos) cudaFreeHost(h_pos);
-        if (ev_staged) cudaEventDestroy(ev_staged);
-        if (ev_free) cudaEventDestroy(ev_free);
-        if (ev_inject) cudaEventDestroy(ev_inject);
-        if (stage_st) cudaStreamDestroy(stage_st);
-        if (h_emb) cudaFreeHost(h_emb);
-        if (h_meta) cudaFreeHost(h_meta);
-        if (h_out) cudaFreeHost(h_out);
-        if (h_conf) cudaFreeHost(h_conf);
-        if (h_draw_meta) cudaFreeHost(h_draw_meta);
-        if (h_q_ids) cudaFreeHost(h_q_ids);
-        if (h_q_p) cudaFreeHost(h_q_p);
-        if (h_emb_b) cudaFreeHost(h_emb_b);
-        if (h_meta_b) cudaFreeHost(h_meta_b);
-        if (h_out_b) cudaFreeHost(h_out_b);
-        if (h_conf_b) cudaFreeHost(h_conf_b);
-        if (h_draw_b) cudaFreeHost(h_draw_b);
-        if (h_q_ids_b) cudaFreeHost(h_q_ids_b);
-        if (h_q_p_b) cudaFreeHost(h_q_p_b);
-        if (ev0) cudaEventDestroy(ev0);
-        if (ev_body) cudaEventDestroy(ev_body);
-        if (ev1) cudaEventDestroy(ev1);
+        if (stage_st) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stage_st));
+        if (br_st) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(br_st));
+        if (st) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(st));
+        for (void* p : allocs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        if (h_feat) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_feat));
+        if (h_pos) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_pos));
+        if (ev_staged) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_staged));
+        if (ev_free) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_free));
+        if (ev_inject) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_inject));
+        if (stage_st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stage_st));
+        if (h_emb) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_emb));
+        if (h_meta) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_meta));
+        if (h_out) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_out));
+        if (h_conf) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_conf));
+        if (h_draw_meta) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_draw_meta));
+        if (h_q_ids) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_q_ids));
+        if (h_q_p) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_q_p));
+        if (h_emb_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_emb_b));
+        if (h_meta_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_meta_b));
+        if (h_out_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_out_b));
+        if (h_conf_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_conf_b));
+        if (h_draw_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_draw_b));
+        if (h_q_ids_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_q_ids_b));
+        if (h_q_p_b) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_q_p_b));
+        if (ev0) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev0));
+        if (ev_body) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_body));
+        if (ev1) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev1));
         for (cudaEvent_t e : ev_br)
-            if (e) cudaEventDestroy(e);
-        if (g_body) cudaGraphExecDestroy(g_body);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (g_body) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g_body));
         for (cudaGraphExec_t e : g_head)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         for (cudaGraphExec_t e : g_head_draw)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         for (int s = 0; s <= kDsparkMaxBatchSlots; ++s) {
             for (cudaGraphExec_t e : g_body_b[s])
-                if (e) cudaGraphExecDestroy(e);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
             for (cudaGraphExec_t e : g_head_b[s])
-                if (e) cudaGraphExecDestroy(e);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
             for (cudaGraphExec_t e : g_head_draw_b[s])
-                if (e) cudaGraphExecDestroy(e);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         }
-        if (br_st) cudaStreamDestroy(br_st);
-        if (st) cudaStreamDestroy(st);
+        if (br_st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(br_st));
+        if (st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     }
 
     bool alloc(void** p, size_t bytes) {
         void* v = nullptr;
         if (cudaMalloc(&v, bytes) != cudaSuccess) return false;
-        cudaMemset(v, 0, bytes);
+        BASALT_GPU_CHECK(cudaMemset(v, 0, bytes));
         allocs.push_back(v);
         *p = v;
         return true;
@@ -286,7 +287,7 @@ struct DsparkDrafter::Impl {
         }
         const int file = reads->file(section.path);
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         const auto queue = [&](uint64_t at, size_t bytes, void* dst) {   // file bytes `at` of the section's data to `dst`
             core::LoadItem it;
             it.file = file;
@@ -530,7 +531,7 @@ struct DsparkDrafter::Impl {
             }
         }
         int least = 0, greatest = 0;
-        cudaDeviceGetStreamPriorityRange(&least, &greatest);
+        BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&least, &greatest));
         if (cudaStreamCreate(&st) != cudaSuccess ||
             cudaStreamCreateWithFlags(&br_st, cudaStreamNonBlocking) != cudaSuccess ||
             cudaEventCreate(&ev0) != cudaSuccess || cudaEventCreate(&ev_body) != cudaSuccess ||
@@ -559,8 +560,8 @@ struct DsparkDrafter::Impl {
         if (w == live) return;
         const size_t ring = (size_t) kWindowSlots * kLatent;
         for (int l = 0; l < kStages; ++l) {
-            cudaMemcpyAsync(store + ((size_t) live * kStages + l) * ring, stage[l].ring, ring * 2, cudaMemcpyDeviceToDevice, st);
-            cudaMemcpyAsync(stage[l].ring, store + ((size_t) w * kStages + l) * ring, ring * 2, cudaMemcpyDeviceToDevice, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(store + ((size_t) live * kStages + l) * ring, stage[l].ring, ring * 2, cudaMemcpyDeviceToDevice, st));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(stage[l].ring, store + ((size_t) w * kStages + l) * ring, ring * 2, cudaMemcpyDeviceToDevice, st));
         }
         live = w;
     }
@@ -582,15 +583,15 @@ struct DsparkDrafter::Impl {
     // Window latents of n <= kInjectRows positions from the staged host features into window `w`'s rings.
     void inject_staged(int w, int n) {
         const size_t ff = (size_t) kN * target_layers.size();
-        cudaMemcpyAsync(feat, h_feat, (size_t) n * ff * 4, cudaMemcpyHostToDevice, st);
-        cudaMemcpyAsync(dpos1, h_pos, (size_t) n * 4, cudaMemcpyHostToDevice, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(feat, h_feat, (size_t) n * ff * 4, cudaMemcpyHostToDevice, st));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dpos1, h_pos, (size_t) n * 4, cudaMemcpyHostToDevice, st));
         uint16_t* const rings[kStages] = {ring_of(w, 0), ring_of(w, 1), ring_of(w, 2)};
         project(feat, dpos1, n, rings, kWindowSlots, st);
     }
 
     static void after(cudaStream_t from, cudaStream_t to, cudaEvent_t ev) {
-        cudaEventRecord(ev, from);
-        cudaStreamWaitEvent(to, ev, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(ev, from));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(to, ev, 0));
     }
 
     // The block's stages: its inputs (the metadata and the anchor's row, read from the mapped staging by a kernel: copy
@@ -691,11 +692,11 @@ struct DsparkDrafter::Impl {
             }
         }
         if (n > 0) after(br_st, st, ev_br[1]);
-        cudaMemcpyAsync(h_out, dtok + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(h_conf, dconf, (size_t) n * 4, cudaMemcpyDeviceToHost, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_out, dtok + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, st));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_conf, dconf, (size_t) n * 4, cudaMemcpyDeviceToHost, st));
         if (draw_stochastic) {
-            cudaMemcpyAsync(h_q_ids, d_q_ids, (size_t) n * kDsparkQMax * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
-            cudaMemcpyAsync(h_q_p, d_q_p, (size_t) n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_q_ids, d_q_ids, (size_t) n * kDsparkQMax * sizeof(int32_t), cudaMemcpyDeviceToHost, st));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_q_p, d_q_p, (size_t) n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st));
         }
     }
 
@@ -832,12 +833,12 @@ struct DsparkDrafter::Impl {
             }
         }
         if (n > 0) after(br_st, st, ev_br[1]);
-        cudaMemcpyAsync(h_out_b, dtok_b, (size_t) S * (kT + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(h_conf_b, dconf, (size_t) S * kT * sizeof(float), cudaMemcpyDeviceToHost, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_out_b, dtok_b, (size_t) S * (kT + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, st));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_conf_b, dconf, (size_t) S * kT * sizeof(float), cudaMemcpyDeviceToHost, st));
         if (draw_stochastic) {
-            cudaMemcpyAsync(h_q_ids_b, d_q_ids, (size_t) total_n * kDsparkQMax * sizeof(int32_t),
-                            cudaMemcpyDeviceToHost, st);
-            cudaMemcpyAsync(h_q_p_b, d_q_p, (size_t) total_n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_q_ids_b, d_q_ids, (size_t) total_n * kDsparkQMax * sizeof(int32_t),
+                            cudaMemcpyDeviceToHost, st));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_q_p_b, d_q_p, (size_t) total_n * kDsparkQMax * sizeof(float), cudaMemcpyDeviceToHost, st));
         }
     }
 
@@ -853,7 +854,7 @@ struct DsparkDrafter::Impl {
             cudaGraph_t g = nullptr;
             const cudaError_t ce = cudaStreamEndCapture(st, &g);
             const cudaError_t ci = ce == cudaSuccess ? cudaGraphInstantiateWithFlags(&exec, g, 0) : ce;
-            if (g) cudaGraphDestroy(g);
+            if (g) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
             if (ci != cudaSuccess) {
                 err = std::string("dspark: graph capture: ") + cudaGetErrorString(ci);
                 return false;
@@ -1046,7 +1047,7 @@ bool DsparkDrafter::commit(int w, int64_t pos0, int n_rows, std::string& err) {
 }
 
 void DsparkDrafter::after_staging(void* stream) {
-    if (p_->staging_used) cudaStreamWaitEvent((cudaStream_t) stream, p_->ev_staged, 0);
+    if (p_->staging_used) BASALT_GPU_CHECK(cudaStreamWaitEvent((cudaStream_t) stream, p_->ev_staged, 0));
 }
 
 bool DsparkDrafter::draft_begin(int w, int32_t anchor, int64_t pos, int n_out, std::string& err,
@@ -1095,12 +1096,12 @@ bool DsparkDrafter::draft_begin(int w, int32_t anchor, int64_t pos, int n_out, s
                 return false;
             }
         }
-        cudaEventRecord(d.ev0, d.st);
+        BASALT_GPU_CHECK(cudaEventRecord(d.ev0, d.st));
         if (!d.launch(d.g_body, [&] { d.run_body(); }, err)) return false;
-        cudaEventRecord(d.ev_body, d.st);
+        BASALT_GPU_CHECK(cudaEventRecord(d.ev_body, d.st));
         cudaGraphExec_t& head_g = stochastic ? d.g_head_draw[n_out] : d.g_head[n_out];
         if (!d.launch(head_g, [&] { d.run_head(n_out, stochastic); }, err)) return false;
-        cudaEventRecord(d.ev1, d.st);
+        BASALT_GPU_CHECK(cudaEventRecord(d.ev1, d.st));
         d.block_live = true;
         d.block_drawn = stochastic;
         d.block_pos = pos;
@@ -1127,8 +1128,8 @@ bool DsparkDrafter::draft_end(DsparkDraft& out, std::string& err) {
         return false;
     }
     float body = 0, all = 0;
-    cudaEventElapsedTime(&body, d.ev0, d.ev_body);
-    cudaEventElapsedTime(&all, d.ev0, d.ev1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&body, d.ev0, d.ev_body));
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&all, d.ev0, d.ev1));
     ++d.blocks;
     d.ms_body += body;
     d.ms_head += all - body;
@@ -1216,7 +1217,7 @@ bool DsparkDrafter::draft_batch(const DsparkBatchItem* items, int count, DsparkD
                     return false;
                 }
             }
-            cudaEventRecord(d.ev0, d.st);
+            BASALT_GPU_CHECK(cudaEventRecord(d.ev0, d.st));
             if (!d.launch(d.g_body_b[S][0], [&] { d.run_body_batch_seg(S, 0); }, err)) return false;
             d.run_mqa_batch(S, 0, items + base);
             if (!d.launch(d.g_body_b[S][1], [&] { d.run_body_batch_seg(S, 1); }, err)) return false;
@@ -1224,18 +1225,18 @@ bool DsparkDrafter::draft_batch(const DsparkBatchItem* items, int count, DsparkD
             if (!d.launch(d.g_body_b[S][2], [&] { d.run_body_batch_seg(S, 2); }, err)) return false;
             d.run_mqa_batch(S, 2, items + base);
             if (!d.launch(d.g_body_b[S][3], [&] { d.run_body_batch_seg(S, 3); }, err)) return false;
-            cudaEventRecord(d.ev_body, d.st);
+            BASALT_GPU_CHECK(cudaEventRecord(d.ev_body, d.st));
             cudaGraphExec_t& head_g = any_stochastic ? d.g_head_draw_b[S][max_n] : d.g_head_b[S][max_n];
             if (!d.launch(head_g, [&] { d.run_head_batch(S, max_n, any_stochastic); }, err)) return false;
-            cudaEventRecord(d.ev1, d.st);
+            BASALT_GPU_CHECK(cudaEventRecord(d.ev1, d.st));
             const cudaError_t se = cudaStreamSynchronize(d.st);
             if (se != cudaSuccess) {
                 err = std::string("dspark draft_batch: ") + cudaGetErrorString(se);
                 return false;
             }
             float body = 0, all = 0;
-            cudaEventElapsedTime(&body, d.ev0, d.ev_body);
-            cudaEventElapsedTime(&all, d.ev0, d.ev1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&body, d.ev0, d.ev_body));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&all, d.ev0, d.ev1));
             d.blocks += S;
             d.ms_body += body;
             d.ms_head += all - body;

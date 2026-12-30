@@ -2,6 +2,7 @@
 // 128 window rows and 512 selected rows, with the sink and the inverse RoPE), the packed cache rows bit for bit against
 // fp32 rows of their values, and the token's independence of the call's width. Prints microbench lines.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/attn.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "test_util.hpp"
@@ -130,7 +131,7 @@ Result run(const Case& c, uint32_t seed, bool bench, const char* name) {
     a.sel = c.n_sel ? dsel.p : nullptr; a.n_sel = c.n_sel; a.comp_limit = dlim.p; a.sinks = dsink.p;
     a.pos = dpos.p; a.rope = rope; a.out = dout.p;
     cudaStream_t s;
-    cudaStreamCreate(&s);
+    BASALT_GPU_CHECK(cudaStreamCreate(&s));
     sparse_mqa(a, dws.p, s);
     dstest::check(cudaStreamSynchronize(s), "run");
     const auto got = dout.down();
@@ -176,7 +177,7 @@ Result run(const Case& c, uint32_t seed, bool bench, const char* name) {
     std::printf("%-26s T=%d sel=%3d win=%3d  max_abs %.2e  rms_rel %.2e  token-independent %s  = fp32 rows %s  bits %016llx\n",
                 name, c.T, c.n_sel, c.win_n[0], e.max_abs, e.rms_rel, same ? "yes" : "NO",
                 tc_path ? "tc" : (same_f32 ? "yes" : "NO"), (unsigned long long) hash);
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     return {e.max_abs, e.rms_rel, same && same_f32};
 }
 
@@ -226,9 +227,9 @@ int main() {
         std::vector<int32_t> pos = {0, 17, 4000, 70000};
         Dev<float> dx(x);
         Dev<int32_t> dp(pos);
-        cudaStream_t s; cudaStreamCreate(&s);
+        cudaStream_t s; BASALT_GPU_CHECK(cudaStreamCreate(&s));
         rope_rows(dx.p, n, 512, 64, dp.p, rope, false, s);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         const auto fw = dx.down();
         std::vector<double> ref(x.begin(), x.end());
         for (int r = 0; r < n; ++r)
@@ -241,7 +242,7 @@ int main() {
             }
         const auto e = dstest::compare(fw, ref, 1e-3);
         rope_rows(dx.p, n, 512, 64, dp.p, rope, true, s);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         const auto back = dx.down();
         const auto e2 = dstest::compare(back, x, 1e-3);
         std::printf("rope fwd max_abs %.2e, fwd+inverse max_abs %.2e\n", e.max_abs, e2.max_abs);
@@ -310,7 +311,7 @@ int main() {
         sparse_mqa_batch(ba, kMaxT, ws8.p, nullptr);
         ba.out = out_b32.p;
         sparse_mqa_batch(ba, 32, ws32.p, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const auto r_ref = out_ref.down(), r_b8 = out_b8.down(), r_b32 = out_b32.down();
         const bool ok8 = std::memcmp(r_ref.data(), r_b8.data(), r_ref.size() * sizeof(float)) == 0;
         const bool ok32 = std::memcmp(r_ref.data(), r_b32.data(), r_ref.size() * sizeof(float)) == 0;

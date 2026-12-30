@@ -1,5 +1,6 @@
 // src/models/deepseek41/prompt_host.cpp - see prompt_host.hpp.
 #include "models/deepseek41/prompt_host.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -34,7 +35,7 @@ uint64_t staged_stride(const ExpertLayer& e) {
 
 PromptHost::~PromptHost() {
     for (void* p : {(void*) ring, (void*) stage[0], (void*) stage[1], (void*) hx, (void*) hrows, (void*) engram_rows})
-        if (p) cudaFreeHost(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     platform::free_aligned(act);
 }
 
@@ -97,7 +98,7 @@ bool PromptHost::open(const DsModel& m, int pieces, int slots, bool vision, std:
 
 bool PromptHost::set_ring(int pieces, std::string& err) {
     if (pieces == ring_pieces) return true;
-    if (ring) cudaFreeHost(ring);
+    if (ring) BASALT_GPU_CHECK_QUIET(cudaFreeHost(ring));
     pinned_ -= (uint64_t) ring_pieces * slot;
     bytes_ -= (uint64_t) ring_pieces * slot;
     ring = nullptr;

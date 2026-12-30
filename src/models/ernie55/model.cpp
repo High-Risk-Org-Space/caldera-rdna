@@ -1,6 +1,7 @@
 // src/models/ernie55/model.cpp - loads an ERNIE-5.5-Flash .basalt pack: dense/attention/mHC weights to GPU 0,
 // BF16 token embeddings to host RAM, output head BF16->Q8_0 on GPU 0, and MXFP4 routed experts via core::ExpertTier.
 #include "models/ernie55/model.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/program/flag_rules.hpp"
@@ -87,13 +88,13 @@ ErnieModel::~ErnieModel() {
     for (auto& [name, t] : dev_) {
         if (!t.ptr) continue;
         core::OnDevice here(t.device);   // the tensor was placed on the card of its layer
-        cudaFree(t.ptr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(t.ptr));
     }
     for (size_t c = 0; c < shared_tier_.size(); ++c) {
         core::OnDevice here(card_device((int) c));   // a card's tier backs its slots on its own device
         shared_tier_[c].tier.reset();
-        if (shared_tier_[c].h_x) cudaFreeHost(shared_tier_[c].h_x);
-        if (shared_tier_[c].h_rows) cudaFreeHost(shared_tier_[c].h_rows);
+        if (shared_tier_[c].h_x) BASALT_GPU_CHECK_QUIET(cudaFreeHost(shared_tier_[c].h_x));
+        if (shared_tier_[c].h_rows) BASALT_GPU_CHECK_QUIET(cudaFreeHost(shared_tier_[c].h_rows));
     }
     if (fd_ >= 0) platform::close_fd(fd_);
 }
@@ -341,7 +342,7 @@ model::Result ErnieModel::plan(const model::LoadRequest& req, core::LoadPlan& re
     std::string err;
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "ernie55: " + err};
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     const Geometry& g = pack_.geo;
 
     desc_.arch = "ernie55";

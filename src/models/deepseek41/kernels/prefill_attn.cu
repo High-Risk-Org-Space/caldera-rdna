@@ -22,6 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/models/deepseek41/prefill_attn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "cache_rows.cuh"
 #include "mqa_tc_helpers.cuh"
@@ -344,9 +345,9 @@ template <bool kPacked>
 void launch_fused(const MqaArgs& a, bool sparse, cudaStream_t s) {
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64 || !attr[dev].load(std::memory_order_acquire)) {
-        cudaFuncSetAttribute(mqa_tc_fused_kernel<kPacked>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kSmemBytes);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(mqa_tc_fused_kernel<kPacked>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kSmemBytes));
         if (dev >= 0 && dev < 64) attr[dev].store(true, std::memory_order_release);
     }
     mqa_tc_fused_kernel<kPacked><<<dim3(kAttnHeads / kBlockHeads, a.n_tokens), kThreads, kSmemBytes, s>>>(a, sparse);

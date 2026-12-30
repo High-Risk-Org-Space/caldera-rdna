@@ -2,6 +2,7 @@
 // random inputs against a double-precision host reference with the cache roundings, the packed window rows against the
 // CPU packing byte for byte, independence from the call width T and the position, and a microbench.
 #include "basalt/models/deepseek41/attn_index.hpp"
+#include "basalt/gpu/check.hpp"
 #include "test_util.hpp"
 
 #include <cuda_fp16.h>
@@ -687,8 +688,8 @@ void test_kv_window_batch(Verdict& v) {
         seg_pos.emplace_back(sp);
         ring_ref.emplace_back((size_t) kWindowSlots * rb);
         ring_bat.emplace_back((size_t) kWindowSlots * rb);
-        cudaMemset(ring_ref.back().p, 0, (size_t) kWindowSlots * rb);
-        cudaMemset(ring_bat.back().p, 0, (size_t) kWindowSlots * rb);
+        BASALT_GPU_CHECK(cudaMemset(ring_ref.back().p, 0, (size_t) kWindowSlots * rb));
+        BASALT_GPU_CHECK(cudaMemset(ring_bat.back().p, 0, (size_t) kWindowSlots * rb));
     }
     Dev<float> draw(raw), dnw(nw), dfreq(freq);
     Dev<int32_t> dqpos(qpos);
@@ -699,7 +700,7 @@ void test_kv_window_batch(Verdict& v) {
         for (int t = 0; t < nr[i]; ++t) kb.row_seg[row0[i] + t] = (uint8_t) i;
     }
     kv_window_batch(draw.p, dnw.p, dqpos.p, R, 1e-20f, dfreq.p, kb, g_fmt, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     bool ok = true;
     for (int i = 0; i < kSegs; ++i) {
         const auto a = ring_ref[i].down(), b = ring_bat[i].down();
