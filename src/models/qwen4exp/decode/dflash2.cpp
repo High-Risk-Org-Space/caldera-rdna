@@ -16,6 +16,7 @@
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
+#include "basalt/models/qwen4exp/decode/draft_step_checks.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 
 #include <algorithm>
@@ -908,6 +909,10 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
         return false;
     }
     if (!has_rings(sess)) { err = "dflash2: a draft for a session without its rings"; return false; }
+    if (!dflash2_draft_args_ok(anchor, pos, c_.block, n_vocab_)) {
+        err = "dflash2: a draft anchor or position out of range";
+        return false;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const int B = c_.block, D1 = B - 1;
     h_meta_[0] = anchor;
@@ -1015,6 +1020,11 @@ bool Dflash2Drafter::draft_batch(const int* sess, const int32_t* anchor, const i
     for (int i = 0; i < count; ++i)
         if (sess[i] < 0 || (size_t) sess[i] >= rings_.size() || !has_rings(sess[i])) {
             err = "dflash2: a draft for a session without its rings";
+            return false;
+        }
+    for (int i = 0; i < count; ++i)
+        if (!dflash2_draft_args_ok(anchor[i], pos[i], c_.block, n_vocab_)) {
+            err = "dflash2: a batch draft anchor or position out of range";
             return false;
         }
     const auto t0 = std::chrono::steady_clock::now();
@@ -1158,6 +1168,11 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
         err = "dflash2: a batch draft past the drafter's rows";
         return false;
     }
+    for (int i = 0; i < count; ++i)
+        if (!dflash2_draft_args_ok(anchor[i], pos[i], B, n_vocab_)) {
+            err = "dflash2: a batch draft anchor or position out of range";
+            return false;
+        }
     // the blocks' tokens (the anchor, then the mask token) and positions, one upload
     int32_t* ht = h_meta_ + (size_t) 4 * B * out0;
     int32_t* hp = ht + RB;

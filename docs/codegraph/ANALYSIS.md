@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25383 function definitions in 2065 source
-files; 37032 call edges resolved to a single definition,
-51986 ambiguous, 54556 external or
+25388 function definitions in 2067 source
+files; 37040 call edges resolved to a single definition,
+51987 ambiguous, 54556 external or
 unresolved. 1826 functions are GPU kernels (`__global__` or launch
-sites); 8001 are test functions.
+sites); 8003 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -25,11 +25,11 @@ can appear twice.
 | Subsystem | Functions | Files | Internal edges | External calls | Test fns |
 |---|---|---|---|---|---|
 | `serve/tests` | 3293 | 133 | 2399 | 8612 | 3293 |
-| `engine/models/qwen4exp` | 3238 | 284 | 4545 | 4940 | 0 |
+| `engine/models/qwen4exp` | 3241 | 285 | 4550 | 4939 | 0 |
 | `engine/kernels` | 2267 | 127 | 1560 | 5272 | 0 |
 | `tools/convert` | 1459 | 76 | 1552 | 6231 | 750 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2017 | 261 |
-| `tests/models` | 1146 | 149 | 55 | 3743 | 1146 |
+| `tests/models` | 1148 | 150 | 55 | 3745 | 1148 |
 | `engine/core` | 1114 | 81 | 1020 | 938 | 0 |
 | `engine/program` | 961 | 73 | 1550 | 1311 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1688 | 167 |
@@ -43,7 +43,7 @@ can appear twice.
 | `engine/models/ernie55` | 493 | 22 | 680 | 1262 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
 | `engine/vision` | 421 | 18 | 198 | 723 | 0 |
-| `tests/core` | 419 | 53 | 32 | 762 | 419 |
+| `tests/core` | 419 | 53 | 32 | 761 | 419 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
@@ -103,7 +103,7 @@ the engine layout.
 | From | To | Edges |
 |---|---|---|
 | `tests/kernels` | `engine/kernels` | 674 |
-| `tests/models` | `engine/models/qwen4exp` | 619 |
+| `tests/models` | `engine/models/qwen4exp` | 622 |
 | `engine/models/qwen4exp` | `engine/kernels` | 583 |
 | `engine/models/qwen4exp` | `engine/core` | 531 |
 | `tools/convert` | `engine/core` | 520 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=74, entry-point=488, filesystem=1052, gpu-kernel=1826, network=381, parser=874, subprocess=187, test=8001, vendored=32.
+Tag counts across all functions: auth=74, entry-point=489, filesystem=1052, gpu-kernel=1826, network=381, parser=874, subprocess=187, test=8003, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 488 |
-| `check` | 222 |
+| `main` | 489 |
+| `check` | 223 |
 | `__init__` | 211 |
 | `setUp` | 98 |
 | `run` | 97 |

@@ -1,6 +1,7 @@
 // src/models/qwen4exp/kernels/dec_moe_vram.cu - the VRAM share's pair kernels and their launch (see dec_moe_vram.hpp), on dec_moe.cuh's device code.
 #include "dec_moe_prelude.cuh"
 #include "dec_moe_vram.hpp"
+#include "basalt/models/qwen4exp/decode/draft_step_checks.hpp"
 
 namespace basalt::kernels {
 
@@ -10,14 +11,17 @@ void dm_vram_launch(F kernel, int blocks, void* stream, const DmPlan* plan, cons
                     float* gate, float* up, float* out, unsigned int* sync) {
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
     int dev = 0, coop = 0;
-    (void) cudaGetDevice(&dev);
-    (void) cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, dev);
+    const bool query_ok = cudaGetDevice(&dev) == cudaSuccess &&
+                          cudaDeviceGetAttribute(&coop, cudaDevAttrCooperativeLaunch, dev) == cudaSuccess;
+    if (basalt::core::coop_launch_decision(query_ok, coop) != basalt::core::CoopLaunch::Cooperative) {
+        // never fall back to an ordinary launch: non-resident blocks would never run while resident
+        // blocks spin waiting on their gate/up items (deadlock, not an error)
+        basalt::log::error("basalt", "dec_moe_vram: cooperative launch unsupported or unproven on this device; refusing");
+        std::exit(1);
+    }
     void* params[] = {&plan, &xq, &L, &gate, &up, &out, &sync};
-    const cudaError_t e = coop
-        ? cudaLaunchCooperativeKernel((const void*) kernel, dim3((unsigned) blocks), dim3(kDmThreads),
-                                      params, 0, (cudaStream_t) stream)
-        : cudaLaunchKernel((const void*) kernel, dim3((unsigned) blocks), dim3(kDmThreads),
-                           params, 0, (cudaStream_t) stream);
+    const cudaError_t e = cudaLaunchCooperativeKernel((const void*) kernel, dim3((unsigned) blocks),
+                                                      dim3(kDmThreads), params, 0, (cudaStream_t) stream);
 #else
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = dim3((unsigned) blocks);

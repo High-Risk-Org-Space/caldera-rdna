@@ -1,6 +1,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/core/spin_wait.hpp"
+#include "basalt/models/qwen4exp/decode/draft_step_checks.hpp"
 #include "basalt/platform/compiler.hpp"
 
 namespace basalt::core {
@@ -120,8 +121,16 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                 basalt::platform::load_fence();   // the token was seen: its probability is read after it
             };
             wait_step(0);
+            if (mtp_step_outcome(0, cond, ((volatile int32_t*) h_out_)[0]) == MtpStep::Fail) {
+                // the graph ended without writing step 0: the -1 sentinel is not a draft token
+                const cudaError_t se = cudaStreamSynchronize(cs_);
+                cs_busy_ = se != cudaSuccess;
+                err = se != cudaSuccess ? std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError())
+                                        : "mtp draft: step 0 ended without a draft token";
+                return false;
+            }
             // every draft arrived: the graph's kernels are done, only its skipped steps' conditional nodes remain
-            bool arrived = cond && ((volatile int32_t*) h_out_)[0] >= 0;
+            bool arrived = cond;
             drafts[0] = ((volatile int32_t*) h_out_)[0];
             float pr[kMtpChainMax];
             float pj = ((volatile float*) h_prob_)[0];
@@ -144,9 +153,17 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                 }
                 prefetch_ple(drafts[j - 1]);
                 wait_step(j);
-                if (cond && ((volatile int32_t*) h_out_)[j] < 0) {   // the graph ended without it: the sync says why
+                const MtpStep step = mtp_step_outcome(j, cond, ((volatile int32_t*) h_out_)[j]);
+                if (step == MtpStep::Truncate) {   // the conditional graph skipped it: the sync below says why
                     arrived = false;
                     break;
+                }
+                if (step == MtpStep::Fail) {   // a launched step ended without writing: never return the -1 sentinel
+                    const cudaError_t se = cudaStreamSynchronize(cs_);
+                    cs_busy_ = se != cudaSuccess;
+                    err = se != cudaSuccess ? std::string("mtp draft step: ") + cudaGetErrorString(cudaGetLastError())
+                                            : "mtp draft step: ended without a draft token";
+                    return false;
                 }
                 drafts[j] = ((volatile int32_t*) h_out_)[j];
                 pj = ((volatile float*) h_prob_)[j];
