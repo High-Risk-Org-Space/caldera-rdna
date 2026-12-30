@@ -2,6 +2,7 @@
 // memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
 // many as the rest of it holds and the others in RAM.
 #include "models/gemma4/model.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "models/gemma4/experts.hpp"
 #include "models/gemma4/prompt.hpp"
@@ -173,10 +174,10 @@ bool Gemma4Model::open_tier(const model::LoadRequest& req, uint64_t need, uint64
 Gemma4Model::~Gemma4Model() {
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
-    if (clear_stream_) cudaStreamDestroy(clear_stream_);
-    if (tier_rows_) cudaFreeHost(tier_rows_);
-    for (void* p : dev_) cudaFree(p);
-    if (embd_host_) cudaFreeHost(embd_host_);
+    if (clear_stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(clear_stream_));
+    if (tier_rows_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(tier_rows_));
+    for (void* p : dev_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (embd_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_host_));
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -249,7 +250,7 @@ model::Result Gemma4Model::plan(const model::LoadRequest& req, core::LoadPlan& r
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "gemma4: " + err};
     flags_ = req;
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     kv_ = req.kv == "fp8" ? KvType::F8 : KvType::F16;
     const Geometry& g = pack_.geo;
     desc_.arch = "gemma4";
@@ -488,7 +489,7 @@ model::Result Gemma4Model::attach(const model::LoadRequest& req, std::vector<std
     }
     if (pooled_) {
         int lo = 0, hi = 0;
-        cudaDeviceGetStreamPriorityRange(&lo, &hi);
+        BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
         if (cudaStreamCreateWithPriority(&clear_stream_, cudaStreamNonBlocking, hi) != cudaSuccess)
             return {model::Status::Error, "gemma4: cannot create a stream"};
     }

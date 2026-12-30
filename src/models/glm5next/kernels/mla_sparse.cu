@@ -7,6 +7,7 @@
 // The merge of the per-chunk (max, sum-of-weights, weighted-latent) partials is written here directly (it is short) with
 // no attention sink and no inverse RoPE, matching the chunk stage's partials so the double-precision reference agrees.
 #include "models/glm5next/kernels/mla_sparse.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/mqa_chunk.cuh"
 
@@ -123,12 +124,12 @@ void mla_sparse(const float* q_abs, const float* latent, const int32_t* ids, con
     float* o_part = workspace;
     float* ml = workspace + (size_t) n_tokens * n_head * n_chunks * mqa::kLatent;
     if (n_head % 16 == 0)
-        mla_partial_kernel<16><<<dim3(n_chunks, n_head / 16, n_tokens), mqa::kThreads, 0, stream>>>(
-            q_abs, latent, ids, cache_len, scale, n_head, n_sel, n_chunks, o_part, ml);
+        { mla_partial_kernel<16><<<dim3(n_chunks, n_head / 16, n_tokens), mqa::kThreads, 0, stream>>>(
+            q_abs, latent, ids, cache_len, scale, n_head, n_sel, n_chunks, o_part, ml); BASALT_GPU_CHECK_LAUNCH(); }
     else
-        mla_partial_kernel<8><<<dim3(n_chunks, n_head / 8, n_tokens), mqa::kThreads, 0, stream>>>(
-            q_abs, latent, ids, cache_len, scale, n_head, n_sel, n_chunks, o_part, ml);
-    mla_merge_kernel<<<dim3(n_head, n_tokens), mqa::kLatent / 2, 0, stream>>>(o_part, ml, n_chunks, n_head, out);
+        { mla_partial_kernel<8><<<dim3(n_chunks, n_head / 8, n_tokens), mqa::kThreads, 0, stream>>>(
+            q_abs, latent, ids, cache_len, scale, n_head, n_sel, n_chunks, o_part, ml); BASALT_GPU_CHECK_LAUNCH(); }
+    mla_merge_kernel<<<dim3(n_head, n_tokens), mqa::kLatent / 2, 0, stream>>>(o_part, ml, n_chunks, n_head, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

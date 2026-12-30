@@ -2,6 +2,7 @@
 // (every cache's of a position side by side in one range) backed as the conversation grows, its state (one fixed region)
 // with its first position; and the conversation's running state and cells for checkpoints and swap preemption.
 #include "models/mistral5/experts.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
 
@@ -126,7 +127,7 @@ uint64_t Session::kv_room_wanted(int64_t positions) {
 void Session::kv_trim(int64_t positions) {
     positions = std::max<int64_t>(positions, 0);
     if (positions >= backed_) return;
-    cudaStreamSynchronize(stream_);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
     pk_.trim(positions, m_.kv_pool());
     backed_ = positions;
     if (positions == 0) stale_ = false;   // the conversation left the card: the next starts at 0 or is restored
@@ -137,7 +138,7 @@ void Session::kv_room_take() {
     core::ExpertTier* const t = m_.tier();
     if (!t || !m_.experts() || t->closed_wanted(0) == 0) return;
     const core::OnDevice on(m_.device());
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     std::string e;
     if (!take_back(e)) basalt::log::warn("basalt mistral5", "VRAM expert tier stays closed: %s", e.c_str());
 }

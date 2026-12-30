@@ -1,5 +1,6 @@
 // src/models/museglimmer/split_blas.cpp - see split_blas.hpp.
 #include "models/museglimmer/split_blas.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 
@@ -48,7 +49,7 @@ Shape& shape_of(int main, int64_t N, int64_t T, int64_t K, int64_t ldy, size_t w
     int got = 0;
     ok = ok && cublasLtMatmulAlgoGetHeuristic(g_main_lt, s.op, s.a, s.b, s.c, s.c, pref, 1, &r, &got) == CUBLAS_STATUS_SUCCESS &&
          got > 0 && r.state == CUBLAS_STATUS_SUCCESS;
-    if (pref) cublasLtMatmulPreferenceDestroy(pref);
+    if (pref) { BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     if (ok) {
         s.algo = r.algo;
         s.ws = r.workspaceSize;
@@ -61,12 +62,12 @@ Shape& shape_of(int main, int64_t N, int64_t T, int64_t K, int64_t ldy, size_t w
 }  // namespace
 
 MainCardBlas::~MainCardBlas() {
-    if (lt_) (void) cublasLtDestroy((cublasLtHandle_t) lt_);
+    if (lt_) { BASALT_GPU_IGNORE(cublasLtDestroy((cublasLtHandle_t) lt_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
 }
 
 bool MainCardBlas::init(int main, std::string& err) {
     main_ = main;
-    (void) cudaGetDevice(&dev_);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev_));
     cublasLtHandle_t h = nullptr;
     if (cublasLtCreate(&h) != CUBLAS_STATUS_SUCCESS) {
         err = "cannot open BLASLt for the prompt path";

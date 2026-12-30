@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "kernel_test.hpp"
 
 #include <atomic>
@@ -63,7 +64,7 @@ inline bool test_moe_ring() {
         auto* ds = dev(selected);
         for (int offset : {0, 1}) {
             std::vector<float> want(pairs * W + 1, -2.f);
-            cudaMemcpy(out, want.data(), want.size() * sizeof(float), cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(out, want.data(), want.size() * sizeof(float), cudaMemcpyHostToDevice));
             for (int i = 0; i < pairs; ++i)
                 if (selected[i]) std::copy_n(h->x + i * W + offset, W, want.data() + i * W + offset);
             done.store(64, std::memory_order_release);
@@ -80,7 +81,7 @@ inline bool test_moe_ring() {
             auto got = host(out, want.size());
             ok &= std::memcmp(got.data(), want.data(), want.size() * sizeof(float)) == 0;
         }
-        cudaFree(ds);
+        BASALT_GPU_CHECK_QUIET(cudaFree(ds));
     }
     // Abort releases the unanswered visit. A later visit must leave the payload and the unanswered ticket alone.
     publish(4, 3, 0);
@@ -90,7 +91,7 @@ inline bool test_moe_ring() {
     publish(4, 5, R);
     ok &= cudaDeviceSynchronize() == cudaSuccess && ticket.load() == 65 && ring.load() == (1u | 3u << 8 | 4u << 16);
     ok &= std::equal(h->ids, h->ids + 4 * K, ids.data()) && std::equal(h->x, h->x + W, x.data());
-    cudaFree(out), cudaFree(seq), cudaFree(tab), cudaFree(di), cudaFree(dx), cudaFreeHost(h);
+    BASALT_GPU_CHECK_QUIET(cudaFree(out)), BASALT_GPU_CHECK_QUIET(cudaFree(seq)), BASALT_GPU_CHECK_QUIET(cudaFree(tab)), BASALT_GPU_CHECK_QUIET(cudaFree(di)), BASALT_GPU_CHECK_QUIET(cudaFree(dx)), BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     return ok;
 }
 

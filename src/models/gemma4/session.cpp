@@ -7,6 +7,7 @@
 // only sizes their grid. A batch window (docs/architecture/batching.md) is the same forward over several sessions' rows, each
 // segment's attention reading and writing its own session's caches.
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_map.hpp"
 #include "basalt/core/graph.hpp"
@@ -81,7 +82,7 @@ struct Shared {
     std::vector<void*> bufs;
     ~Shared() {
         if (owner) owner->set_prompt(nullptr);
-        for (void* p : bufs) cudaFree(p);
+        for (void* p : bufs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     bool init(const Gemma4Model& m, int rows, bool main, std::string& err) {
         R = rows;
@@ -171,13 +172,13 @@ class Session final : public model::BatchSession {
 public:
     explicit Session(Gemma4Model& m) : m_(m), g_(m.geo()) {}
     ~Session() override {
-        if (stream_) cudaStreamSynchronize(stream_);
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
         graphs_.clear();
-        for (void* p : bufs_) cudaFree(p);
-        for (void* p : pinned_) cudaFreeHost(p);
+        for (void* p : bufs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         for (cudaEvent_t e : stage_ev_)
-            if (e) cudaEventDestroy(e);
-        if (stream_) cudaStreamDestroy(stream_);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
     }
 
     bool init(std::string& err) {
@@ -367,11 +368,11 @@ protected:
         win_pos_ = r.pos;
         win_rows_ = r.n_tokens;
         if (tap_)
-            cudaMemcpyAsync(tap_, sh_->xn + (size_t) sg.row0 * g_.n_embd, (size_t) sg.rows * g_.n_embd * 4, cudaMemcpyDeviceToDevice,
-                            v.stream);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(tap_, sh_->xn + (size_t) sg.row0 * g_.n_embd, (size_t) sg.rows * g_.n_embd * 4, cudaMemcpyDeviceToDevice,
+                            v.stream));
         if (h == 0) return;
-        cudaMemcpyAsync(logits_, sh_->blog + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream);
-        if (r.logits) cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(logits_, sh_->blog + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream));
+        if (r.logits) BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream));
     }
     const int32_t* batch_draw(const model::BatchView& v, int i, std::string& err) override {
         return draw(v.reqs[i], 0, v.head[i], err, v.stream);
@@ -393,7 +394,7 @@ public:
         stale_ = true;   // until the rows are in (an error or an exception leaves it set)
         std::string err;
         const cudaStream_t ps = r.beside ? sh_->prompt.beside_stream() : stream_;
-        if (r.beside) cudaStreamSynchronize(stream_);   // after the session's own work
+        if (r.beside) BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));   // after the session's own work
         int windows = 0;
         for (int t0 = 0; t0 < r.n_tokens;) {
             if (r.stop && r.stop()) break;
@@ -434,7 +435,7 @@ public:
             }
             t0 += n;
             if (r.progress && (n > kRows || windows % 64 == 0 || t0 == r.n_tokens)) {
-                cudaStreamSynchronize(stream_);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
                 r.progress(t0);
             }
         }
@@ -512,7 +513,7 @@ public:
         if (row0 < 0 || n < 1 || row0 + n > head_rows_) return {model::Status::Error, "gemma4: the session keeps the last window's logits only"};
         float* d_out = lp_ + bk::row_logprobs_scratch_floats(n, g_.n_vocab);
         int32_t* d_pick = pick_ + 16;
-        cudaMemcpyAsync(d_pick, picks, (size_t) n * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_pick, picks, (size_t) n * 4, cudaMemcpyHostToDevice, stream_));
         bk::row_logprobs(logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, d_pick, top, d_out, lp_, stream_);
         if (cudaMemcpyAsync(out, d_out, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_) != cudaSuccess ||
             cudaStreamSynchronize(stream_) != cudaSuccess)
@@ -578,9 +579,9 @@ public:
         ds_.io_h[0] = (int32_t) pos;
         ds_.io_h[1] = (int32_t) pos - 1;
         ds_.io_h[2] = anchor;
-        cudaMemcpyAsync(ds_.io, ds_.io_h, 3 * 4, cudaMemcpyHostToDevice, stream_);
-        cudaMemcpyAsync(ds_.in + g_.n_embd, tap_ + (size_t) (pos - 1 - win_pos_) * g_.n_embd, (size_t) g_.n_embd * 4,
-                        cudaMemcpyDeviceToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.io, ds_.io_h, 3 * 4, cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.in + g_.n_embd, tap_ + (size_t) (pos - 1 - win_pos_) * g_.n_embd, (size_t) g_.n_embd * 4,
+                        cudaMemcpyDeviceToDevice, stream_));
         std::string err;
         try {
             auto it = ds_.graphs.find(n);
@@ -598,8 +599,8 @@ public:
         } catch (const std::exception& e) {
             return {model::Status::Error, std::string("gemma4: the drafter: ") + e.what()};
         }
-        cudaMemcpyAsync(ds_.io_h + 3, ds_.io + 3, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
-        cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.io_h + 3, ds_.io + 3, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_));
         ds_.pending = n;
         return {};
     }
@@ -691,7 +692,7 @@ public:
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override {
         if (stale_) return stale();
         if (positions < 0 || positions > m_.context()) return {model::Status::Error, "gemma4: positions past the context"};
-        cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         kv.clear();
         for (int l = 0; l < g_.n_layers; ++l) {
             if (g_.swa[(size_t) l]) continue;
@@ -721,7 +722,7 @@ public:
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override {
         if (positions < 0 || positions > m_.context()) return {model::Status::Error, "gemma4: positions past the context"};
         if (model::Result b = kv_back(positions); !b.ok()) return b;
-        cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         size_t i = 0;
         for (int l = 0; l < g_.n_layers; ++l) {
             if (g_.swa[(size_t) l]) continue;
@@ -756,7 +757,7 @@ public:
     void kv_trim(int64_t positions) override {
         if (pooled_.empty()) return;
         if (positions <= 0) {
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
             graphs_.clear();
             direct_.clear();
             ds_.graphs.clear();
@@ -834,8 +835,8 @@ private:
             io[R + i] = positions ? positions[i] : (int32_t) (pos0 + i);
             last = std::max<int64_t>(last, io[R + i]);
         }
-        cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_);
-        cudaEventRecord(stage_ev_[slot], stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaEventRecord(stage_ev_[slot], stream_));
         return full_keys_of(last);
     }
 
@@ -1007,7 +1008,7 @@ private:
             }
             ffn_end(fe, rows, E, stream_);
         }
-        if (tap) cudaMemcpyAsync(tap, x.xn, (size_t) rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+        if (tap) BASALT_GPU_CHECK(cudaMemcpyAsync(tap, x.xn, (size_t) rows * E * 4, cudaMemcpyDeviceToDevice, stream_));
         if (head <= 0) return;
         wg::pack(x.xn + (size_t) (rows - head) * E, E, E, head, x.act, stream_);
         {
@@ -1148,7 +1149,7 @@ private:
                 }
                 d_hist_len_ = n;
             }
-            cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice, st));
         }
         sampling_ = sp;
         bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);

@@ -2,6 +2,7 @@
 // norms' BF16 weights made fp32 factors, the context sized from what the weights leave, the sessions' caches from the KV
 // pool.
 #include "models/museglimmer/model.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "models/museglimmer/drafter.hpp"
 #include "models/museglimmer/prompt.hpp"
@@ -156,12 +157,12 @@ MuseGlimmerModel::MuseGlimmerModel() = default;
 
 MuseGlimmerModel::~MuseGlimmerModel() {
     for (cudaStream_t s : clear_streams_)
-        if (s) cudaStreamDestroy(s);
+        if (s) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     for (const auto& [d, p] : dev_) {
         const core::OnDevice on(d);
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
-    if (embd_host_) cudaFreeHost(embd_host_);
+    if (embd_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_host_));
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -330,7 +331,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
     flags_ = req;
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     load_dev_ = device_;
     kv_ = kv_type_of(req.kv);
     const Geometry& g = pack_.geo;
@@ -487,7 +488,7 @@ model::Result MuseGlimmerModel::attach(const model::LoadRequest& req, std::vecto
     for (int c = 0; c < cards; ++c) {
         const core::OnDevice on(device_of(c));
         int lo = 0, hi = 0;
-        cudaDeviceGetStreamPriorityRange(&lo, &hi);
+        BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
         if (cudaStreamCreateWithPriority(&clear_streams_[(size_t) c], cudaStreamNonBlocking, hi) != cudaSuccess)
             return {model::Status::Error, "museglimmer: cannot create a stream"};
     }

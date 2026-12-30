@@ -1,5 +1,6 @@
 // src/models/mistral5/session_prompt.cpp - a Mistral 5 session's prompt: its chunks, a picture's encoding and its rows.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -48,7 +49,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             prompt_->use(s);
             prompt_->stage(tokens ? tokens + (size_t) s * R : nullptr, n_of(s), at(s), stream_);
             if (embeds) {
-                cudaMemcpyAsync(w.hn, embeds + (size_t) s * R * E, (size_t) n_of(s) * E * 4, cudaMemcpyHostToDevice, stream_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(w.hn, embeds + (size_t) s * R * E, (size_t) n_of(s) * E * 4, cudaMemcpyHostToDevice, stream_));
                 replicate_streams(w.hn, n_of(s), E, w.streams, stream_);
             } else {
                 embed_streams(m_.embedding(), w.io, n_of(s), E, w.streams, stream_);
@@ -62,7 +63,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             // (it is idle for the time the next launches take). A stopped pass leaves the session stale, as a stop between
             // passes does: nothing continues from it.
             if (stop_ && *stop_ && bi > 0 && bi % kStopEvery == 0) {
-                cudaStreamSynchronize(stream_);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
                 if ((*stop_)()) {
                     stopped = true;
                     break;
@@ -76,7 +77,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
         }
         prompt_->hold(false);
         if (stopped) {
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
             prompt_->use(0);
             rows = 0;
             return true;
@@ -94,11 +95,11 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             std::vector<int32_t> next((size_t) n);
             for (int i = 0; i < n; ++i) next[(size_t) i] = tk ? tk[i] : g_.img_token;
             if (p0 > 0 && mtp_next_ == p0 - 1) {   // the row before: its state is h_last_
-                cudaMemcpyAsync(ds_.w.hn, h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.w.hn, h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_));
                 if (!mtp_history(w_, p0 - 1, 1, next.data(), ds_.w.hn, err)) return false;
             }
             if (n > 1 && !mtp_history(w, p0, n - 1, next.data() + 1, w.hn, err)) return false;
-            cudaMemcpyAsync(h_last_, w.hn + (size_t) (n - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_last_, w.hn + (size_t) (n - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_));
             mtp_next_ = p0 + n - 1;
         }
         prompt_->use(0);
@@ -177,7 +178,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         t0 += n;
         done = t0;
         if (r.progress && (n > kRows || t0 % (64 * kRows) == 0 || t0 == r.n_tokens)) {
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
             r.progress(t0);
         }
     }

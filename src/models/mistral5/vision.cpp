@@ -2,6 +2,7 @@
 // and the image encoder on the card, its products on cuBLAS (BF16 in, fp32 out), its weights streamed a layer at a time
 // from page-locked RAM.
 #include "models/mistral5/vision.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
@@ -136,7 +137,7 @@ struct ImageEncoder::Impl {
     uint64_t host_bytes = 0;
 
     ~Impl() {
-        if (host) cudaFreeHost(host);
+        if (host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(host));
     }
     int max_patches() const {
         const int side = (image - 1) / kCell + 1;
@@ -339,9 +340,9 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
     ok = ok && blas_ok(cublasCreate(&blas), "cublasCreate", err);
     if (ok) {
         r = m.carve(base, n);
-        cublasSetStream(blas, s);
-        cublasSetWorkspace(blas, r.ws, kCublasWorkspace);
-        cublasSetMathMode(blas, CUBLAS_DEFAULT_MATH);
+        BASALT_BLAS_CHECK(cublasSetStream(blas, s));
+        BASALT_BLAS_CHECK(cublasSetWorkspace(blas, r.ws, kCublasWorkspace));
+        BASALT_BLAS_CHECK(cublasSetMathMode(blas, CUBLAS_DEFAULT_MATH));
     }
     const float one = 1.f, zero = 0.f;
     // Y[rows][out] (+)= X[rows][in] . Wt[out][in]^T; X, Wt of type `in_t`, Y of type `out_t`
@@ -354,10 +355,10 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
     const uint8_t* host_layers = m.host + m.g_bytes;
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int b = l & 1;
-        if (l >= 2) cudaStreamWaitEvent(cs, freed[b], 0);
+        if (l >= 2) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, freed[b], 0));
         ok = ok && cuda_ok(cudaMemcpyAsync(r.layer[b], host_layers + (uint64_t) l * m.ls.bytes, m.ls.bytes,
                                            cudaMemcpyHostToDevice, cs), "streaming a layer", err);
-        cudaEventRecord(ready[b], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ready[b], cs));
     };
     try {
         if (ok) {
@@ -377,7 +378,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
         }
         for (int l = 0; ok && l < m.layers; ++l) {
             const int b = l & 1;
-            cudaStreamWaitEvent(s, ready[b], 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(s, ready[b], 0));
             const uint8_t* L = r.layer[b];
             const uint16_t* qkv_w = (const uint16_t*) (L + m.ls.qkv);
             float* qkv = (float*) r.big;
@@ -413,7 +414,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                 v_swiglu(gu, rc, F, act, s);
                 if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, CUDA_R_16BF, CUDA_R_32F, true)) break;
             }
-            cudaEventRecord(freed[b], s);
+            BASALT_GPU_CHECK(cudaEventRecord(freed[b], s));
             if (ok && l + 2 < m.layers) fetch(l + 2);
         }
         if (ok) {
@@ -434,16 +435,16 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
         err = e.what();
         ok = false;
     }
-    if (s) cudaStreamSynchronize(s);
-    if (cs) cudaStreamSynchronize(cs);
-    if (blas) cublasDestroy(blas);
+    if (s) BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+    if (cs) BASALT_GPU_CHECK(cudaStreamSynchronize(cs));
+    if (blas) { BASALT_GPU_IGNORE(cublasDestroy(blas), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     for (int i = 0; i < 2; ++i) {
-        if (ready[i]) cudaEventDestroy(ready[i]);
-        if (freed[i]) cudaEventDestroy(freed[i]);
+        if (ready[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ready[i]));
+        if (freed[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(freed[i]));
     }
-    if (s) cudaStreamDestroy(s);
-    if (cs) cudaStreamDestroy(cs);
-    if (base) cudaFree(base);
+    if (s) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+    if (cs) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
+    if (base) BASALT_GPU_CHECK_QUIET(cudaFree(base));
     return ok;
 }
 

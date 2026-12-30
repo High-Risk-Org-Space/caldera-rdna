@@ -4,6 +4,7 @@
 // the attention's split set by the rings' cells alone), so its drafts are its solo drafts; a pass of one block is
 // draft_begin, which also walks the block's best-first tree for a solo window (tree_window).
 #include "models/museglimmer/drafter.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/museglimmer/session_internal.hpp"
 
 namespace basalt::models::museglimmer {
@@ -48,7 +49,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
     const cudaStream_t s = ss[act[0]]->stream_;
     for (size_t a = 1; a < act.size(); ++a)
         if (cudaStreamSynchronize(ss[act[a]]->stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: a session's stream failed"};
-    cudaStreamWaitEvent(s, sh.draft_done, 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(s, sh.draft_done, 0));
     const int per = std::max(1, std::min(sh.R / B, kernels::kWindowSegsMax));
     for (size_t a0 = 0; a0 < act.size(); a0 += (size_t) per) {
         const int S = (int) std::min<size_t>((size_t) per, act.size() - a0), R = S * B;
@@ -60,8 +61,8 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
             r0[k + 1] = r0[k] + B;
             ds.tok_h[0] = anchors[i];
             for (int t = 1; t < B; ++t) ds.tok_h[t] = dg.mask_id;
-            cudaMemcpyAsync(d.tok + r0[k], ds.tok_h, (size_t) B * 4, cudaMemcpyHostToDevice, s);
-            cudaMemcpyAsync(ds.anchor, ds.tok_h, 4, cudaMemcpyHostToDevice, s);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(d.tok + r0[k], ds.tok_h, (size_t) B * 4, cudaMemcpyHostToDevice, s));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(ds.anchor, ds.tok_h, 4, cudaMemcpyHostToDevice, s));
             upload_positions(ds.pos_h, d.bpos + (size_t) r0[k] * 3, B, pos[i], s);
             seg[k] = {ds.dk.data(), ds.dv.data(), pos[i], B, ds.cells, ds.from, nullptr};
         }
@@ -90,7 +91,7 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
             const float* rows = d.x + E;
             if (S > 1) {
                 for (int k = 0; k < S; ++k)
-                    cudaMemcpyAsync(d.tmp + (size_t) h0[k] * E, d.x + (size_t) (r0[k] + 1) * E, (size_t) kd[k] * E * 4, cudaMemcpyDeviceToDevice, s);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d.tmp + (size_t) h0[k] * E, d.x + (size_t) (r0[k] + 1) * E, (size_t) kd[k] * E * 4, cudaMemcpyDeviceToDevice, s));
                 rows = d.tmp;
             }
             wg::norm_pack(rows, w.norm, dg.eps, E, Rh, d.act, nullptr, s);
@@ -119,15 +120,15 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                 // all computed first), the candidates' best-first tree for a solo window (tree_window) walked beside the
                 // path on the tree's stream (a batch window takes the path)
                 bk::row_logprobs(d.hraw, B - 1, V, d.tok + 1, dg.top_k, d.lp, d.lp_scratch, s, m_.head().rows);
-                cudaEventRecord(ds.tree_go, s);
-                cudaStreamWaitEvent(ds.tree_stream, ds.tree_go, 0);
+                BASALT_GPU_CHECK(cudaEventRecord(ds.tree_go, s));
+                BASALT_GPU_CHECK(cudaStreamWaitEvent(ds.tree_stream, ds.tree_go, 0));
                 bk::candidate_tree(d.lp, bk::kLogprobStride, dg.top_k, d.sel, w.pred, w.succ, dg.rank, ds.anchor, B - 1,
                                    std::min(B, kTreeNodes), ds.tree, ds.tree_stream, ds.tree_scale, ds.tree_scale + kTreeNodes);
-                cudaMemcpyAsync(ds.tree_h, ds.tree, sizeof(bk::DraftTree), cudaMemcpyDeviceToHost, ds.tree_stream);
-                cudaEventRecord(ds.tree_done, ds.tree_stream);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(ds.tree_h, ds.tree, sizeof(bk::DraftTree), cudaMemcpyDeviceToHost, ds.tree_stream));
+                BASALT_GPU_CHECK(cudaEventRecord(ds.tree_done, ds.tree_stream));
                 bk::candidate_path(d.lp, bk::kLogprobStride, dg.top_k, d.sel, w.pred, w.succ, dg.rank, ds.anchor, B - 1, ds.ids,
                                    ds.conf, bk::CandidateDraw{}, s, nullptr, nullptr);
-                cudaStreamWaitEvent(s, ds.tree_done, 0);
+                BASALT_GPU_CHECK(cudaStreamWaitEvent(s, ds.tree_done, 0));
             } else {
                 // spec::dflash2::draft_path's two steps, the logprobs over the head's rows in place
                 bk::row_logprobs(d.hraw + (size_t) row * m_.head().rows, kd[k], (int) V, d.tok + r0[k] + 1, dg.top_k, d.lp,
@@ -135,13 +136,13 @@ model::Result Session::draft_blocks(Session* const* ss, const int32_t* anchors, 
                 bk::candidate_path(d.lp, bk::kLogprobStride, dg.top_k, d.sel + (size_t) row * dg.rank, w.pred, w.succ, dg.rank,
                                    ds.anchor, kd[k], ds.ids, ds.conf, bk::CandidateDraw{}, s, nullptr, nullptr);
             }
-            cudaMemcpyAsync(ds.ids_h, ds.ids, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
-            cudaMemcpyAsync(ds.conf_h, ds.conf, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(ds.ids_h, ds.ids, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(ds.conf_h, ds.conf, (size_t) kd[k] * 4, cudaMemcpyDeviceToHost, s));
             ds.pending = kd[k];
             if (count == 1 && !m_.cut().split()) ds.tree_ready = true;
         }
     }
-    cudaEventRecord(sh.draft_done, s);
+    BASALT_GPU_CHECK(cudaEventRecord(sh.draft_done, s));
     // each session's draft_end syncs its own stream: it waits for the passes
     for (size_t a = 1; a < act.size(); ++a) cudaStreamWaitEvent(ss[act[a]]->stream_, sh.draft_done, 0);
     std::string err;

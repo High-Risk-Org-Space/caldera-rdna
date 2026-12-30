@@ -4,6 +4,7 @@
 // depend on each other); each segment's DeltaProduct recurrence and sparse attention run on its own session's state and
 // caches (session_forward.cpp, segs_). Every session runs on the model's one stream.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -64,9 +65,9 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
     std::fill(io, io + 2 * b.w.R, 0);
     std::copy(v.w.tokens.begin(), v.w.tokens.end(), io);
     std::copy(v.w.positions.begin(), v.w.positions.end(), io + b.w.R);
-    cudaMemcpyAsync(b.w.io, io, (size_t) 2 * b.w.R * 4, cudaMemcpyHostToDevice, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(b.w.io, io, (size_t) 2 * b.w.R * 4, cudaMemcpyHostToDevice, stream_));
     stage_row_kv(slot, false);
-    cudaEventRecord(b.stage_ev[slot], stream_);
+    BASALT_GPU_CHECK(cudaEventRecord(b.stage_ev[slot], stream_));
     return check(err);
 }
 
@@ -83,14 +84,14 @@ void Session::stage_row_kv(int slot, bool mtp) {
                 for (int l = 0; l + 1 < L; ++l) h[(size_t) l * kBatchCap + r] = sg.s->caches_[(size_t) l].kv;
         }
     const size_t first = mtp ? (size_t) (L - 1) * kBatchCap : 0, n = mtp ? kBatchCap : (size_t) (L - 1) * kBatchCap;
-    cudaMemcpyAsync(b.row_kv + first, h + first, n * sizeof(void*), cudaMemcpyHostToDevice, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(b.row_kv + first, h + first, n * sizeof(void*), cudaMemcpyHostToDevice, stream_));
     if (mtp) return;
     GdpSeg* gs = b.gseg_h + (size_t) slot * basalt::kernels::kWindowSegsMax;
     for (size_t i = 0; i < segs_.size(); ++i) {
         const Session& t = *segs_[i].s;
         gs[i] = GdpSeg{t.gconv_, t.rec_in_, t.rec_conv_, t.rec_ab_, t.gs_, t.gs_win_, segs_[i].row0, segs_[i].rows};
     }
-    cudaMemcpyAsync(b.gseg, gs, segs_.size() * sizeof(GdpSeg), cudaMemcpyHostToDevice, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(b.gseg, gs, segs_.size() * sizeof(GdpSeg), cudaMemcpyHostToDevice, stream_));
 }
 
 // On the leader: every row through the blocks (launches only), each segment's state its own session's.
@@ -125,9 +126,9 @@ void Session::batch_take(const model::BatchView& v, int i) {
     head_rows_ = h;
     if (h == 0) return;
     const size_t V = (size_t) g_.n_vocab;
-    cudaMemcpyAsync(logits_, m_.batch().logits + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4,
-                    cudaMemcpyDeviceToDevice, v.stream);
-    if (r.logits) cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, V * 4, cudaMemcpyDeviceToHost, v.stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(logits_, m_.batch().logits + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4,
+                    cudaMemcpyDeviceToDevice, v.stream));
+    if (r.logits) BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, V * 4, cudaMemcpyDeviceToHost, v.stream));
 }
 
 const int32_t* Session::batch_draw(const model::BatchView& v, int i, std::string& err) {

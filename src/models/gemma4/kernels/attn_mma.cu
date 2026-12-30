@@ -14,6 +14,7 @@
 // current one is computed, and each tile is converted to fp16 key and value tiles first (a full layer whose keys are its
 // values derives K = rope(V * k_norm) there). The softmax is online, in fp32, base 2.
 #include "attn_split.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/gemma4/kernels.hpp"
 
@@ -1474,11 +1475,11 @@ __global__ void __launch_bounds__((Cfg<HD, RG, NS, KK>::kThreads), 1) attn_mma_k
 bool is_gfx12_device() {
     static int cached[64] = {};
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return false;
     if (cached[dev] == 0) {
         cudaDeviceProp prop{};
-        (void) cudaGetDeviceProperties(&prop, dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDeviceProperties(&prop, dev));
         cached[dev] = (prop.major >= 12) ? 2 : 1;
     }
     return cached[dev] == 2;
@@ -1487,11 +1488,11 @@ bool is_gfx12_device() {
 bool is_gfx11_device() {
     static int cached[64] = {};
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return false;
     if (cached[dev] == 0) {
         cudaDeviceProp prop{};
-        (void) cudaGetDeviceProperties(&prop, dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDeviceProperties(&prop, dev));
         cached[dev] = (prop.major == 11) ? 2 : 1;
     }
     return cached[dev] == 2;
@@ -1986,7 +1987,7 @@ void launch(const MmaArgs& a, int rows, dim3 grid, cudaStream_t st) {
     const bool direct = a.kv_type == KvType::F16 && !a.sh.one;
     const size_t smem = C::smem(raw_stage, direct, DEC && !direct && a.sh.one);
     const auto run = [&](auto kernel) {
-        cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
         bk::launch_pdl(kernel, grid, dim3(C::kThreads), smem, st, a, rows);
     };
     if (direct) run(attn_mma_kernel<HD, RG, NS, DEC, true, KK>);

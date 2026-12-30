@@ -1,6 +1,7 @@
 // src/models/mistral5/session.cpp - a Mistral 5 session's buffers, the settling of a window's kept rows, make_session and
 // session_bytes.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/device_take.hpp"
@@ -265,14 +266,14 @@ uint64_t batch_bytes(const Geometry& g, int rows, int64_t context) {
 
 BatchScratch::~BatchScratch() {
     for (cudaEvent_t& e : stage_ev)
-        if (e) cudaEventDestroy(e);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
     shared.graphs.clear();
-    for (void* p : bufs) cudaFree(p);
-    if (io_h) cudaFreeHost(io_h);
-    if (dr.io_h) cudaFreeHost(dr.io_h);
-    if (row_kv_h) cudaFreeHost(row_kv_h);
-    if (gseg_h) cudaFreeHost(gseg_h);
-    if (picks_h) cudaFreeHost(picks_h);
+    for (void* p : bufs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (io_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(io_h));
+    if (dr.io_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(dr.io_h));
+    if (row_kv_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(row_kv_h));
+    if (gseg_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(gseg_h));
+    if (picks_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(picks_h));
 }
 
 bool batch_init(BatchScratch& b, const Geometry& g, int rows, int64_t context, int slots, bool mtp, std::string& err) {
@@ -331,7 +332,7 @@ bool batch_init(BatchScratch& b, const Geometry& g, int rows, int64_t context, i
 // The sessions' one stream, the prompt path and the batch window's scratch.
 bool Mistral5Model::shared_init(std::string& err) {
     int prio_least = 0, prio_greatest = 0;
-    cudaDeviceGetStreamPriorityRange(&prio_least, &prio_greatest);
+    BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&prio_least, &prio_greatest));
     if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess ||
         cudaStreamCreateWithPriority(&side_, cudaStreamNonBlocking, prio_greatest) != cudaSuccess) {
         err = "cannot create a stream";
@@ -349,14 +350,14 @@ bool Mistral5Model::shared_init(std::string& err) {
 }
 
 Session::~Session() {
-    if (stream_) cudaStreamSynchronize(stream_);
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
     if (backed_ > 0) pk_.trim(0, m_.kv_pool());
     for (cudaEvent_t& e : stage_ev_)
-        if (e) cudaEventDestroy(e);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
     graphs_.clear();
     ds_.graphs.clear();
-    for (void* p : bufs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : bufs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
@@ -435,8 +436,8 @@ bool Session::settle(int64_t pos, std::string& err) {
     if (pos == 0) {   // a new conversation
         win_rows_ = 0;
         mtp_next_ = 0;
-        cudaMemsetAsync(gs_, 0, gs_floats_ * 4, stream_);
-        cudaMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_);
+        BASALT_GPU_CHECK(cudaMemsetAsync(gs_, 0, gs_floats_ * 4, stream_));
+        BASALT_GPU_CHECK(cudaMemsetAsync(gconv_, 0, (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4, stream_));
         return true;
     }
     if (win_rows_ == 0) {
@@ -457,7 +458,7 @@ bool Session::settle(int64_t pos, std::string& err) {
     const GdpShape& gs = g_.gdp;
     const int64_t cc = gs.conv_cols();
     if (n == win_rows_)
-        cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(gs_, gs_win_, gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_));
     else
         gdp_commit(rec_conv_, rec_ab_, gs_, g_.gdp_layers(), n, gs, stream_);
     gdp_conv_commit(rec_in_, cc, (int64_t) kRows * cc, gconv_, g_.gdp_layers(), n, gs, stream_);
@@ -470,7 +471,7 @@ bool Session::settle(int64_t pos, std::string& err) {
             const float* h = h_last_ + first * g_.n_embd;
             if (!mtp_history(w_, from, (int) (to - from), win_tok_.data() + first, h, err)) return false;
         }
-        cudaMemcpyAsync(h_last_, tap_ + (size_t) (n - 1) * g_.n_embd, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_last_, tap_ + (size_t) (n - 1) * g_.n_embd, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_));
         mtp_next_ = to;
     }
     win_pos_ = pos;

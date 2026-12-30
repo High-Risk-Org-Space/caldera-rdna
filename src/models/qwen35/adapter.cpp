@@ -1,6 +1,7 @@
 // src/models/qwen35/adapter.cpp - the Qwen3.5-family dense hybrid (Qwen3.8-27B): registers the architecture, reads its
 // pack into the shared dense stack and hands out its sessions.
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "models/qwen35/adapter.hpp"
@@ -154,14 +155,14 @@ public:
         model_.reset();
         for (auto& [dev, b] : blocks_) {
             const core::OnDevice on(dev);
-            cudaFree(b.base);
+            BASALT_GPU_CHECK_QUIET(cudaFree(b.base));
         }
-        if (embd_) cudaFreeHost(embd_);
+        if (embd_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_));
         if (embd_dev_) {
             const core::OnDevice on(embd_dev_id_);
-            cudaFree(embd_dev_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(embd_dev_));
         }
-        if (experts_dev_) cudaFree(experts_dev_);
+        if (experts_dev_) BASALT_GPU_CHECK_QUIET(cudaFree(experts_dev_));
     }
 
     const model::ModelDesc& desc() const override { return desc_; }
@@ -272,7 +273,7 @@ private:
         {
             int main_dev = 0;
             if (!req.gpus.cards.empty()) main_dev = req.gpus.cards[0].device;
-            else (void) cudaGetDevice(&main_dev);
+            else BASALT_GPU_CHECK_QUIET(cudaGetDevice(&main_dev));
             const core::OnDevice on(main_dev);
             auto alloc_embd = [&](uint64_t b) -> void* {
                 void* p = nullptr;
@@ -642,7 +643,7 @@ private:
             it.off = r.offset;
             it.bytes = r.bytes;
             it.dev = experts_dev_ + at;
-            cudaGetDevice(&it.device);
+            BASALT_GPU_CHECK(cudaGetDevice(&it.device));
             plan_.add(it);
         };
         add(srcs.experts, 0);
@@ -750,7 +751,7 @@ private:
         for (const TensorInfo& t : gg.tensors())
             if (on_card(t.name, o, lo, hi)) bytes += weight_bytes(t);
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         Block& b = blocks_[dev];
         if (cudaMalloc((void**) &b.base, bytes) != cudaSuccess) {
             (void) cudaGetLastError();
@@ -765,7 +766,7 @@ private:
     // `bytes` of the current device's block (256-byte aligned)
     void* take(uint64_t bytes, const std::string& name, std::string& err) {
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         const auto it = blocks_.find(dev);
         const uint64_t need = (bytes + 255) & ~(uint64_t) 255;
         if (it == blocks_.end() || it->second.used + need > it->second.size) {
@@ -793,7 +794,7 @@ private:
         it.off = gg.data_start() + t.offset;
         it.bytes = tensor_payload_bytes(t);
         it.dev = dst;
-        cudaGetDevice(&it.device);
+        BASALT_GPU_CHECK(cudaGetDevice(&it.device));
         queue_to_->add(it);
     }
 

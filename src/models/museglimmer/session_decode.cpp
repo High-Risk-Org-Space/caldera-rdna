@@ -1,6 +1,7 @@
 // src/models/museglimmer/session_decode.cpp - a Muse Glimmer session's decode windows (its own and a batch's) and the sampling
 // calls on a window's rows.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::models::museglimmer {
 
@@ -108,9 +109,9 @@ bool Session::tree_window(const model::DecodeRequest& r, model::Result& res) {
         float* dacc = x_->draft.dacc;
         for (int k = 1; k < L; ++k)
             if (tc.path[k] != k) {
-                cudaMemcpyAsync(dacc + (size_t) k * E, dacc + (size_t) tc.path[k] * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
-                cudaMemcpyAsync(logits_ + (size_t) k * V, logits_ + (size_t) tc.path[k] * V, (size_t) V * 4, cudaMemcpyDeviceToDevice,
-                                stream_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dacc + (size_t) k * E, dacc + (size_t) tc.path[k] * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_));
+                BASALT_GPU_CHECK(cudaMemcpyAsync(logits_ + (size_t) k * V, logits_ + (size_t) tc.path[k] * V, (size_t) V * 4, cudaMemcpyDeviceToDevice,
+                                stream_));
             }
     }
     draft_commit(x_->draft.dacc, L, r.pos, stream_);
@@ -143,7 +144,7 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
     if (ds_ && !no_context(v)) {   // the drafter context's positions (batch_commit, in the graph)
         int32_t* h = ds_->cpos_h;
         for (int r = 0; r < v.w.rows; ++r) h[r * 3] = h[r * 3 + 1] = h[r * 3 + 2] = v.w.positions[(size_t) r];
-        cudaMemcpyAsync(sh_->draft.cpos, h, (size_t) v.w.rows * 3 * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(sh_->draft.cpos, h, (size_t) v.w.rows * 3 * 4, cudaMemcpyHostToDevice, stream_));
     }
     return true;
 }
@@ -168,8 +169,8 @@ void Session::batch_take(const model::BatchView& v, int i) {
     if (ds_ && !no_context(v)) note_commit(*ds_, r.pos, r.n_tokens);   // batch_commit wrote them
     head_rows_ = h;
     if (h == 0) return;
-    cudaMemcpyAsync(logits_, sh_->blog + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream);
-    if (r.logits) cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(logits_, sh_->blog + (size_t) (sg.row0 + sg.rows - h) * V, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream));
+    if (r.logits) BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_ + (size_t) (h - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost, v.stream));
 }
 
 model::Result Session::set_logit_bias(const float* bias) {

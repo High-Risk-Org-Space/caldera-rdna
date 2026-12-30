@@ -1,6 +1,7 @@
 // src/models/mistral5/session_forward.cpp - a Mistral 5 session's forward: a call's staging, the window's graph, the
 // blocks' launches and the draw.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -29,8 +30,8 @@ void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
         io[i] = tokens ? tokens[i] : 0;
         io[w.R + i] = (int32_t) (pos0 + i);
     }
-    cudaMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, cudaMemcpyHostToDevice, stream_);
-    cudaEventRecord(stage_ev_[slot], stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, cudaMemcpyHostToDevice, stream_));
+    BASALT_GPU_CHECK(cudaEventRecord(stage_ev_[slot], stream_));
 }
 
 bool Session::check(std::string& err) {
@@ -283,7 +284,7 @@ const int32_t* Session::moe_route(Work& w, const MoeWeights& mw, const float* x,
     if (ring) ex.peer_send(mw.layer, rows, w.lat, ids, stream_);   // the second card starts before the card's own experts
     if (off) ex.ring(mw.layer, rows, w.lat, stream_);
     else if (ex.off_card()) {   // the cards' alone: a second card's pairs through the doorbell, the RAM tier's left out
-        cudaMemsetAsync(w.ex_rows, 0, (size_t) rows * k * LT * 4, stream_);
+        BASALT_GPU_CHECK(cudaMemsetAsync(w.ex_rows, 0, (size_t) rows * k * LT * 4, stream_));
         if (ex.peer()) ex.ring_peer(mw.layer, rows, w.lat, ids, stream_);
     }
     return ids;
@@ -360,15 +361,15 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
                 // kernel that calls pdl_wait before it reads or writes anything; the product's own pdl_wait therefore
                 // still covers everything before it
                 const int32_t* ids = moe_route(w, b.moe, w.xr, rows, true);
-                cudaEventRecord(fork_ev_, stream_);
-                cudaStreamWaitEvent(side_, fork_ev_, 0);
+                BASALT_GPU_CHECK(cudaEventRecord(fork_ev_, stream_));
+                BASALT_GPU_CHECK(cudaStreamWaitEvent(side_, fork_ev_, 0));
                 std::swap(stream_, side_);
                 {
                     const bk::PdlScope pdl(true, true);
                     decode_own(w, b.moe, rows, ids);
                 }
                 std::swap(stream_, side_);
-                cudaEventRecord(join_ev_, side_);
+                BASALT_GPU_CHECK(cudaEventRecord(join_ev_, side_));
             } else {
                 moe(w, b.moe, w.xr, rows, true, w.routed);   // release the expert rows for the mixer
             }
@@ -382,7 +383,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
         step({b.ffn.read, b.ffn_norm, w.xf, xq}, {}, 1);
         shared_expert(w, b.moe, w.xf, rows, w.upd, xq != nullptr);
         if (fork) {
-            cudaStreamWaitEvent(stream_, join_ev_, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, join_ev_, 0));
             const BlockWeights* nb = bi + 1 < blocks.size() ? &blocks[bi + 1] : nullptr;
             const Mx8* warm = !nb ? nullptr : nb->b.kind == Kind::Gdp ? &nb->gdp.in : nb->b.kind == Kind::Mlp ? &nb->up : &nb->sdsa.qkv;
             moe_finish(w, b.moe, rows, true, w.routed, warm);
@@ -397,7 +398,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, int o
     step({m_.readout(), m_.output_norm(), hn, nullptr}, {}, 1);
     if (!segs_.empty()) {   // a batch window: each segment's taps to its session, every row's logits to the shared rows
         for (const Seg& sg : segs_)
-            cudaMemcpyAsync(sg.s->tap_, w.hn + (size_t) sg.row0 * E, (size_t) sg.rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(sg.s->tap_, w.hn + (size_t) sg.row0 * E, (size_t) sg.rows * E * 4, cudaMemcpyDeviceToDevice, stream_));
         if (head > 0) mx8(w, m_.head(), w.hn, rows, m_.batch().logits);
         return;
     }
@@ -424,8 +425,8 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, cu
             }
             d_hist_len_ = n;
         }
-        cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice,
-                        st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice,
+                        st));
     }
     sampling_ = sp;
     bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);

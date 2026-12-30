@@ -1,6 +1,7 @@
 // src/models/museglimmer/session_state.cpp - a Muse Glimmer session's state out of the forward: the rings' checkpoints, the
 // global layers' cells, the KV pool's growth and trim.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::models::museglimmer {
 
@@ -81,7 +82,7 @@ size_t Session::cells_bytes(int64_t positions) const {
 model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (stale_) return stale();
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "museglimmer: positions past the context"};
-    cudaStreamSynchronize(stream_);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
     if (!split_sync()) return {model::Status::Error, "museglimmer: a card's stream failed"};
     kv.clear();
     for (int l = 0; l < g_.n_layers; ++l) {
@@ -114,7 +115,7 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
 model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "museglimmer: positions past the context"};
     if (model::Result b = kv_back(positions); !b.ok()) return b;
-    cudaStreamSynchronize(stream_);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
     draft_reset(positions);
     if (!split_sync()) return {model::Status::Error, "museglimmer: a card's stream failed"};
     size_t i = 0;
@@ -155,7 +156,7 @@ model::Result Session::kv_back(int64_t positions) {
 // a slot that holds nothing gives back its rings, logits and window graphs (their memory is counted in the pool's)
 void Session::kv_trim(int64_t positions) {
     if (positions <= 0) {
-        cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         split_sync();
         graphs_.clear();
         direct_.clear();

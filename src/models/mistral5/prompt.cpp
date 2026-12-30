@@ -1,6 +1,7 @@
 // src/models/mistral5/prompt.cpp - the prompt path's buffers, its borrowing from the tier, its products and the staging
 // of the experts off the card (prompt.hpp).
 #include "models/mistral5/prompt.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -52,24 +53,24 @@ PromptPath::PromptPath(Mistral5Model& m) : m_(m), w_(std::make_unique<Work>()) {
 PromptPath::~PromptPath() {
     free_all();
     for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
-        if (e) cudaEventDestroy(e);
-    if (io_h_) cudaFreeHost(io_h_);
-    if (blas_) cublasDestroy((cublasHandle_t) blas_);
-    if (copy_) cudaStreamDestroy(copy_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (io_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(io_h_));
+    if (blas_) { BASALT_GPU_IGNORE(cublasDestroy((cublasHandle_t) blas_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+    if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy_));
     const auto& peers = m_.tier()->peers();
     for (size_t c = 0; c < bounce_.st.size(); ++c) {
         int prev = 0;
-        cudaGetDevice(&prev);
-        cudaSetDevice(peers[c]->device());
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&prev));
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(peers[c]->device()));
         if (bounce_.st[c]) {
-            cudaStreamSynchronize(bounce_.st[c]);
-            cudaStreamDestroy(bounce_.st[c]);
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(bounce_.st[c]));
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(bounce_.st[c]));
         }
         for (int b = 0; b < 2; ++b)
-            if (bounce_.out[c * 2 + b]) cudaEventDestroy(bounce_.out[c * 2 + b]);
-        cudaSetDevice(prev);
+            if (bounce_.out[c * 2 + b]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(bounce_.out[c * 2 + b]));
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
     }
-    if (bounce_.host) cudaFreeHost(bounce_.host);
+    if (bounce_.host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(bounce_.host));
 }
 
 bool PromptPath::open_bounce(std::string& err) {
@@ -88,15 +89,15 @@ bool PromptPath::open_bounce(std::string& err) {
     bounce_.st.assign(peers.size(), nullptr);
     bounce_.out.assign(peers.size() * 2, nullptr);
     int prev = 0;
-    cudaGetDevice(&prev);
+    BASALT_GPU_CHECK(cudaGetDevice(&prev));
     bool ok = true;
     for (size_t c = 0; c < peers.size() && ok; ++c) {
-        cudaSetDevice(peers[c]->device());
+        BASALT_GPU_CHECK(cudaSetDevice(peers[c]->device()));
         ok = cudaStreamCreateWithFlags(&bounce_.st[c], cudaStreamNonBlocking) == cudaSuccess &&
              cudaEventCreateWithFlags(&bounce_.out[c * 2], cudaEventDisableTiming) == cudaSuccess &&
              cudaEventCreateWithFlags(&bounce_.out[c * 2 + 1], cudaEventDisableTiming) == cudaSuccess;
     }
-    cudaSetDevice(prev);
+    BASALT_GPU_CHECK(cudaSetDevice(prev));
     // a second card whose memory the main card reaches, and the other way: its experts are copied card to card in one hop in
     // place of two through the bounce. Peer access is enabled here for each pair that allows it.
     direct_.assign(peers.size(), 0);
@@ -107,11 +108,11 @@ bool PromptPath::open_bounce(std::string& err) {
             return false;
         }
         int cur = 0;
-        cudaGetDevice(&cur);
-        cudaSetDevice(from);
+        BASALT_GPU_CHECK(cudaGetDevice(&cur));
+        BASALT_GPU_CHECK(cudaSetDevice(from));
         const cudaError_t e = cudaDeviceEnablePeerAccess(to, 0);
         cudaGetLastError();
-        cudaSetDevice(cur);
+        BASALT_GPU_CHECK(cudaSetDevice(cur));
         return e == cudaSuccess || e == cudaErrorPeerAccessAlreadyEnabled;
     };
     for (size_t c = 0; c < peers.size(); ++c)
@@ -151,7 +152,7 @@ bool PromptPath::init(std::string& err) {
         return false;
     }
     blas_ = h;
-    cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
+    BASALT_BLAS_CHECK(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH));
     return open_bounce(err);
 }
 
@@ -214,8 +215,8 @@ cudaError_t PromptPath::alloc_all() {
 
 void PromptPath::free_all() {
     // No transfer may outlive the scratch it uses, including the initial clear on an error path.
-    if (copy_) cudaStreamSynchronize(copy_);
-    for (void* p : bufs_.owned) cudaFree(p);
+    if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(copy_));
+    for (void* p : bufs_.owned) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     bufs_.owned.clear();
     bufs_.base = nullptr;
     bufs_.left = 0;
@@ -393,8 +394,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             dn[(size_t) l * NE + e] = dev + L.down_off;
         }
     }
-    cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), cudaMemcpyHostToDevice, st));
     if (cudaStreamSynchronize(st) != cudaSuccess) {
         free_all();
         err = "cannot write the prompt's expert tables";
@@ -407,7 +408,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
 bool PromptPath::end(cudaStream_t st, std::string& err) {
     if (!began_) return true;
     began_ = false;
-    cudaStreamSynchronize(st);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(st));
     free_all();
     return restore_tier(st, err);
 }
@@ -432,21 +433,21 @@ bool PromptPath::restore_tier(cudaStream_t st, std::string& err) {
 }
 
 void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st) {
-    cudaEventSynchronize(staged_);
+    BASALT_GPU_CHECK(cudaEventSynchronize(staged_));
     for (int i = 0; i < rows; ++i) {
         io_h_[i] = tokens ? tokens[i] : 0;
         io_h_[kMaxChunk + i] = (int32_t) (pos0 + i);
     }
     Work& w = *w_;
-    cudaMemcpyAsync(w.io, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(w.io + w.R, io_h_ + kMaxChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaEventRecord(staged_, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(w.io, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(w.io + w.R, io_h_ + kMaxChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaEventRecord(staged_, st));
 }
 
 void PromptPath::issue(int l, int rows) {
     const int b = l & 1;
     const uint64_t slot = m_.stage_slot();
-    cudaStreamWaitEvent(copy_, done_[b], 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, done_[b], 0));
     // a layer's second-card homes are all on one card; where it reaches the main card they go card to card (below)
     int card = -1;
     for (const Staged& x : ram_[(size_t) l])
@@ -457,8 +458,8 @@ void PromptPath::issue(int l, int rows) {
     const bool direct = card >= 0 && !direct_.empty() && direct_[(size_t) card];
     // otherwise a second card's homes go out to the bounce first, on its own link, once the copies in of this half before have landed
     if (card >= 0 && !direct) {
-        cudaSetDevice(m_.tier()->peers()[(size_t) card]->device());
-        cudaStreamWaitEvent(bounce_.st[(size_t) card], copied_[b], 0);
+        BASALT_GPU_CHECK(cudaSetDevice(m_.tier()->peers()[(size_t) card]->device()));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(bounce_.st[(size_t) card], copied_[b], 0));
         for (const Staged& x : ram_[(size_t) l]) {
             if (x.host) continue;
             batch_dst_.push_back(bounce_slot(b, x.bk));
@@ -466,8 +467,8 @@ void PromptPath::issue(int l, int rows) {
             batch_len_.push_back(x.bytes);
         }
         flush_copies(cudaMemcpyDeviceToHost, bounce_.st[(size_t) card]);
-        cudaEventRecord(bounce_.out[(size_t) card * 2 + b], bounce_.st[(size_t) card]);
-        cudaSetDevice(m_.device());
+        BASALT_GPU_CHECK(cudaEventRecord(bounce_.out[(size_t) card * 2 + b], bounce_.st[(size_t) card]));
+        BASALT_GPU_CHECK(cudaSetDevice(m_.device()));
     }
     const auto queue = [&](int half, const Staged& x) {
         batch_dst_.push_back(staging_ + ((size_t) half * stage_n_ + x.k) * slot);
@@ -482,13 +483,13 @@ void PromptPath::issue(int l, int rows) {
             queue(b, x);
         } else {
             uint8_t* to = staging_ + ((size_t) b * stage_n_ + x.k) * slot;
-            cudaMemcpyAsync(to, x.host, x.bytes, cudaMemcpyHostToDevice, copy_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(to, x.host, x.bytes, cudaMemcpyHostToDevice, copy_));
         }
     }
     // Both halves are free at the start of a pass. On wide chunks the dense blocks can
     // cover a full layer of transfers. Fill a short first batch from the second layer.
     if (l == 0 && rows >= kHomeChunk && ram_.size() > 1 && m_.tier()->peers().empty()) {
-        cudaStreamWaitEvent(copy_, done_[1], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, done_[1], 0));
         for (Staged& x : ram_[1]) {
             if (batch_dst_.size() >= (size_t) stage_n_) break;
             if (x.ready || !x.batch) continue;
@@ -506,7 +507,7 @@ void PromptPath::issue(int l, int rows) {
         }
         flush_copies(cudaMemcpyDeviceToDevice, copy_);
     } else if (card >= 0) {
-        cudaStreamWaitEvent(copy_, bounce_.out[(size_t) card * 2 + b], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, bounce_.out[(size_t) card * 2 + b], 0));
         for (const Staged& x : ram_[(size_t) l]) {
             if (x.host) continue;
             batch_dst_.push_back(staging_ + ((size_t) b * stage_n_ + x.k) * slot);
@@ -515,7 +516,7 @@ void PromptPath::issue(int l, int rows) {
         }
         flush_copies(cudaMemcpyHostToDevice, copy_);
     }
-    cudaEventRecord(copied_[b], copy_);
+    BASALT_GPU_CHECK(cudaEventRecord(copied_[b], copy_));
 }
 
 // The listed copies on `st` as one batched call: one call for a layer's hundreds of experts costs the host far less than a call
@@ -536,15 +537,15 @@ void PromptPath::flush_copies(cudaMemcpyKind kind, cudaStream_t st) {
 void PromptPath::start(cudaStream_t st) {
     first_pending_ = staging_ && m_.geo().n_moe > 0;
     if (!first_pending_) return;
-    cudaEventRecord(done_[0], st);   // the previous pass has finished reading both buffers
-    cudaEventRecord(done_[1], st);
+    BASALT_GPU_CHECK(cudaEventRecord(done_[0], st));   // the previous pass has finished reading both buffers
+    BASALT_GPU_CHECK(cudaEventRecord(done_[1], st));
 }
 
 // The one-matrix plan of a chunk's `rows` rows (bounds {0, rows} and its GEMM blocks), written when the rows change.
 void PromptPath::plan_rows(int rows, cudaStream_t st) {
     if (rows == plan_rows_) return;
     const int32_t b[2] = {0, rows};
-    cudaMemcpyAsync(bounds1_, b, 8, cudaMemcpyHostToDevice, st);   // pageable: copied before the call returns
+    BASALT_GPU_CHECK(cudaMemcpyAsync(bounds1_, b, 8, cudaMemcpyHostToDevice, st));   // pageable: copied before the call returns
     mx::plan_blocks(bounds1_, 1, blk1_, st);
     plan_rows_ = rows;
 }
@@ -597,8 +598,8 @@ void PromptPath::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* 
 void PromptPath::gemm_xb(const uint16_t* w, int64_t n_out, int64_t K, int rows, float* y, int64_t ld_y, bool accumulate,
                          cudaStream_t st) {
     const cublasHandle_t h = (cublasHandle_t) blas_;
-    cublasSetStream(h, st);
-    cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
+    BASALT_BLAS_CHECK(cublasSetStream(h, st));
+    BASALT_BLAS_CHECK(cublasSetWorkspace(h, blas_ws_, kBlasWorkspace));
     const float one = 1.0f, beta = accumulate ? 1.0f : 0.0f;
     const cublasStatus_t e = cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n_out, rows, (int) K, &one, w, CUDA_R_16BF, (int) K,
                                           act_, CUDA_R_16BF, (int) K, &beta, y, CUDA_R_32F, (int) ld_y, CUBLAS_COMPUTE_32F,
@@ -670,12 +671,12 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
     mx::quantize_tokens(lat, rows, LT, LT, act_, st);
-    if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+    if (staging_) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, copied_[l & 1], 0));
     expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
                     reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE), act_, rows, ids, rows,
                     (int64_t) rows * g.n_used, out, st);
     if (staging_ && !hold_) {
-        cudaEventRecord(done_[l & 1], st);   // only the last chunk releases the layer's staging
+        BASALT_GPU_CHECK(cudaEventRecord(done_[l & 1], st));   // only the last chunk releases the layer's staging
         // Let the first sort and products launch before another transfer can block their first use.
         if (l + 1 < g.n_moe) issue(l + 1, rows);
     }

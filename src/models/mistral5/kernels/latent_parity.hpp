@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "kernel_test.hpp"
 
 namespace basalt::models::mistral5::kernel_test {
@@ -36,7 +37,7 @@ inline bool test_latent_combine() {
     float *pe = dev(padded), *pw = dev(weights);
     latent_combine(pe, pw, R, K + 1, L, d_nm, eps, d_lc, nullptr);
     ok &= std::memcmp(host(d_lc, lc.size()).data(), combined.data(), combined.size() * sizeof(float)) == 0;
-    cudaFree(pe), cudaFree(pw);
+    BASALT_GPU_CHECK_QUIET(cudaFree(pe)), BASALT_GPU_CHECK_QUIET(cudaFree(pw));
     for (int n : {1, 4}) {
         const int off = R - n;
         auto run = [&] {
@@ -48,7 +49,7 @@ inline bool test_latent_combine() {
         const double bytes = 4. * (n * (K * L + K + L) + L);
         std::printf("bench latent_combine T%d %.3f us %.1f effective GB/s\n", n, us, bytes / (us * 1000.));
     }
-    cudaFree(d_e), cudaFree(d_wr), cudaFree(d_nm), cudaFree(d_lc);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_e)), BASALT_GPU_CHECK_QUIET(cudaFree(d_wr)), BASALT_GPU_CHECK_QUIET(cudaFree(d_nm)), BASALT_GPU_CHECK_QUIET(cudaFree(d_lc));
     return ok;
 }
 

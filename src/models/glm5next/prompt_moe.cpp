@@ -6,6 +6,7 @@
 // before it multiplies - and the products of each set run over all of its rows. The rows land in one block, the main
 // card's first and the second card's after them, and one kernel sums each token's picks in k order.
 #include "models/glm5next/prompt_moe.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/on_device.hpp"
@@ -78,26 +79,26 @@ uint64_t prompt_moe_fixed_bytes(const Pack& p) {
 
 PromptMoe::~PromptMoe() {
     close_ring();
-    if (copy_) cudaStreamSynchronize(copy_);
-    if (ids_stream_) cudaStreamSynchronize(ids_stream_);
+    if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(copy_));
+    if (ids_stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(ids_stream_));
     for (Stage& b : stage_) {
-        if (b.blobs) cudaFree(b.blobs);
-        if (b.bounds) cudaFree(b.bounds);
-        if (b.host) cudaFreeHost(b.host);
-        if (b.w_gu) cudaFree(b.w_gu);
-        if (b.w_d) cudaFree(b.w_d);
-        if (b.w_gu_h) cudaFreeHost(b.w_gu_h);
-        if (b.w_d_h) cudaFreeHost(b.w_d_h);
-        if (b.copied) cudaEventDestroy(b.copied);
-        if (b.done) cudaEventDestroy(b.done);
+        if (b.blobs) BASALT_GPU_CHECK_QUIET(cudaFree(b.blobs));
+        if (b.bounds) BASALT_GPU_CHECK_QUIET(cudaFree(b.bounds));
+        if (b.host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(b.host));
+        if (b.w_gu) BASALT_GPU_CHECK_QUIET(cudaFree(b.w_gu));
+        if (b.w_d) BASALT_GPU_CHECK_QUIET(cudaFree(b.w_d));
+        if (b.w_gu_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(b.w_gu_h));
+        if (b.w_d_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(b.w_d_h));
+        if (b.copied) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.copied));
+        if (b.done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.done));
     }
-    if (tok_pin_) cudaFreeHost(tok_pin_);
-    if (map_pin_) cudaFreeHost(map_pin_);
-    if (host_done_) cudaEventDestroy(host_done_);
-    if (ids_ready_) cudaEventDestroy(ids_ready_);
-    if (ids_done_) cudaEventDestroy(ids_done_);
-    if (ids_stream_) cudaStreamDestroy(ids_stream_);
-    if (copy_) cudaStreamDestroy(copy_);
+    if (tok_pin_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(tok_pin_));
+    if (map_pin_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(map_pin_));
+    if (host_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(host_done_));
+    if (ids_ready_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ids_ready_));
+    if (ids_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ids_done_));
+    if (ids_stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ids_stream_));
+    if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy_));
 }
 
 bool PromptMoe::init(std::string& err) {
@@ -114,7 +115,7 @@ bool PromptMoe::init(std::string& err) {
               cudaEventCreateWithFlags(&host_done_, cudaEventDisableTiming) == cudaSuccess &&
               cudaHostAlloc((void**) &tok_pin_, pairs * 4, cudaHostAllocDefault) == cudaSuccess &&
               cudaHostAlloc((void**) &map_pin_, pairs * 4, cudaHostAllocDefault) == cudaSuccess;
-    if (ok) cudaEventRecord(host_done_, stream_);
+    if (ok) BASALT_GPU_CHECK(cudaEventRecord(host_done_, stream_));
     for (Stage& b : stage_) {
         ok = ok && cudaMalloc((void**) &b.blobs, kPromptStageExperts * stride_ + past) == cudaSuccess &&
              cudaMemset(b.blobs + kPromptStageExperts * stride_, 0, past) == cudaSuccess &&
@@ -126,7 +127,7 @@ bool PromptMoe::init(std::string& err) {
              cudaHostAlloc((void**) &b.w_d_h, ptr_bytes, cudaHostAllocDefault) == cudaSuccess &&
              cudaEventCreateWithFlags(&b.copied, cudaEventDisableTiming) == cudaSuccess &&
              cudaEventCreateWithFlags(&b.done, cudaEventDisableTiming) == cudaSuccess;
-        if (ok) cudaEventRecord(b.done, stream_);
+        if (ok) BASALT_GPU_CHECK(cudaEventRecord(b.done, stream_));
     }
     if (!ok) {
         cudaGetLastError();
@@ -257,7 +258,7 @@ bool PromptMoe::routed(int il, int T, const float* x, const int32_t* ids, const 
             err = "glm5next prompt: the router returned expert " + std::to_string(ids[p]);
             return false;
         }
-    cudaEventSynchronize(host_done_);
+    BASALT_GPU_CHECK(cudaEventSynchronize(host_done_));
     group_pairs(T, ids);
     if (ring_on()) return routed_ring(il, T, x, ids, w, clamp, out, err);
     const ExpertLayer& el = m_.pack().experts[(size_t) il];
@@ -313,7 +314,7 @@ bool PromptMoe::routed(int il, int T, const float* x, const int32_t* ids, const 
             err = "glm5next prompt: the row tokens' upload failed";
             return false;
         }
-        cudaEventRecord(host_done_, stream_);
+        BASALT_GPU_CHECK(cudaEventRecord(host_done_, stream_));
         mmq::quantize(x, nullptr, xq_tok_, el.gu_type, g.n_embd, g.n_embd, T, stream_);
     }
 
@@ -333,7 +334,7 @@ bool PromptMoe::routed(int il, int T, const float* x, const int32_t* ids, const 
             ++nb;
         }
         Stage& B = stage_[launch_++ % kPromptStages];
-        cudaEventSynchronize(B.done);            // its blobs, pinned bounds, and pointer arrays are free
+        BASALT_GPU_CHECK(cudaEventSynchronize(B.done));            // its blobs, pinned bounds, and pointer arrays are free
         bool staged = false;
         for (int q = 0; q < nb; ++q) {
             const int e = main_e[b0 + (size_t) q];
@@ -353,18 +354,18 @@ bool PromptMoe::routed(int il, int T, const float* x, const int32_t* ids, const 
                 B.w_d_h[q] = dst + down_off;
             }
         }
-        if (staged) cudaEventRecord(B.copied, copy_);
+        if (staged) BASALT_GPU_CHECK(cudaEventRecord(B.copied, copy_));
         B.host[0] = 0;
         for (int q = 0; q < nb; ++q) B.host[q + 1] = B.host[q] + (int32_t) n_rows(main_e[b0 + (size_t) q]);
-        cudaMemcpyAsync(B.bounds, B.host, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(B.bounds, B.host, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, stream_));
         if (zero_copy) {
-            cudaMemcpyAsync(B.w_gu, B.w_gu_h, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, stream_);
-            cudaMemcpyAsync(B.w_d, B.w_d_h, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(B.w_gu, B.w_gu_h, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(B.w_d, B.w_d_h, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, stream_));
         }
-        if (staged) cudaStreamWaitEvent(stream_, B.copied, 0);
+        if (staged) BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, B.copied, 0));
         products(il, T, zero_copy ? nullptr : B.blobs, zero_copy ? B.w_gu : nullptr, zero_copy ? B.w_d : nullptr,
                  B.bounds, nb, pos, rows, max_rows, clamp);
-        cudaEventRecord(B.done, stream_);
+        BASALT_GPU_CHECK(cudaEventRecord(B.done, stream_));
         b0 += (size_t) nb;
         pos += rows;
     }
@@ -461,7 +462,7 @@ bool PromptMoe::finish(int il, int T, const float* w, float* out, bool peer, std
         err = "glm5next prompt: the row map's upload failed";
         return false;
     }
-    cudaEventRecord(host_done_, stream_);
+    BASALT_GPU_CHECK(cudaEventRecord(host_done_, stream_));
     weighted_sum_map(rows_, map_, w, T, g.n_used, g.n_embd, out, stream_);
     if (const cudaError_t ce = cudaGetLastError(); ce != cudaSuccess) {
         err = std::string("glm5next prompt: ") + cudaGetErrorString(ce);
@@ -527,20 +528,20 @@ void PromptMoe::close_ring() {
                      rb_w_d_dev_[0] || rb_w_d_dev_[1] || rb_w_d_pin_[0] || rb_w_d_pin_[1] ||
                      ring_copied_[0] || ring_copied_[1] || ring_done_[0] || ring_done_[1];
     if (!any) return;
-    if (copy_) cudaStreamSynchronize(copy_);
-    if (stream_) cudaStreamSynchronize(stream_);
-    if (ring_) cudaFree(ring_);
+    if (copy_) BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));
+    if (stream_) BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
+    if (ring_) BASALT_GPU_CHECK_QUIET(cudaFree(ring_));
     ring_ = nullptr;
     ring_cap_ = 0;
     for (int i = 0; i < 2; ++i) {
-        if (rb_dev_[i]) cudaFree(rb_dev_[i]);
-        if (rb_pin_[i]) cudaFreeHost(rb_pin_[i]);
-        if (rb_w_gu_dev_[i]) cudaFree(rb_w_gu_dev_[i]);
-        if (rb_w_gu_pin_[i]) cudaFreeHost(rb_w_gu_pin_[i]);
-        if (rb_w_d_dev_[i]) cudaFree(rb_w_d_dev_[i]);
-        if (rb_w_d_pin_[i]) cudaFreeHost(rb_w_d_pin_[i]);
-        if (ring_copied_[i]) cudaEventDestroy(ring_copied_[i]);
-        if (ring_done_[i]) cudaEventDestroy(ring_done_[i]);
+        if (rb_dev_[i]) BASALT_GPU_CHECK_QUIET(cudaFree(rb_dev_[i]));
+        if (rb_pin_[i]) BASALT_GPU_CHECK_QUIET(cudaFreeHost(rb_pin_[i]));
+        if (rb_w_gu_dev_[i]) BASALT_GPU_CHECK_QUIET(cudaFree(rb_w_gu_dev_[i]));
+        if (rb_w_gu_pin_[i]) BASALT_GPU_CHECK_QUIET(cudaFreeHost(rb_w_gu_pin_[i]));
+        if (rb_w_d_dev_[i]) BASALT_GPU_CHECK_QUIET(cudaFree(rb_w_d_dev_[i]));
+        if (rb_w_d_pin_[i]) BASALT_GPU_CHECK_QUIET(cudaFreeHost(rb_w_d_pin_[i]));
+        if (ring_copied_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ring_copied_[i]));
+        if (ring_done_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ring_done_[i]));
         rb_dev_[i] = rb_pin_[i] = nullptr;
         rb_w_gu_dev_[i] = rb_w_gu_pin_[i] = rb_w_d_dev_[i] = rb_w_d_pin_[i] = nullptr;
         ring_copied_[i] = ring_done_[i] = nullptr;
@@ -614,7 +615,7 @@ void PromptMoe::ring_start(int il, int T) {
         }
         if (p >= ring_cap_) continue;
         if (!waited) {
-            cudaStreamWaitEvent(copy_, ring_done_[slot], 0);   // the layer that used the slot has multiplied
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, ring_done_[slot], 0));   // the layer that used the slot has multiplied
             waited = true;
         }
         uint8_t* dst = base + stride_ * (size_t) p;
@@ -623,7 +624,7 @@ void PromptMoe::ring_start(int il, int T) {
         ptr[(size_t) e] = dst;
     }
     ring_has_copy_[slot] = waited;
-    if (waited) cudaEventRecord(ring_copied_[slot], copy_);
+    if (waited) BASALT_GPU_CHECK(cudaEventRecord(ring_copied_[slot], copy_));
     ring_layer_[slot] = il;
 }
 
@@ -672,10 +673,10 @@ bool PromptMoe::routed_ring(int il, int T, const float* x, const int32_t* ids, c
             err = "glm5next prompt: the row tokens' upload failed";
             return false;
         }
-        cudaEventRecord(host_done_, stream_);
+        BASALT_GPU_CHECK(cudaEventRecord(host_done_, stream_));
         mmq::quantize(x, nullptr, xq_tok_, el.gu_type, g.n_embd, g.n_embd, T, stream_);
     }
-    cudaEventSynchronize(ring_done_[slot]);   // rb_pin_[slot] and rb_w_*_pin_[slot] from il - 2 are free
+    BASALT_GPU_CHECK(cudaEventSynchronize(ring_done_[slot]));   // rb_pin_[slot] and rb_w_*_pin_[slot] from il - 2 are free
     if (zero_copy) {
         const size_t down_off = m_.expert_layout(il).down_off;
         struct L { int w0, n; int64_t r0, rows, max_rows; int b; };
@@ -702,13 +703,13 @@ bool PromptMoe::routed_ring(int il, int T, const float* x, const int32_t* ids, c
             launches.push_back(l);
         }
         if (nbnd > 0) {
-            cudaMemcpyAsync(rb_dev_[slot], rb_pin_[slot], (size_t) nbnd * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-            cudaMemcpyAsync(rb_w_gu_dev_[slot], rb_w_gu_pin_[slot], (size_t) nw * sizeof(void*), cudaMemcpyHostToDevice,
-                            stream_);
-            cudaMemcpyAsync(rb_w_d_dev_[slot], rb_w_d_pin_[slot], (size_t) nw * sizeof(void*), cudaMemcpyHostToDevice,
-                            stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(rb_dev_[slot], rb_pin_[slot], (size_t) nbnd * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(rb_w_gu_dev_[slot], rb_w_gu_pin_[slot], (size_t) nw * sizeof(void*), cudaMemcpyHostToDevice,
+                            stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(rb_w_d_dev_[slot], rb_w_d_pin_[slot], (size_t) nw * sizeof(void*), cudaMemcpyHostToDevice,
+                            stream_));
         }
-        if (ring_has_copy_[slot]) cudaStreamWaitEvent(stream_, ring_copied_[slot], 0);
+        if (ring_has_copy_[slot]) BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, ring_copied_[slot], 0));
         for (const L& l : launches)
             products(il, T, nullptr, rb_w_gu_dev_[slot] + l.w0, rb_w_d_dev_[slot] + l.w0, rb_dev_[slot] + l.b, l.n, l.r0,
                      l.rows, l.max_rows, clamp);
@@ -737,14 +738,14 @@ bool PromptMoe::routed_ring(int il, int T, const float* x, const int32_t* ids, c
             if (l.rows) launches.push_back(l);
         }
         if (nbnd > 0)
-            cudaMemcpyAsync(rb_dev_[slot], rb_pin_[slot], (size_t) nbnd * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-        if (ring_has_copy_[slot]) cudaStreamWaitEvent(stream_, ring_copied_[slot], 0);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(rb_dev_[slot], rb_pin_[slot], (size_t) nbnd * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+        if (ring_has_copy_[slot]) BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, ring_copied_[slot], 0));
         const uint8_t* base = ring_ + (size_t) slot * (size_t) ring_cap_ * stride_;
         for (const L& l : launches)
             products(il, T, base + stride_ * (size_t) l.p0, nullptr, nullptr, rb_dev_[slot] + l.b, l.n, l.r0, l.rows,
                      l.max_rows, clamp);
     }
-    cudaEventRecord(ring_done_[slot], stream_);
+    BASALT_GPU_CHECK(cudaEventRecord(ring_done_[slot], stream_));
     // The next routed layer's copies go out once this layer's products are queued, so the card has work while this
     // thread issues them: they run behind this layer's copies, while it multiplies and the next attention reads.
     for (int l = il + 1; l < g.n_model_layers(); ++l)

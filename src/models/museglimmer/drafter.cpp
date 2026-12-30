@@ -1,6 +1,7 @@
 // src/models/museglimmer/drafter.cpp - a Muse Glimmer session's drafter (drafter.hpp): the taps of a window's or a chunk's
 // rows, their commit to the session's rings, and a block's drafts.
 #include "models/museglimmer/drafter.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/spec/dflash2_block.hpp"
@@ -49,16 +50,16 @@ void PromptPath::drafter_tap(int j, const float* x, int rows, cudaStream_t st) {
     wg::pack(x, E, E, rows, dact_, st);
     if (main_) {
         int dev = 0;
-        cudaGetDevice(&dev);
-        cudaMemcpyPeerAsync(main_->dact_, m_->device(), dact_, dev, (size_t) rows * E * sizeof(uint16_t), st);
-        cudaEventRecord(tap_sent_, st);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaMemcpyPeerAsync(main_->dact_, m_->device(), dact_, dev, (size_t) rows * E * sizeof(uint16_t), st));
+        BASALT_GPU_CHECK(cudaEventRecord(tap_sent_, st));
         {
             const core::OnDevice on(m_->device());
-            cudaStreamWaitEvent(main_st_, tap_sent_, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(main_st_, tap_sent_, 0));
             main_->project_tap(j, rows, main_st_);
-            cudaEventRecord(tap_used_, main_st_);
+            BASALT_GPU_CHECK(cudaEventRecord(tap_used_, main_st_));
         }
-        cudaStreamWaitEvent(st, tap_used_, 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(st, tap_used_, 0));
         return;
     }
     project_tap(j, rows, st);

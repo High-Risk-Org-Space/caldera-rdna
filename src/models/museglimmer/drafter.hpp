@@ -15,6 +15,7 @@
 #pragma once
 
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/window_gemm.hpp"
@@ -104,9 +105,9 @@ struct DraftState {
     cudaStream_t tree_stream = nullptr;   ///< the tree's walk beside the path's
     cudaEvent_t tree_go = nullptr, tree_done = nullptr;
     ~DraftState() {
-        if (tree_go) cudaEventDestroy(tree_go);
-        if (tree_done) cudaEventDestroy(tree_done);
-        if (tree_stream) cudaStreamDestroy(tree_stream);
+        if (tree_go) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(tree_go));
+        if (tree_done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(tree_done));
+        if (tree_stream) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(tree_stream));
     }
 };
 
@@ -205,7 +206,7 @@ struct DraftOps {
 // rows' positions pos .. pos + n - 1 as [n][3] (every axis the same) in pinned `h`, then on the device in `d`
 inline void upload_positions(int32_t* h, int32_t* d, int n, int64_t pos, cudaStream_t s) {
     for (int t = 0; t < n; ++t) h[t * 3] = h[t * 3 + 1] = h[t * 3 + 2] = (int32_t) (pos + t);
-    cudaMemcpyAsync(d, h, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(d, h, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s));
 }
 
 // What the rings hold once rows pos .. pos + n - 1 are committed: a jump past the last row, a rewind below the first or

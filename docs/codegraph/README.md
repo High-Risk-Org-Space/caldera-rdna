@@ -26,13 +26,13 @@ files.
 | cuda | 283 | 5504 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
-| python | 356 | 6792 |
+| python | 356 | 6796 |
 | shell | 7 | 11 |
 
-Total: 2071 source files, 25408 function
-definitions. Call edges: 37060 resolved to one definition,
-52028 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 54981 external/unresolved
+Total: 2071 source files, 25412 function
+definitions. Call edges: 37064 resolved to one definition,
+52036 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56169 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -105,7 +105,7 @@ in `ANALYSIS.md`.
 | `engine/models/llama_qwen3` | 46 | 2 | 0 |
 | `engine/models/nemotron_h` | 44 | 6 | 9 |
 | `engine/ngram` | 36 | 1 | 0 |
-| `scripts` | 30 | 6 | 5 |
+| `scripts` | 34 | 6 | 6 |
 | `tests/diffusion` | 30 | 3 | 0 |
 | `tools/migrations` | 28 | 4 | 0 |
 | `tests/audio` | 27 | 4 | 0 |
@@ -130,45 +130,45 @@ in `ANALYSIS.md`.
 
 | Function | Location |
 |---|---|
-| `main` | `scripts/check_gpu_calls.py:151` |
+| `main` | `scripts/check_gpu_calls.py:173` |
 | `main` | `scripts/ci_serve_tests.py:80` |
 | `main` | `serve/server.py:541` |
 | `main` | `src/artifact/dequant.cpp:6` |
 | `main` | `src/artifact/gguf_reader.cpp:9` |
 | `main` | `src/models/deepseek41/context_policy_test.cpp:43` |
-| `main` | `src/models/deepseek41/dspark_parity.cpp:96` |
+| `main` | `src/models/deepseek41/dspark_parity.cpp:97` |
 | `main` | `src/models/deepseek41/engram_rows_test.cpp:83` |
 | `main` | `src/models/deepseek41/expert_support_test.cpp:17` |
-| `main` | `src/models/deepseek41/kernels/attn_index_parity.cpp:714` |
-| `main` | `src/models/deepseek41/kernels/attn_mqa_parity.cpp:185` |
+| `main` | `src/models/deepseek41/kernels/attn_index_parity.cpp:715` |
+| `main` | `src/models/deepseek41/kernels/attn_mqa_parity.cpp:186` |
 | `main` | `src/models/deepseek41/kernels/attn_out_parity.cpp:113` |
-| `main` | `src/models/deepseek41/kernels/cache_rows_parity.cu:117` |
+| `main` | `src/models/deepseek41/kernels/cache_rows_parity.cu:118` |
 | `main` | `src/models/deepseek41/kernels/engram_hash_test.cpp:80` |
 | `main` | `src/models/deepseek41/kernels/engram_parity.cpp:42` |
 | `main` | `src/models/deepseek41/kernels/hc_parity.cpp:131` |
 | `main` | `src/models/deepseek41/kernels/norm_parity.cpp:26` |
-| `main` | `src/models/deepseek41/kernels/prefill_attn_parity.cpp:167` |
+| `main` | `src/models/deepseek41/kernels/prefill_attn_parity.cpp:168` |
 | `main` | `src/models/deepseek41/kernels/prefill_index_parity.cpp:316` |
 | `main` | `src/models/deepseek41/kernels/q_path_parity.cpp:27` |
-| `main` | `src/models/deepseek41/kernels/router_parity.cpp:66` |
-| `main` | `src/models/deepseek41/ops_parity.cpp:35` |
+| `main` | `src/models/deepseek41/kernels/router_parity.cpp:67` |
+| `main` | `src/models/deepseek41/ops_parity.cpp:36` |
 | `main` | `src/models/deepseek41/pack_test.cpp:152` |
-| `main` | `src/models/deepseek41/prefill_ffn_parity.cpp:204` |
+| `main` | `src/models/deepseek41/prefill_ffn_parity.cpp:205` |
 | `main` | `src/models/deepseek41/vision/parity.cpp:14` |
 | `main` | `src/models/deepseek41/vision/plan_test.cpp:36` |
 | `main` | `src/models/deepseek41/vision/reserve_test.cpp:255` |
 | `main` | `src/models/ernie55/context_policy_test.cpp:20` |
-| `main` | `src/models/ernie55/kernels/dspark_parity.cpp:360` |
-| `main` | `src/models/ernie55/kernels/kernels_parity.cpp:2074` |
+| `main` | `src/models/ernie55/kernels/dspark_parity.cpp:361` |
+| `main` | `src/models/ernie55/kernels/kernels_parity.cpp:2075` |
 | `main` | `src/models/ernie55/pack_test.cpp:172` |
 | `main` | `src/models/ernie55/pretok_test.cpp:33` |
-| `main` | `src/models/gemma4/kernels/kernels_parity.cpp:976` |
+| `main` | `src/models/gemma4/kernels/kernels_parity.cpp:977` |
 | `main` | `src/models/gemma4/vision_parity.cpp:52` |
 | `main` | `src/models/gemma4/vision_test.cpp:25` |
 | `main` | `src/models/glm5next/prefill_plan_test.cpp:51` |
 | `main` | `src/models/hy4flash/context_policy_test.cpp:8` |
-| `main` | `src/models/hy4flash/dfly_parity.cpp:611` |
-| `main` | `src/models/hy4flash/dfly_real.cpp:119` |
+| `main` | `src/models/hy4flash/dfly_parity.cpp:612` |
+| `main` | `src/models/hy4flash/dfly_real.cpp:120` |
 | `main` | `src/models/hy4flash/dfly_test.cpp:429` |
 
 ## Files

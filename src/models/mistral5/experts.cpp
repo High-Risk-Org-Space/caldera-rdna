@@ -1,5 +1,6 @@
 // src/models/mistral5/experts.cpp - see experts.hpp.
 #include "models/mistral5/experts.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -92,13 +93,13 @@ struct TierExperts::Impl {
             server.join();
         }
         for (cudaEvent_t e : done_ev)
-            if (e) cudaEventDestroy(e);
-        if (seq) cudaFree(seq);
-        if (d_tab) cudaFree(d_tab);
-        if (log_done) cudaEventDestroy(log_done);
-        if (d_log) cudaFree(d_log);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (seq) BASALT_GPU_CHECK_QUIET(cudaFree(seq));
+        if (d_tab) BASALT_GPU_CHECK_QUIET(cudaFree(d_tab));
+        if (log_done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(log_done));
+        if (d_log) BASALT_GPU_CHECK_QUIET(cudaFree(d_log));
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
-            if (p) cudaFreeHost(p);
+            if (p) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         if (acts) platform::free_aligned(acts);
     }
 
@@ -424,7 +425,7 @@ void TierExperts::merge(int l, int rows, float* out, cudaStream_t stream, const 
               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{});
     if ((l + 1) % p.layers_per_event && l + 1 < p.learn_layers) return;
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
-    cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
+    BASALT_GPU_CHECK(cudaStreamIsCapturing(stream, &cs));   // a captured window records the event as its own node
     const cudaEvent_t done = p.done_ev[(size_t) (l / p.layers_per_event)];
     if (const cudaError_t ce = cudaEventRecordWithFlags(done, stream,
                                                        cs == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);

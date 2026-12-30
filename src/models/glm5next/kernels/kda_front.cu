@@ -7,6 +7,7 @@
 // form of the reference with a gate lower bound (a = ssm_a = -exp(A_log), per head), beta is sigmoid.
 // hc <= 1024 (the model's is 128).
 #include "models/glm5next/kernels/kda_front.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -104,7 +105,7 @@ void kda_front(const float* x, size_t x_stride, const float* hist, const float* 
                int n_heads, int hc, cudaStream_t stream) {
     if (n_heads <= 0 || hc <= 0 || hc > 1024) return;
     kda_front_kernel<<<n_heads, hc, 0, stream>>>(x, x_stride, hist, conv, a, dt, a_neg, b_raw, qn, kn, vout, g, beta,
-                                                 hc, FrontStrides{});
+                                                 hc, FrontStrides{}); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void kda_front_rows(const float* ext, const float* conv, const float* a, const float* dt, const float* a_neg,
@@ -121,7 +122,7 @@ void kda_front_rows(const float* ext, const float* conv, const float* a, const f
     tok.dot = fronts + 4 * n + (size_t) n_heads;
     kda_front_kernel<<<dim3((unsigned) n_heads, (unsigned) rows), hc, 0, stream>>>(
         ext + 3 * row, n, ext, conv, a, dt, a_neg, b_raw, fronts, fronts + n, fronts + 2 * n, fronts + 3 * n,
-        fronts + 4 * n, hc, tok);
+        fronts + 4 * n, hc, tok); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

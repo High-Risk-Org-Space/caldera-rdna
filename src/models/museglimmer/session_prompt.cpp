@@ -1,5 +1,6 @@
 // src/models/museglimmer/session_prompt.cpp - a Muse Glimmer session's prompt: the chunks of the canonical grid.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/vision/video.hpp"
 
@@ -21,7 +22,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
     std::string err;
     const cudaStream_t ps = r.beside ? sh_->prompt.beside_stream() : stream_;
-    if (r.beside) cudaStreamSynchronize(stream_);   // after the session's own work
+    if (r.beside) BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));   // after the session's own work
     int windows = 0;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
@@ -56,7 +57,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
         t0 += n;
         if (r.progress && (n > kRows || windows % 64 == 0 || t0 == r.n_tokens)) {
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
             r.progress(t0);
         }
     }
@@ -77,7 +78,7 @@ model::Result Session::lend_encoder() {
     enc.set_lender({[sh, spare](uint64_t want, std::string& e) {
                         sh->prompt.park();
                         size_t free_b = 0, total_b = 0;
-                        cudaMemGetInfo(&free_b, &total_b);
+                        BASALT_GPU_CHECK(cudaMemGetInfo(&free_b, &total_b));
                         if (free_b >= want + spare) return true;
                         std::string ue;
                         if (!sh->prompt.unpark(ue)) basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());

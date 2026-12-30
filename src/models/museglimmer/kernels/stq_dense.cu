@@ -4,6 +4,7 @@
 // All T in 1..64 execute the exact same per-warp K-block partition (NWARP = 4), the exact same mma.m16n8k16
 // accumulation order, and the exact same warp reduction order, guaranteeing bit-identical rows across T and position.
 #include "basalt/models/museglimmer/stq_dense.hpp"
+#include "basalt/gpu/check.hpp"
 #include "stq_dense_internal.cuh"
 #include "stq_prompt_internal.cuh"
 
@@ -385,7 +386,7 @@ void launch_t8_grid(Kernel kernel, dim3 grd, dim3 blk, cudaStream_t st, const De
     const unsigned wave = (unsigned) current_device_sm_count() * 6u;
     if (grd.x < wave) {
         (void) bk::pdl_consume_plain();
-        kernel<<<grd, blk, 0, st>>>(a);
+        kernel<<<grd, blk, 0, st>>>(a); BASALT_GPU_CHECK_LAUNCH();
     } else {
         bk::launch_pdl(kernel, grd, blk, 0, st, a);
     }

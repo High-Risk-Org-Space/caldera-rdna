@@ -1,5 +1,6 @@
 // src/models/museglimmer/prompt.cpp - the prompt path of a Muse Glimmer session (prompt.hpp).
 #include "models/museglimmer/prompt.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/model/beside.hpp"
@@ -96,15 +97,15 @@ uint64_t PromptPath::bytes(const Geometry& g, bool drafter, bool has_stq) {
 
 PromptPath::~PromptPath() {
     for (cudaEvent_t e : {pace_[0], pace_[1]})
-        if (e) cudaEventDestroy(e);
-    if (beside_) cudaStreamDestroy(beside_);
-    if (staged_) cudaEventDestroy(staged_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (beside_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(beside_));
+    if (staged_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(staged_));
     for (cudaEvent_t e : {tap_sent_, tap_used_})
-        if (e) cudaEventDestroy(e);
-    if (io_h_) cudaFreeHost(io_h_);
-    if (cpos_h_) cudaFreeHost(cpos_h_);
-    if (blas_) cublasDestroy((cublasHandle_t) blas_);
-    if (base_) cudaFree(base_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (io_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(io_h_));
+    if (cpos_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(cpos_h_));
+    if (blas_) { BASALT_GPU_IGNORE(cublasDestroy((cublasHandle_t) blas_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+    if (base_) BASALT_GPU_CHECK_QUIET(cudaFree(base_));
 }
 
 bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
@@ -120,14 +121,14 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
         return false;
     }
     int lo = 0, hi = 0;
-    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
     if (cudaStreamCreateWithPriority(&beside_, cudaStreamNonBlocking, hi) != cudaSuccess) {
         cudaGetLastError();
         err = "cannot create the prompt path's stream";
         return false;
     }
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const bool later_split = m.cut().split() && dev != m.device();
     need_blas_ = use_draft && (!bf16_gemm_scaled_supported() || later_split);
     if (need_blas_) {
@@ -149,16 +150,16 @@ bool PromptPath::init(const MuseGlimmerModel& m, std::string& err) {
                 return false;
             }
         }
-        cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
-        cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE);   // the matrices' tensor scales are on the device
+        BASALT_BLAS_CHECK(cublasSetMathMode(h, CUBLAS_DEFAULT_MATH));
+        BASALT_BLAS_CHECK(cublasSetPointerMode(h, CUBLAS_POINTER_MODE_DEVICE));   // the matrices' tensor scales are on the device
     }
     return unpark(err);
 }
 
 void PromptPath::park() {
     if (!base_) return;
-    cudaDeviceSynchronize();   // every chunk's stream has finished with them
-    cudaFree(base_);
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());   // every chunk's stream has finished with them
+    BASALT_GPU_CHECK_QUIET(cudaFree(base_));
     base_ = nullptr;
 }
 
@@ -176,23 +177,23 @@ bool PromptPath::unpark(std::string& err) {
     }
     c = Carve{static_cast<uint8_t*>(base_)};
     layout(c, m_->geo(), use_draft, has_stq, need_blas_);
-    if (zero_) cudaMemset(zero_, 0, sizeof(float));
+    if (zero_) BASALT_GPU_CHECK(cudaMemset(zero_, 0, sizeof(float)));
     return true;
 }
 
 const int32_t* PromptPath::positions(int rows, int64_t pos0, cudaStream_t st) {
-    cudaEventSynchronize(staged_);
+    BASALT_GPU_CHECK(cudaEventSynchronize(staged_));
     for (int i = 0; i < rows; ++i) io_h_[kChunk + i] = (int32_t) (pos0 + i);
-    cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaEventRecord(staged_, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaEventRecord(staged_, st));
     return io_ + kChunk;
 }
 
 void PromptPath::picture(const float* rows, int n, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, int l1) {
     const int E = m_->geo().n_embd;
     const int32_t* pos = positions(n, pos0, st);
-    cudaMemcpyAsync(x_, rows, (size_t) n * E * 4, cudaMemcpyHostToDevice, st);
-    cudaStreamSynchronize(st);   // `rows` may be pageable and go away after the call
+    BASALT_GPU_CHECK(cudaMemcpyAsync(x_, rows, (size_t) n * E * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaStreamSynchronize(st));   // `rows` may be pageable and go away after the call
     forward(0, l1 < 0 ? m_->geo().n_layers : l1, n, pos0, pos, caches, st, false);
 }
 
@@ -200,14 +201,14 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
                        int l1) {
     const MuseGlimmerModel& m = *m_;
     const Geometry& g = m.geo();
-    cudaEventSynchronize(staged_);
+    BASALT_GPU_CHECK(cudaEventSynchronize(staged_));
     for (int i = 0; i < rows; ++i) {
         io_h_[i] = tokens[i];
         io_h_[kChunk + i] = (int32_t) (pos0 + i);
     }
-    cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaEventRecord(staged_, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaEventRecord(staged_, st));
     const Mat& em = m.embedding();
     embed_rows(em.w, em.scale, em.rows, io_, rows, g.n_embd, g.rms_eps, x_, st);
     const int32_t* pos = io_ + kChunk;
@@ -224,8 +225,8 @@ void PromptPath::product(const Mat& w, float* y, int64_t ld, const void* act, in
     bk::nvfp4p::to_bf16(w.w, w.rows, w.K, wb_, st);
     const uint16_t* wb = wb_;
     const cublasHandle_t h = (cublasHandle_t) blas_;
-    cublasSetStream(h, st);
-    cublasSetWorkspace(h, blas_ws_, kBlasWorkspace);
+    BASALT_BLAS_CHECK(cublasSetStream(h, st));
+    BASALT_BLAS_CHECK(cublasSetWorkspace(h, blas_ws_, kBlasWorkspace));
     if (main_bits_) {   // [split] a later card: the main card's algorithm
         if (!main_bits_->gemm(w.rows, rows, w.K, w.scale, wb, act, zero_, y, ld, blas_ws_, kBlasWorkspace, st))
             throw std::runtime_error("museglimmer prompt: the main card's cuBLAS algorithm does not run on this card");
@@ -254,7 +255,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     for (int l = l0; l < l1; ++l) {
         if (paced && l % kSlice == 0) {
             const int i = l / kSlice;
-            if (i >= 2) cudaEventSynchronize(pace_[i % 2]);
+            if (i >= 2) BASALT_GPU_CHECK(cudaEventSynchronize(pace_[i % 2]));
             model::beside_take(((int64_t) rows * std::min(kSlice, g.n_layers - l) + g.n_layers - 1) / g.n_layers);
         }
         const LayerWeights& w = m.layer(l);
@@ -296,7 +297,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         if (l + 1 < g.n_layers && !next_stq) attn_input(l + 1);
         for (int j = 0; j < kTaps; ++j)
             if (kTapLayers[j] == l) drafter_tap(j, x_, rows, st);
-        if (paced && (l % kSlice == kSlice - 1 || l + 1 == l1)) cudaEventRecord(pace_[(l / kSlice) % 2], st);
+        if (paced && (l % kSlice == kSlice - 1 || l + 1 == l1)) BASALT_GPU_CHECK(cudaEventRecord(pace_[(l / kSlice) % 2], st));
     }
 }
 

@@ -1,5 +1,6 @@
 // src/models/museglimmer/vision/encoder.cpp - see encoder.hpp.
 #include "models/museglimmer/vision/encoder.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/platform/file.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
@@ -132,20 +133,20 @@ struct ImageEncoder::Impl {
 
     ~Impl() {
         drop();
-        if (blas) cublasDestroy(blas);
+        if (blas) { BASALT_GPU_IGNORE(cublasDestroy(blas), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
         for (int i = 0; i < 2; ++i) {
-            if (ready[i]) cudaEventDestroy(ready[i]);
-            if (freed[i]) cudaEventDestroy(freed[i]);
+            if (ready[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ready[i]));
+            if (freed[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(freed[i]));
         }
-        if (s) cudaStreamDestroy(s);
-        if (cs) cudaStreamDestroy(cs);
-        if (host) cudaFreeHost(host);
+        if (s) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+        if (cs) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
+        if (host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(host));
     }
     void drop() {
         if (!base) return;
-        if (s) cudaStreamSynchronize(s);
-        if (cs) cudaStreamSynchronize(cs);
-        cudaFree(base);
+        if (s) BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+        if (cs) BASALT_GPU_CHECK(cudaStreamSynchronize(cs));
+        BASALT_GPU_CHECK_QUIET(cudaFree(base));
         base = nullptr;
         region_patches = 0;
     }
@@ -321,8 +322,8 @@ bool ImageEncoder::stage(const Geometry& g, int fd, const TensorFind& find, std:
              cuda_ok(cudaEventCreateWithFlags(&m->freed[i], cudaEventDisableTiming), "event", err);
     ok = ok && blas_ok(cublasCreate(&m->blas), "cublasCreate", err);
     if (!ok) return false;
-    cublasSetStream(m->blas, m->s);
-    cublasSetMathMode(m->blas, CUBLAS_DEFAULT_MATH);
+    BASALT_BLAS_CHECK(cublasSetStream(m->blas, m->s));
+    BASALT_BLAS_CHECK(cublasSetMathMode(m->blas, CUBLAS_DEFAULT_MATH));
     impl_ = std::move(m);
     return true;
 }
@@ -431,7 +432,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     if (!ok) return false;
 
     const float one = 1.f, zero = 0.f;
-    cublasSetWorkspace(m.blas, r.ws, kCublasWorkspace);
+    BASALT_BLAS_CHECK(cublasSetWorkspace(m.blas, r.ws, kCublasWorkspace));
     // Y[rows][outn] = alpha X[rows][in] . Wt[outn][in]^T
     auto linear = [&](const void* X, const void* Wt, void* Y, int rows, int in, int outn, cudaDataType in_t, cudaDataType w_t,
                       float alpha) {
@@ -443,7 +444,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     auto plan_rows = [&](int rows) {
         if (rows == planned) return;
         const int32_t bnd[2] = {0, rows};
-        cudaMemcpyAsync(r.bounds, bnd, 8, cudaMemcpyHostToDevice, s);   // pageable: copied before the call returns
+        BASALT_GPU_CHECK(cudaMemcpyAsync(r.bounds, bnd, 8, cudaMemcpyHostToDevice, s));   // pageable: copied before the call returns
         mx::plan_blocks(r.bounds, 1, r.blk_off, s);
         planned = rows;
     };
@@ -468,17 +469,17 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     const uint8_t* host_layers = m.host + m.g_bytes;
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int bi = l & 1;
-        if (l >= 2) cudaStreamWaitEvent(m.cs, m.freed[bi], 0);
+        if (l >= 2) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.cs, m.freed[bi], 0));
         ok = ok && cuda_ok(cudaMemcpyAsync(r.layer[bi], host_layers + (uint64_t) l * m.ls.bytes, m.ls.bytes, cudaMemcpyHostToDevice,
                                            m.cs), "streaming a layer", err);
-        cudaEventRecord(m.ready[bi], m.cs);
+        BASALT_GPU_CHECK(cudaEventRecord(m.ready[bi], m.cs));
     };
     // the copies wait for what the stream queued so far (the region's globals)
     cudaEvent_t start = nullptr;
     ok = ok && cuda_ok(cudaEventCreateWithFlags(&start, cudaEventDisableTiming), "event", err);
     if (ok) {
-        cudaEventRecord(start, s);
-        cudaStreamWaitEvent(m.cs, start, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(start, s));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(m.cs, start, 0));
     }
     if (ok && g.layers > 0) fetch(0);
     if (ok && g.layers > 1) fetch(1);
@@ -503,7 +504,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
     float* att = (float*) r.big2;
     for (int l = 0; ok && l < g.layers; ++l) {
         const int bi = l & 1;
-        cudaStreamWaitEvent(s, m.ready[bi], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(s, m.ready[bi], 0));
         const uint8_t* L = r.layer[bi];
         auto F32 = [&](uint64_t off) { return (const float*) (L + off); };
         // attention: q, k, v a chunk of rows at a time, then the window's or frame's attention, then proj
@@ -531,7 +532,7 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
             mx8(L + m.ls.down, W, F, rc, r.cbuf);
             launch_bias_residual(r.x + (size_t) r0 * W, r.cbuf, F32(m.ls.down_b), rc, W, s);
         }
-        cudaEventRecord(m.freed[bi], s);
+        BASALT_GPU_CHECK(cudaEventRecord(m.freed[bi], s));
         if (ok && l + 2 < g.layers) fetch(l + 2);
     }
     if (ok) {
@@ -563,8 +564,8 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         ok = ok && cuda_ok(cudaMemcpyAsync(out.data(), y, out.size() * 4, cudaMemcpyDeviceToHost, s), "the rows", err);
     }
     ok = cuda_ok(cudaStreamSynchronize(s), "the encoder", err) && ok;
-    cudaStreamSynchronize(m.cs);
-    if (start) cudaEventDestroy(start);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
+    if (start) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(start));
     if (ok) ok = cuda_ok(cudaGetLastError(), "the encoder's kernels", err);
     return ok;
 }

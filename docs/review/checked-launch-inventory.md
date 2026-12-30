@@ -24,6 +24,9 @@ keep writing cuda* and are checked identically on both backends):
   mandatory at the call site. Used for the 10 cublasLt descriptor destroys in
   `src/vision/encoder_cuda.cu` (cleanup; failure only leaks the descriptor, and
   the cublas status text is not a cudaError_t).
+- `BASALT_BLAS_CHECK(expr)` / `BASALT_BLAS_CHECK_QUIET(expr)` — same check for
+  cublas/hipblas status codes, which are not cudaError_t: the message carries
+  the numeric BLAS status instead of unrelated cudaGetErrorString text.
 
 Falsifier: `tests/core/gpu_check_helper_test.cpp` (cpu-labelled, runs in HIP CI)
 drives the backend-agnostic core with fake error codes: success passes, an injected
@@ -69,14 +72,54 @@ BASALT_GPU_CHECK_LAUNCH (or an existing GetLastError check after an if/else chai
 
 So the served production path outside the model families (core, dense, kernels,
 prefill, vision, diffusion, program, headers) has zero bare statements and zero
-unchecked launches. Not yet swept, exact remaining denominators: src/models
-3,168 (2,693 bare + 475 launches), tests 3,295 (3,273 + 22), tools 3 — total
-6,466. Those are the next subsystem batches; this sweep does not claim them.
+unchecked launches. Not yet swept at that point, exact remaining denominators:
+src/models 3,168 (2,693 bare + 475 launches), tests 3,295 (3,273 + 22), tools 3
+— total 6,466.
+
+## src/models sweep (phase 3, stage 2b)
+
+Four family batches (inkling2+hy4flash, qwen4exp, deepseek41+ernie55,
+mistral5+gemma4+museglimmer+glm5next+qwen3_moe+qwen35+llama_qwen3+nemotron_h)
+took src/models to zero bare statements and zero unchecked launches.
+Denominator reconciliation, script-counted at each step:
+
+- Start: models 3,168 unchecked (2,693 bare + 475 launches), baseline 6,466.
+- Lint corrections in batch 1: scan `.inc` kernel-body files (94 unchecked
+  sites in qwen4exp `.inc` bodies were invisible to the lint; 24 of them are
+  unchecked under the corrected lint) and recognise launches already followed
+  by the local `check("...")`/`check_launch()` helpers that throw on
+  cudaGetLastError (292 model launches were lint false positives;
+  `check(bool, ...)` test assertions do not count). Models denominator after
+  corrections: 2,970 (2,705 bare + 265 launches).
+- Batches: 2,970 -> 1,592 -> 992 -> 502 -> 0. Baseline 6,466 -> 4,890 ->
+  4,290 -> 3,800 -> 3,298.
+- Beyond the lint denominator, 1,048 discarded statement-position calls the
+  line-start lint does not count (e.g. `if (x) cudaFree(p);`,
+  `for (...) cudaFree(p);`, comma chains) were converted as well.
+- 420 launches gained BASALT_GPU_CHECK_LAUNCH; conditional (unbraced
+  if/else/for) launches are brace-wrapped so else-binding cannot break, and
+  the one macro-definition launch (dec_moe_host.cuh) keeps its continuation
+  backslashes. Launches already followed by a local check helper were left.
+- Intentional ignores (46, each with the reason at the call site):
+  stream/event-query polling and flush probes (not-ready is an expected
+  result), BLAS descriptor/handle destroys in cleanup, peer-access enable
+  (already-enabled is benign), and 2 device-side cudaGraphSetConditional
+  calls inside __global__ kernels (no host error path; the checking macro
+  cannot run on device).
+- Throw semantics: BASALT_GPU_CHECK throws GpuError. 411 converted sites sit
+  in bool+err functions, which may now throw on GPU failure instead of
+  returning false — documented in each batch, same precedent as the
+  production-path sweep. Destructor/noexcept/cleanup sites and free/destroy
+  calls use the non-throwing QUIET variant, which logs instead.
+
+Remaining exact denominators: tests 3,295 (3,273 bare + 22 launches), tools 3
+— total 3,298, all of it outside src/. Those are the next subsystem batches;
+this sweep does not claim them.
 
 ## Enforcement
 
 `scripts/gpu_call_baseline.json` is the explicit allowlist: the exact remaining
-unchecked count per file (387 files, 6,466 sites). CI runs
+unchecked count per file (141 files, 3,298 sites, all in tests/tools). CI runs
 `scripts/test_check_gpu_calls.py` (unit tests, including the injected-site
 falsifier: a new bare `cudaMemcpy` in a scratch tree fails the lint, the checked
 form passes) and `scripts/check_gpu_calls.py`, which fails when any file's count

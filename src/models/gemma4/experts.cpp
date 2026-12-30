@@ -1,5 +1,6 @@
 // src/models/gemma4/experts.cpp - see experts.hpp.
 #include "models/gemma4/experts.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -73,12 +74,12 @@ struct TierExperts::Impl {
             server.join();
         }
         for (cudaEvent_t e : done_ev)
-            if (e) cudaEventDestroy(e);
-        if (seq) cudaFree(seq);
-        if (d_tab) cudaFree(d_tab);
-        if (d_log) cudaFree(d_log);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (seq) BASALT_GPU_CHECK_QUIET(cudaFree(seq));
+        if (d_tab) BASALT_GPU_CHECK_QUIET(cudaFree(d_tab));
+        if (d_log) BASALT_GPU_CHECK_QUIET(cudaFree(d_log));
         for (void* p : {(void*) bell, (void*) x_m, (void*) ids_m, (void*) h_tab, (void*) h_log})
-            if (p) cudaFreeHost(p);
+            if (p) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         if (acts) platform::free_aligned(acts);
     }
 
@@ -307,7 +308,7 @@ void TierExperts::merge(int l, int rows, const int32_t* ids, float* out, cudaStr
     Impl& p = *impl_;
     moe_merge(ids, rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream);
     cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
-    cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
+    BASALT_GPU_CHECK(cudaStreamIsCapturing(stream, &cs));   // a captured window records the event as its own node
     if (const cudaError_t ce = cudaEventRecordWithFlags(p.done_ev[(size_t) l], stream,
                                                         cs == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);
         ce != cudaSuccess)
