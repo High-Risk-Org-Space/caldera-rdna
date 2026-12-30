@@ -1,6 +1,7 @@
 // src/prefill/moe_mmq.cu - see include/basalt/prefill/moe_mmq.hpp.  llama.cpp's MMQ (ggml-cuda, MIT) lives in
 // src/prefill/mmq/; mmq_host.cu supplies the host symbols it references.
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "mmq/mmq.cuh"
 #include "mmq/quantize.cuh"
@@ -264,7 +265,7 @@ void quantize(const float* x, const int32_t* ids, void* xq, int t, int64_t cols,
 
 Context::Context() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     ctx_ = new ggml_backend_cuda_context(dev);
 }
 Context::~Context() { delete (ggml_backend_cuda_context*) ctx_; }
@@ -316,11 +317,13 @@ void gather_native(const void* gate, const void* up, size_t gate_bytes, const vo
         copy16_kernel<<<blocks(na + nb + nc + 1), 256, 0, s>>>((const uint4*) gate, na, (const uint4*) up, nb,
                                                                (uint4*) gu_dst, (const uint4*) down, nc, (uint4*) d_dst,
                                                                (const uint4*) tail, (uint4*) tail_dst);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         const int64_t na = (int64_t) gate_bytes, nb = (int64_t) up_bytes, nc = (int64_t) d_bytes;
         copy1_kernel<<<blocks(na + nb + nc + 16), 256, 0, s>>>((const uint8_t*) gate, na, (const uint8_t*) up, nb,
                                                               (uint8_t*) gu_dst, (const uint8_t*) down, nc, (uint8_t*) d_dst,
                                                               (const uint8_t*) tail, (uint8_t*) tail_dst);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     ck(cudaGetLastError(), "gather_native");
 }
@@ -389,6 +392,7 @@ void swiglu(const float* gu, float* h, int64_t rows, int64_t n_ff, bool interlea
     if (form.gate_softcap > 0.0f || form.up_softcap > 0.0f)
         swiglu_kernel<true><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
                                                                 form.gate_softcap, form.up_softcap, form.row_expert, ts);
+        BASALT_GPU_CHECK_LAUNCH();
     else
         swiglu_kernel<false><<<blocks(rows * n_ff), 256, 0, s>>>(gu, h, rows, n_ff, interleaved, (const float4*) tail, bounds, n,
                                                                  0.0f, 0.0f, form.row_expert, ts);

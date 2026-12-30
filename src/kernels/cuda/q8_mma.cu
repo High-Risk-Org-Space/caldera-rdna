@@ -5,6 +5,7 @@
 // src/ops/linear/swiglu/q8/shapes/n12288_k2048.cu and src/ops/dynamic_grouped_conv/add/add.cpp. The output here is FP32
 // rows [token][row] in place of BF16, and the gate/up pair runs as two products.
 #include "basalt/kernels/q8_mma.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -325,7 +326,7 @@ Segs pack_segs(const Args& a) {
 bool is_gfx12_device() {
     static int cached[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (dev >= 0 && dev < 16 && cached[dev] >= 0) return cached[dev] != 0;
     hipDeviceProp_t prop{};
     const bool g12 = (hipGetDeviceProperties(&prop, dev) == hipSuccess) &&
@@ -340,6 +341,7 @@ void launch_gemv(const Args& a) {
     if (total_rows <= 0) return;
     const dim3 grid((total_rows + 3) / 4, 1, 1);
     q8_gemv_gfx12_kernel<TCap><<<grid, 128, 0, a.s>>>(a.x, pack_segs(a), a.k, a.t);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_gemv_tiles(const Args& a) {
     int total_rows = 0;
@@ -355,6 +357,7 @@ void launch_gemv_tiles(const Args& a) {
         else if (dt <= 2) q8_gemv_gfx12_kernel<2><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
         else if (dt <= 4) q8_gemv_gfx12_kernel<4><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
         else q8_gemv_gfx12_kernel<8><<<grid, 128, 0, a.s>>>(xt, sg, a.k, dt);
+        BASALT_GPU_CHECK_LAUNCH();
     }
 }
 template <int BN_TILE>
@@ -364,6 +367,7 @@ void launch_wmma(const Args& a) {
     if (total_tiles <= 0) return;
     const dim3 grid(total_tiles, (a.t + BN_TILE - 1) / BN_TILE, 1);
     q8_wmma_gfx12_kernel<BN_TILE><<<grid, 128, 0, a.s>>>(a.x, pack_segs(a), a.k, a.t);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 }  // namespace
 bool takes(Table, int64_t K, int T) {
@@ -659,7 +663,7 @@ template <class Cfg>
 void launch(const Args& a) {
     static bool attr = false;
     if (!attr) {
-        cudaFuncSetAttribute(q8_a16_mma_kernel<Cfg>, cudaFuncAttributeMaxDynamicSharedMemorySize, Cfg::kSharedBytes);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(q8_a16_mma_kernel<Cfg>, cudaFuncAttributeMaxDynamicSharedMemorySize, Cfg::kSharedBytes));
         attr = true;
     }
     Segs sg{};
@@ -922,7 +926,7 @@ void launch_sliced(const Args& a) {
     constexpr int smem = (int) sizeof(SlicedStorage<S>);
     static bool attr = false;
     if (!attr) {
-        cudaFuncSetAttribute(q8_sliced_kernel<S, SharedScales>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(q8_sliced_kernel<S, SharedScales>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
         attr = true;
     }
     const dim3 grid((unsigned) tiles, (unsigned) ((a.n + Cap - 1) / Cap));

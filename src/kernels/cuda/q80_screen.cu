@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose one-column Q8_0 arithmetic the exact rows repeat.
 #include "basalt/kernels/q80_screen.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/head_proxy.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -552,17 +553,20 @@ void q80_screen_pack(const void* head_q8_0, int n_in, int64_t n_rows, void* scre
     check_width(n_in, "q80_screen_pack");
     check_planes(n_in, planes, "q80_screen_pack");
     const cudaStream_t s = (cudaStream_t) stream;
-    cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s);   // the last tile's rows past n_rows score as zeros
+    BASALT_GPU_CHECK(cudaMemsetAsync(screen, 0, px::bytes(n_rows, n_in), s));   // the last tile's rows past n_rows score as zeros
     const int64_t total = n_rows * (n_in / 32);
     const unsigned blocks = (unsigned) ((total + 127) / 128);
     const Q80B* h = (const Q80B*) head_q8_0;
     uint16_t* sc = px::scales(screen, n_rows, n_in);
     if (n_in == 2048 && planes)
         q80_screen_pack_kernel<2048, true><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
+        BASALT_GPU_CHECK_LAUNCH();
     else if (n_in == 2048)
         q80_screen_pack_kernel<2048, false><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
+        BASALT_GPU_CHECK_LAUNCH();
     else
         q80_screen_pack_kernel<3072, false><<<blocks, 128, 0, s>>>(h, n_rows, (uint4*) screen, sc);
+        BASALT_GPU_CHECK_LAUNCH();
     check("q80_screen_pack");
 }
 
@@ -608,9 +612,9 @@ size_t q80_screen_topk_scratch_bytes(int64_t n_rows, int ncols) {
 template <class K>
 dim3 score_grid(K kernel, int64_t tiles) {
     int dev = 0, sms = 0, occ = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kernel, 128, 0);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kernel, 128, 0));
     const int64_t fit = (int64_t) std::max(1, sms) * std::max(1, occ);
     return dim3((unsigned) std::min<int64_t>(tiles, fit));
 }

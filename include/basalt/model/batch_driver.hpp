@@ -8,6 +8,7 @@
 #pragma once
 
 #include "basalt/core/graph.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
@@ -121,7 +122,7 @@ public:
             if (!batch_forward(v, err)) {
                 {
                     core::window_clock::Timer t(core::window_clock::Part::gpu_wait);   // the drain only
-                    cudaStreamSynchronize(st);
+                    BASALT_GPU_CHECK(cudaStreamSynchronize(st));
                 }
                 return {Status::Error, who + ": " + err};
             }
@@ -140,7 +141,7 @@ public:
             if (!fresh.begin(st, err)) return {Status::Error, who + ": " + err};
             const auto drop = [&] {   // the stream leaves the capture before the window's end syncs it
                 cudaGraph_t dropped = nullptr;
-                cudaStreamEndCapture(st, &dropped);
+                BASALT_GPU_CHECK(cudaStreamEndCapture(st, &dropped));
                 if (dropped) cudaGraphDestroy(dropped);
                 cudaGetLastError();
             };
@@ -232,7 +233,7 @@ public:
         GraphLru<core::CapturedGraph>::Key key;
         if (!batch_stage(v0, key, err)) return {Status::Error, who + ": " + err};
         if (!batch_forward_stage0(v0, err)) {
-            cudaStreamSynchronize(st0);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st0));
             return {Status::Error, who + ": " + err};
         }
         if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) return {Status::Error, who + ": CUDA: " + cudaGetErrorString(e)};
@@ -267,7 +268,7 @@ public:
                 return {Status::Error, who + ": a session's stage-1 stream failed"};
         const BatchView v1{split_stage_.w, split_stage_.ss.data(), reqs, split_stage_.head.data(), n, st1};
         if (!batch_forward_stage1(v1, err)) {
-            cudaStreamSynchronize(st1);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st1));
             return {Status::Error, who + ": " + err};
         }
         if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) return {Status::Error, who + ": CUDA: " + cudaGetErrorString(e)};

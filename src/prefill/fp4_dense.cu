@@ -12,6 +12,7 @@
 // stores write it out, so no thread waits on a load or a store of its own; the tile's token scales are copied into
 // shared memory at the block's start for the same reason.  FP32 outputs go straight from the accumulators.
 #include "basalt/prefill/fp4_dense.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -606,6 +607,7 @@ void quantize(const float* x, int64_t rows, int64_t cols, int64_t ld, void* act,
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<float, false, false><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, nullptr, 0.0f, nullptr, rows, cols, ld, codes, scales, gs, nullptr);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void quantize_static(const float* x, int64_t rows, int64_t cols, int64_t ld, const float* input_scale, void* act, float* gs,
                      void* stream) {
@@ -614,6 +616,7 @@ void quantize_static(const float* x, int64_t rows, int64_t cols, int64_t ld, con
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<float, false, false, true><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, nullptr, 0.0f, input_scale, rows, cols, ld, codes, scales, gs, nullptr);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void rms_norm_quantize_static(const float* x, const float* w, float eps, int64_t rows, int64_t cols, const float* input_scale,
                               void* act, float* gs, void* stream) {
@@ -622,6 +625,7 @@ void rms_norm_quantize_static(const float* x, const float* w, float eps, int64_t
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<float, true, false, true><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, w, eps, input_scale, rows, cols, cols, codes, scales, gs, nullptr);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void quantize_amax(const uint16_t* x, const float* rowmax, int64_t rows, int64_t cols, int64_t ld, void* act, float* gs,
                    void* stream) {
@@ -630,6 +634,7 @@ void quantize_amax(const uint16_t* x, const float* rowmax, int64_t rows, int64_t
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<uint16_t, false, true><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, nullptr, 0.0f, rowmax, rows, cols, ld, codes, scales, gs, nullptr);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, int64_t cols, void* act, float* gs, float* xn,
                        void* stream) {
@@ -638,6 +643,7 @@ void rms_norm_quantize(const float* x, const float* w, float eps, int64_t rows, 
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<float, true, false><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, w, eps, nullptr, rows, cols, cols, codes, scales, gs, xn);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t rows, int64_t cols, void* act, float* gs,
                        uint16_t* xn, void* stream) {
@@ -646,6 +652,7 @@ void rms_norm_quantize(const uint16_t* x, const float* w, float eps, int64_t row
     auto* scales = codes + act_scale_off(rows, cols);
     fp4_quantize_kernel<uint16_t, true, false><<<(unsigned) rows, 256, 0, (cudaStream_t) stream>>>(
         x, w, eps, nullptr, rows, cols, cols, codes, scales, gs, xn);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
              int64_t tokens, float* dst, int64_t ld, bool add, void* stream) {
@@ -657,6 +664,7 @@ void product(const void* w, const float* w_scale, int64_t rows, int64_t K, const
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
     if (add) fp4_product_hip_kernel<1><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
     else     fp4_product_hip_kernel<0><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
                   int64_t tokens, uint16_t* dst, int64_t ld, void* stream) {
@@ -667,6 +675,7 @@ void product_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, 
     const auto* as = ac + act_scale_off(tokens, K);
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
     fp4_product_hip_kernel<2><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t K, const void* act, const float* gs,
                       int64_t tokens, uint16_t* dst, int64_t ld, void* stream) {
@@ -677,6 +686,7 @@ void product_add_bf16(const void* w, const float* w_scale, int64_t rows, int64_t
     const auto* as = ac + act_scale_off(tokens, K);
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 127) / 128));
     fp4_product_hip_kernel<3><<<grid, 256, 0, (cudaStream_t) stream>>>(wc, ws, w_scale, rows, K, ac, as, gs, tokens, dst, ld);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows, int64_t K,
             const void* act, const float* gs, int64_t tokens, uint16_t* dst, int64_t ld, void* stream, float* amax) {
@@ -690,7 +700,9 @@ void swiglu(const void* w_gate, const void* w_up, const float* s_gate, const flo
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 63) / 64));
     fp4_swiglu_hip_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(
         wgc, wgs, s_gate, wuc, wus, s_up, rows, K, ac, as, gs, tokens, dst, ld);
+    BASALT_GPU_CHECK_LAUNCH();
     if (amax) row_amax_bf16_kernel<<<(unsigned) tokens, 256, 0, (cudaStream_t) stream>>>(dst, tokens, rows, ld, amax);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void swiglu_f32(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows, int64_t K,
                 const void* act, const float* gs, int64_t tokens, float* dst, int64_t ld, void* stream) {
@@ -704,6 +716,7 @@ void swiglu_f32(const void* w_gate, const void* w_up, const float* s_gate, const
     dim3 grid((unsigned)((tokens + 127) / 128), (unsigned)((rows + 63) / 64));
     fp4_swiglu_hip_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
         wgc, wgs, s_gate, wuc, wus, s_up, rows, K, ac, as, gs, tokens, dst, ld);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s_gate, const float* s_up, int64_t rows,
                             int64_t K, const void* act, const float* gs, int64_t tokens, const float* input_scale, void* out,
@@ -711,10 +724,10 @@ void swiglu_quantize_static(const void* w_gate, const void* w_up, const float* s
     if (tokens <= 0 || rows <= 0) return;
     float* tmp = nullptr;
     const size_t bytes = (size_t) tokens * (size_t) rows * sizeof(float);
-    (void) hipMallocAsync(&tmp, bytes, (hipStream_t) stream);
+    BASALT_GPU_CHECK_QUIET(hipMallocAsync(&tmp, bytes, (hipStream_t) stream));
     swiglu_f32(w_gate, w_up, s_gate, s_up, rows, K, act, gs, tokens, tmp, rows, stream);
     quantize_static(tmp, tokens, rows, rows, input_scale, out, out_gs, stream);
-    (void) hipFreeAsync(tmp, (hipStream_t) stream);
+    BASALT_GPU_CHECK_QUIET(hipFreeAsync(tmp, (hipStream_t) stream));
 }
 
 }  // namespace basalt::prefill::fp4_dense

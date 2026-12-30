@@ -1,5 +1,6 @@
 // src/core/staged_copy.cpp - see include/basalt/core/staged_copy.hpp.
 #include "basalt/core/staged_copy.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/host_plan.hpp"
 #include "basalt/core/on_device.hpp"
@@ -13,11 +14,11 @@ StagedCopy::~StagedCopy() { release(); }
 void StagedCopy::release() {
     if (src_dev_ >= 0 && src_stream_ != nullptr) {
         const OnDevice on(src_dev_);
-        (void) cudaStreamSynchronize(src_stream_);
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(src_stream_));
     }
     if (dst_dev_ >= 0 && dst_stream_ != nullptr) {
         const OnDevice on(dst_dev_);
-        (void) cudaStreamSynchronize(dst_stream_);
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(dst_stream_));
     }
     if (src_dev_ >= 0) {
         const OnDevice on(src_dev_);

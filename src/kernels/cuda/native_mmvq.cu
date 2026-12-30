@@ -24,6 +24,7 @@
 // SOFTWARE.
 
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/dp4a.hpp"
@@ -2122,11 +2123,13 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
             launch_pdl(native_small_q80_kernel<true>, dim3(blocks), threads, 0, s, w, x, y, n_in, n_out);
         else
             native_small_mmvq_kernel<Weight, Qi, true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+            BASALT_GPU_CHECK_LAUNCH();
     } else {
         if constexpr (std::is_same_v<Weight, Q80Block>)
             launch_pdl(native_small_q80_kernel<false>, dim3(unsigned(n_out)), threads, 0, s, w, x, y, n_in, n_out);
         else
             native_small_mmvq_kernel<Weight, Qi, false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+            BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2208,8 +2211,10 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / QK < VDR * WARPS * WARP / QI) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q5_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q5_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2248,8 +2253,10 @@ void native_q2_0_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / 64 < WARPS * WARP / 2) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q2_0_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q2_0_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2287,8 +2294,10 @@ void native_q3_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q3_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q3_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2320,8 +2329,10 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / 256 < 4 * WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_iq4_xs_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_iq4_xs_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2346,8 +2357,10 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q4_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q4_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2372,8 +2385,10 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     if (n_in / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q6_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q6_k_mmvq_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2394,8 +2409,10 @@ void native_q6_k_mmvq_rows(const void* weights, const int32_t* rows, const void*
     if (n_in / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q6_k_mmvq_rows_kernel<true><<<blocks, threads, 0, s>>>(w, rows, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         native_q6_k_mmvq_rows_kernel<false><<<unsigned(n_out), threads, 0, s>>>(w, rows, x, y, n_in, n_out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -2425,7 +2442,9 @@ void native_shexp_q6k(const float* x, void* x_q8_1, const void* w_gate, const vo
     const auto* xq = static_cast<const Q81Block*>(x_q8_1);
     const unsigned qb = unsigned((n_embd + QUANT_THREADS - 1) / QUANT_THREADS);
     native_quantize_q8_1_kernel<<<qb, QUANT_THREADS, 0, s>>>(x, static_cast<Q81Block*>(x_q8_1), n_embd);
-#define SHEXP_GU(N) case N: shexp_q6k_gu_kernel<N><<<grid, threads, 0, s>>>(x, xq, wg, wu, w_gate_inp, gate, up, g, n_embd, n_ff); break
+    BASALT_GPU_CHECK_LAUNCH();
+#define SHEXP_GU(N) case N: shexp_q6k_gu_kernel<N><<<grid, threads, 0, s>>>(x, xq, wg, wu, w_gate_inp, gate, up, g, n_embd, n_ff);
+BASALT_GPU_CHECK_LAUNCH(); break
     switch (mmvf_block_size(n_embd)) {
         SHEXP_GU(32); SHEXP_GU(64); SHEXP_GU(96); SHEXP_GU(128);
         SHEXP_GU(160); SHEXP_GU(192); SHEXP_GU(224); SHEXP_GU(256);
@@ -2435,8 +2454,10 @@ void native_shexp_q6k(const float* x, void* x_q8_1, const void* w_gate, const vo
     if (n_ff / 256 < WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_embd) + WARPS - 1) / WARPS);
         shexp_q6k_down_kernel<true><<<blocks, threads, hs, s>>>(gate, up, wd, g, out, n_ff, n_embd);
+        BASALT_GPU_CHECK_LAUNCH();
     } else {
         shexp_q6k_down_kernel<false><<<unsigned(n_embd), threads, hs, s>>>(gate, up, wd, g, out, n_ff, n_embd);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     launch_check();
 }
@@ -3215,7 +3236,7 @@ template<int CT, int CG, int RW, int MT>
 void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int ncols, cudaStream_t s, float softcap) {
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (!raised[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != cudaSuccess)
             throw std::runtime_error("native MMVQ: shared-memory opt-in failed");
@@ -3230,10 +3251,10 @@ void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int 
 int sm_count() {
     static std::atomic<int> sms[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     int n = sms[dev].load(std::memory_order_relaxed);
     if (n == 0) {
-        cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
         sms[dev].store(n, std::memory_order_relaxed);
     }
     return n;
@@ -3248,7 +3269,7 @@ void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Bl
 #if defined(BASALT_BACKEND_HIP)
     static std::atomic<int> hip_major[64];
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     int maj = hip_major[dev].load(std::memory_order_relaxed);
     if (maj == 0) {
         cudaDeviceProp prop{};

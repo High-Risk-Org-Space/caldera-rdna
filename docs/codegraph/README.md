@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1379 | 12539 |
+| cpp | 1381 | 12545 |
 | cuda | 283 | 5504 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
-| python | 354 | 6778 |
+| python | 356 | 6792 |
 | shell | 7 | 11 |
 
-Total: 2067 source files, 25388 function
-definitions. Call edges: 37040 resolved to one definition,
-51987 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 54556 external/unresolved
+Total: 2071 source files, 25408 function
+definitions. Call edges: 37060 resolved to one definition,
+52028 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 54982 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -79,7 +79,7 @@ in `ANALYSIS.md`.
 | `engine/models/ernie55` | 493 | 22 | 111 |
 | `serve/web` | 446 | 11 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
-| `tests/core` | 419 | 53 | 0 |
+| `tests/core` | 421 | 54 | 0 |
 | `engine/platform` | 370 | 17 | 0 |
 | `tests/program` | 342 | 58 | 0 |
 | `serve/engine` | 318 | 12 | 0 |
@@ -88,7 +88,7 @@ in `ANALYSIS.md`.
 | `serve/models` | 263 | 16 | 0 |
 | `engine/models/glm5next` | 250 | 29 | 33 |
 | `engine/dense` | 235 | 6 | 0 |
-| `engine/gpu` | 191 | 7 | 0 |
+| `engine/gpu` | 195 | 8 | 0 |
 | `tests/vision` | 136 | 12 | 0 |
 | `serve/api` | 124 | 12 | 0 |
 | `serve/util` | 111 | 11 | 0 |
@@ -105,12 +105,12 @@ in `ANALYSIS.md`.
 | `engine/models/llama_qwen3` | 46 | 2 | 0 |
 | `engine/models/nemotron_h` | 44 | 6 | 9 |
 | `engine/ngram` | 36 | 1 | 0 |
+| `scripts` | 30 | 6 | 5 |
 | `tests/diffusion` | 30 | 3 | 0 |
 | `tools/migrations` | 28 | 4 | 0 |
 | `tests/audio` | 27 | 4 | 0 |
 | `tests/ngram` | 27 | 3 | 0 |
 | `tools/codegraph` | 22 | 1 | 3 |
-| `scripts` | 16 | 4 | 3 |
 | `tests/spec` | 14 | 4 | 0 |
 | `engine/log.hpp` | 13 | 1 | 0 |
 | `tests/common` | 11 | 2 | 0 |
@@ -130,6 +130,7 @@ in `ANALYSIS.md`.
 
 | Function | Location |
 |---|---|
+| `main` | `scripts/check_gpu_calls.py:151` |
 | `main` | `scripts/ci_serve_tests.py:80` |
 | `main` | `serve/server.py:541` |
 | `main` | `src/artifact/dequant.cpp:6` |
@@ -169,7 +170,6 @@ in `ANALYSIS.md`.
 | `main` | `src/models/hy4flash/dfly_parity.cpp:611` |
 | `main` | `src/models/hy4flash/dfly_real.cpp:119` |
 | `main` | `src/models/hy4flash/dfly_test.cpp:429` |
-| `main` | `src/models/hy4flash/kernels/kernels_parity.cpp:1981` |
 
 ## Files
 

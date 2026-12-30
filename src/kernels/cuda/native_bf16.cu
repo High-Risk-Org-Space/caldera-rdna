@@ -1,4 +1,5 @@
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
 
@@ -437,11 +438,11 @@ __global__ void bf16_f32_mmvf_pair_kernel(const float* __restrict__ x, int64_t l
 int sm_count() {
     static int sms[64] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return 1;
     if (sms[dev] == 0) {
         int v = 0;
-        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev));
         sms[dev] = v > 0 ? v : 1;
     }
     return sms[dev];

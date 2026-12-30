@@ -1,6 +1,7 @@
 // Hyper-connections without a cross-stream mix (identity connections): the mixing coefficients of a sublayer
 // (projection and sigmoids, no softmax and no Sinkhorn) and of the final head.
 #include "basalt/kernels/mhc.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -94,8 +95,10 @@ void hc_mixes_plain(const float* x, const float* hc_fn, const float* hc_scale, c
     cudaStream_t st = (cudaStream_t) stream;
     if (n_mix == 8) plain_partial_kernel<8><<<dim3(kHcSplits, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
     else plain_partial_kernel<4><<<dim3(kHcSplits, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
+    BASALT_GPU_CHECK_LAUNCH();
     plain_coef_kernel<<<n_tokens, 32, 0, st>>>(workspace, hc_scale, hc_base, flat, n_mix, a.rms_eps, a.hc_eps,
                                                a.magnitude, coef, hc_plain_coef_stride(n_mix));
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 

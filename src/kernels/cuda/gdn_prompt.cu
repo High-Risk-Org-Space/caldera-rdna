@@ -7,6 +7,7 @@
 // Adapted from Infernix (Ian Ranson and contributors), src/ops/linear_attention/gated_delta_net/chunked/,
 // Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "basalt/kernels/gdn_prompt.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/prefill/i8_rows.cuh"
 
 #include "basalt/gpu/runtime.hpp"
@@ -2081,8 +2082,8 @@ int pick_stripe(int v_heads, int sms) {
     // into a 2-block tail on a subset of CUs, DV=64 avoids the tail imbalance.
     {
         int dev = 0, maj = 0;
-        (void) cudaGetDevice(&dev);
-        (void) cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev));
         if (maj == 11 && v_heads * (S / 64) <= sms * 2 && v_heads * (S / 32) > sms * 2) return 64;
     }
 #endif
@@ -2114,8 +2115,8 @@ template <class In, int HV, int DV> void launch_chunk(float* state, const float*
         int g12 = is_g12[dev].load(std::memory_order_relaxed);
         if (g12 == 0) {
             int maj = 0, min = 0;
-            (void) cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
-            (void) cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+            BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev));
+            BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev));
             g12 = (maj == 12) ? 3 : ((maj == 11 || (maj == 10 && min >= 3)) ? 2 : -1);
             is_g12[dev].store(g12, std::memory_order_relaxed);
         }
@@ -2123,24 +2124,26 @@ template <class In, int HV, int DV> void launch_chunk(float* state, const float*
             const size_t smem = (g12 == 3 ? 2 : 1) * sizeof(Stage<In, DV>);
             static std::atomic<bool> attr_coop12[64];
             if (!attr_coop12[dev].load(std::memory_order_acquire)) {
-                (void) cudaFuncSetAttribute(gdn_chunk_coop_gfx12_kernel<In, HV, DV>,
+                BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(gdn_chunk_coop_gfx12_kernel<In, HV, DV>,
                                             cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                            (int) smem);
+                                            (int) smem));
                 attr_coop12[dev].store(true, std::memory_order_release);
             }
             gdn_chunk_coop_gfx12_kernel<In, HV, DV><<<HV * (S / DV), (DV / 16) * 32, smem, s>>>(
                 state, hist, qkv, conv_w, qk, ctl, y, T);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
         if (g12 == 1) {
         static std::atomic<bool> attr12[64];
         if (!attr12[dev].load(std::memory_order_acquire)) {
-            (void) cudaFuncSetAttribute(gdn_chunk_gfx12_kernel<In, HV, DV>, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                        (int) sizeof(ChunkShared<In, DV>));
+            BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(gdn_chunk_gfx12_kernel<In, HV, DV>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                        (int) sizeof(ChunkShared<In, DV>)));
             attr12[dev].store(true, std::memory_order_release);
         }
         gdn_chunk_gfx12_kernel<In, HV, DV><<<HV * (S / DV), (DV / 16 + 1) * 32, sizeof(ChunkShared<In, DV>), s>>>(
             state, hist, qkv, conv_w, qk, ctl, y, T);
+        BASALT_GPU_CHECK_LAUNCH();
         return;
         }
     }
@@ -2156,6 +2159,7 @@ template <class In, int HV, int DV> void launch_chunk(float* state, const float*
     }
     gdn_chunk_kernel<In, HV, DV><<<HV * (S / DV), (DV / 8 + 1) * 32, sizeof(ChunkShared<In, DV>), s>>>(state, hist, qkv, conv_w,
                                                                                                 qk, ctl, y, T);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace
@@ -2166,6 +2170,7 @@ bool gdn_prompt_supported(int state, int k_heads, int v_heads, int conv_taps) {
 
 template <int HV> void gates_impl(const float* ab, const float* dt, const float* ssm_a, float* gate, float* beta, int64_t T, void* stream) {
     if (T > 0) gdn_gates_kernel<HV><<<(unsigned) ((T * HV + 255) / 256), 256, 0, (cudaStream_t) stream>>>(ab, dt, ssm_a, gate, beta, T);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gdn_gates");
 }
 void gdn_gates(const float* ab, const float* dt, const float* ssm_a, float* gate, float* beta, int64_t T, void* stream, int v_heads) {
@@ -2192,13 +2197,14 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
         Control* ctl = reinterpret_cast<Control*>(qk + (int64_t) HK * chunks);
         gdn_prepare_kernel<In, HV><<<(unsigned) (HK * chunks), NTH, 0, s>>>(history, qkv, conv_w, gate, beta, eps, (int) T,
                                                                             qk, ctl);
+        BASALT_GPU_CHECK_LAUNCH();
         static std::atomic<int> sms[64];
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         if (dev < 0 || dev >= 64) { basalt::log::error("basalt", "gdn_recurrence: device %d out of range", dev); std::abort(); }
         int n = sms[dev].load(std::memory_order_relaxed);
         if (!n) {
-            cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
             sms[dev].store(n, std::memory_order_relaxed);
         }
         switch (pick_stripe(HV, n)) {
@@ -2209,19 +2215,24 @@ void recurrence_impl(float* state, float* history, const In* qkv, const float* c
         }
         // the history after the chunk, once both kernels have read the one before it
         gdn_conv_hist_kernel<In, HV><<<C / 128, 128, 0, s>>>(history, qkv, T);
+        BASALT_GPU_CHECK_LAUNCH();
         constexpr unsigned NT = kNormWarps * 32;
         if (yq)
             gdn_out_norm_token_kernel<In, NormOut::I8, HV><<<(unsigned) T, NT, 0, s>>>(
                 z, gamma, eps, y, reinterpret_cast<uint8_t*>(yq), yq_scale, nullptr, nullptr, nullptr, nullptr, act);
+            BASALT_GPU_CHECK_LAUNCH();
         else if (y8)
             gdn_out_norm_token_kernel<In, NormOut::E4M3, HV><<<(unsigned) T, NT, 0, s>>>(z, gamma, eps, y, y8, y8_scale, nullptr,
                                                                                     nullptr, nullptr, nullptr, act);
+            BASALT_GPU_CHECK_LAUNCH();
         else if (yn16)
             gdn_out_norm_token_kernel<In, NormOut::Bf16, HV><<<(unsigned) T, NT, 0, s>>>(
                 z, gamma, eps, y, nullptr, nullptr, reinterpret_cast<__nv_bfloat16*>(yn16), rowmax, nullptr, nullptr, act);
+            BASALT_GPU_CHECK_LAUNCH();
         else if (y16 || yn)
             gdn_out_norm_token_kernel<In, NormOut::Half, HV><<<(unsigned) T, NT, 0, s>>>(z, gamma, eps, y, nullptr, nullptr,
                                                                                     nullptr, nullptr, y16, yn, act);
+            BASALT_GPU_CHECK_LAUNCH();
     }
     check("gdn_recurrence");
 }
@@ -2255,7 +2266,7 @@ void gdn_recurrence_bf16(float* state, float* history, const uint16_t* qkv, cons
 
 void gdn_prompt_warm() {
     cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, gdn_gates_kernel<32>);
+    BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&a, gdn_gates_kernel<32>));
     (void) cudaGetLastError();
 }
 }  // namespace basalt::kernels

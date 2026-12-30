@@ -1,5 +1,6 @@
 // src/kernels/cuda/nvfp4_planes.cu - see include/basalt/kernels/nvfp4_planes.hpp.
 #include "basalt/kernels/nvfp4_planes.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #if !defined(BASALT_BACKEND_HIP)
@@ -131,11 +132,14 @@ __global__ void to_planes_kernel(V val, int64_t rows, int64_t K, const float* __
 template <class V>
 void round_planes(V val, int64_t rows, int64_t K, void* planes, float* scale, cudaStream_t s) {
     unsigned* amax = reinterpret_cast<unsigned*>(scale);   // the scale's word holds the maximum first
-    cudaMemsetAsync(amax, 0, sizeof(unsigned), s);
+    BASALT_GPU_CHECK(cudaMemsetAsync(amax, 0, sizeof(unsigned), s));
     amax_kernel<<<1024, 256, 0, s>>>(val, rows * K, K, amax);
+    BASALT_GPU_CHECK_LAUNCH();
     gs_kernel<<<1, 1, 0, s>>>(amax, scale);
+    BASALT_GPU_CHECK_LAUNCH();
     const int64_t n = rows * (K / 16);
     to_planes_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, s>>>(val, rows, K, scale, (uint8_t*) planes);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 __device__ __forceinline__ float ue4m3_f32(uint8_t b) {

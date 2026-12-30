@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/kernels/mhc.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #if defined(__HIPCC__)
@@ -514,23 +515,29 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
     if (n_tokens >= kHcTokMin && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
         const int full = n_tokens / kHcTok, rem = n_tokens - full * kHcTok;   // whole blocks, then the tail
         hc_partial_tok_kernel<<<dim3(kHcSplits, full), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
+        BASALT_GPU_CHECK_LAUNCH();
         if (rem)
             hc_partial_decode_1mix_kernel<<<dim3(kHcSplits, kHcCoef), kThreads, 0, st>>>(
                 x + (size_t) full * kHcTok * flat, hc_fn, flat, rem,
                 workspace + (size_t) full * kHcTok * kHcSplits * kSlots);
+            BASALT_GPU_CHECK_LAUNCH();
     } else if (n_tokens >= 2 && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
         if (n_tokens <= kHcDec1MaxT) {
             hc_partial_decode_1mix_kernel<<<dim3(kHcSplits, kHcCoef), kThreads, 0, st>>>(x, hc_fn, flat, n_tokens,
                                                                                          workspace);
+            BASALT_GPU_CHECK_LAUNCH();
         } else {
             hc_partial_decode_3mix_kernel<<<dim3(kHcSplits, kHcCoef / kHcDec3Mix, (n_tokens + kHcDec3Tok - 1) / kHcDec3Tok),
                                             kThreads, 0, st>>>(x, hc_fn, flat, n_tokens, workspace);
+            BASALT_GPU_CHECK_LAUNCH();
         }
     } else {
         hc_partial_kernel<<<dim3(kHcSplits, kHcCoef, n_tokens), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     hc_coef_kernel<<<(n_tokens + 3) / 4, 128, 0, st>>>(workspace, hc_scale, hc_base, flat, n_tokens, a.rms_eps, a.hc_eps,
                                                        a.sinkhorn_iters, coef);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -547,12 +554,15 @@ void hc_mixes_prompt(const float* x, const float* hc_fn, const float* hc_scale, 
     if (n_tokens < 512) {
         hc_partial_tiled_kernel<16, 32, 3, 8, 8>
             <<<dim3(kHcSplits, (n_tokens + 15) / 16), 64, 0, st>>>(x, hc_fn, flat, n_tokens, workspace);
+            BASALT_GPU_CHECK_LAUNCH();
     } else {
         hc_partial_tiled_kernel<32, 32, 3, 16, 8>
             <<<dim3(kHcSplits, (n_tokens + 31) / 32), 128, 0, st>>>(x, hc_fn, flat, n_tokens, workspace);
+            BASALT_GPU_CHECK_LAUNCH();
     }
     hc_coef_kernel<<<(n_tokens + 3) / 4, 128, 0, st>>>(workspace, hc_scale, hc_base, flat, n_tokens, a.rms_eps, a.hc_eps,
                                                        a.sinkhorn_iters, coef);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -560,6 +570,7 @@ void hc_pre(const float* x, const float* pre, int pre_stride, int n_tokens, int 
     const int n4 = n_embd / 4;
     hc_pre_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, (cudaStream_t) stream>>>(x, pre, pre_stride, n_embd,
                                                                                          out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -568,6 +579,7 @@ void hc_post(const float* f, const float* x, const float* coef, int coef_stride,
     const int n4 = n_embd / 4;
     hc_post_kernel<<<dim3((n4 + 127) / 128, n_tokens), 128, 0, (cudaStream_t) stream>>>(f, x, coef, coef_stride,
                                                                                          n_embd, out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 

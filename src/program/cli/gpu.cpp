@@ -1,4 +1,5 @@
 #include "gpu.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/card_link.hpp"
 #include "basalt/kernels/wait_abort.hpp"
@@ -70,8 +71,8 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
         chosen_cards.push_back(c.info);
     }
     int drv = 0, rt = 0;
-    (void) cudaDriverGetVersion(&drv);
-    (void) cudaRuntimeGetVersion(&rt);
+    BASALT_GPU_CHECK_QUIET(cudaDriverGetVersion(&drv));
+    BASALT_GPU_CHECK_QUIET(cudaRuntimeGetVersion(&rt));
     basalt::log::info("basalt", "system: %s, CUDA driver %d.%d / runtime %d.%d",
                       basalt::platform::host_os_name().c_str(),
                       drv / 1000, (drv % 1000) / 10, rt / 1000, (rt % 1000) / 10);
@@ -85,11 +86,11 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
             continue;
         }
         int prev = 0;
-        (void) cudaGetDevice(&prev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&prev));
         size_t free_b = 0, total_b = 0;
         const bool read = cudaSetDevice((int) d) == cudaSuccess && cudaMemGetInfo(&free_b, &total_b) == cudaSuccess;
         const std::string why = read ? "" : cudaGetErrorString(cudaGetLastError());
-        (void) cudaSetDevice(prev);
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
         if (!read) {
             basalt::log::warn("basalt", "gpu %zu is an integrated GPU and its memory is not readable: %s", d,
                               why.c_str());

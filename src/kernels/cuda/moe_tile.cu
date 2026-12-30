@@ -3,6 +3,7 @@
 // with f16 activation rows at xh_pos; MXFP8 on expert_tile.cuh's own kernels with bf16 rows at xh_pos. An entry's bits
 // do not depend on the tile shape or the pairs beside it (expert_tile.cuh), so the shapes below serve every window.
 #include "basalt/kernels/moe_ffn.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/expert_rows.hpp"
@@ -126,10 +127,10 @@ template<class C>
 void set_smem(const void* kern) {
     static thread_local int set_dev = -1;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (set_dev != dev) {
 #if !defined(BASALT_BACKEND_HIP)
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
 #endif
         set_dev = dev;
     }
@@ -157,14 +158,14 @@ template<class C>
 int grid_of(const void* kern, int items) {
     static thread_local int set_dev = -1, resident = 0;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (set_dev != dev) {
         int sms = 0, per = 0;
 #if !defined(BASALT_BACKEND_HIP)
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
 #endif
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+        BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM));
         resident = sms * (per > 0 ? per : 1);
         set_dev = dev;
     }
@@ -350,9 +351,11 @@ void rows_xh(const NativeExpertLayout& L, const float* x, int rows, uint16_t* xh
     if (L.gu_type == xt::kMxfp8)
         rows_xh_copy_kernel<true><<<rblocks + cblocks, 256, 0, s>>>(x, words, rblocks, (const uint32_t*) src, (uint32_t*) dst,
                                                                     n_words, reinterpret_cast<uint32_t*>(xh));
+        BASALT_GPU_CHECK_LAUNCH();
     else
         rows_xh_copy_kernel<false><<<rblocks + cblocks, 256, 0, s>>>(x, words, rblocks, (const uint32_t*) src, (uint32_t*) dst,
                                                                      n_words, reinterpret_cast<uint32_t*>(xh));
+        BASALT_GPU_CHECK_LAUNCH();
     check("moe rows_xh");
 }
 

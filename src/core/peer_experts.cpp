@@ -1,5 +1,6 @@
 // src/core/peer_experts.cpp - see include/basalt/core/peer_experts.hpp.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/vmm.hpp"
@@ -296,24 +297,24 @@ void PeerExperts::exchange_slot(int32_t slot, uint8_t* out, const uint8_t* in, u
 
 void PeerExperts::slot_out(int32_t slot, uint8_t* out, uint64_t off, uint64_t n) {
     On on(device_);
-    cudaMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, cudaMemcpyDeviceToHost, refill_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(out + off, cache_.device_slot(slot) + off, n, cudaMemcpyDeviceToHost, refill_));
 }
 
 void PeerExperts::slot_in(int32_t slot, const uint8_t* in, uint64_t off, uint64_t n) {
     On on(device_);
-    cudaMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, cudaMemcpyHostToDevice, refill_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(const_cast<uint8_t*>(cache_.device_slot(slot)) + off, in + off, n, cudaMemcpyHostToDevice, refill_));
 }
 
 int64_t PeerExperts::mark_in() {
     if (marks_.empty()) return -1;
     On on(device_);
-    cudaEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_);
+    BASALT_GPU_CHECK(cudaEventRecord(marks_[(size_t) (marks_made_ % (int64_t) marks_.size())], refill_));
     return marks_made_++;
 }
 
 void PeerExperts::copies_after(cudaEvent_t ev) {
     On on(device_);
-    cudaStreamWaitEvent(refill_, ev, 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(refill_, ev, 0));
 }
 
 bool PeerExperts::read_wait(std::string& err) {
@@ -552,8 +553,8 @@ const uint8_t* PeerExperts::fetch(int64_t expert, const uint8_t* src, uint64_t b
     scratch_[(size_t) s] = expert;
     uint8_t* dst = scratch_base_ + (uint64_t) s * scratch_bytes_;
     On on(device_);
-    cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, fetch_);
-    cudaEventRecord(fetch_ev_, fetch_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, fetch_));
+    BASALT_GPU_CHECK(cudaEventRecord(fetch_ev_, fetch_));
     return dst;
 }
 

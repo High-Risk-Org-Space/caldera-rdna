@@ -1,5 +1,6 @@
 // src/dense/model.cpp - the dense stack's shared scratch and geometry checks.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "internal.hpp"
@@ -461,7 +462,7 @@ bool Model::vision_attach(int tokens, std::string& err) {
 void Model::vision_detach() {
     if (!enc_arena) return;
     if (encoder) encoder->detach();
-    cudaFree(enc_arena);
+    BASALT_GPU_CHECK_QUIET(cudaFree(enc_arena));
     enc_arena = nullptr;
     enc_bytes = 0;
 }
@@ -612,7 +613,7 @@ bool Model::ready_products(std::string& err) {
     mmq = std::make_unique<prefill::mmq::Context>();
     mmq_chunk = std::make_unique<prefill::mmq::Context>();
     int lo = 0, hi = 0;
-    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
     if (cudaStreamCreateWithPriority(&pre_stream, cudaStreamNonBlocking, hi) != cudaSuccess ||
         cudaStreamCreateWithPriority(&clear_stream, cudaStreamNonBlocking, hi) != cudaSuccess ||
         cudaEventCreateWithFlags(&pre_in, cudaEventDisableTiming) != cudaSuccess ||
@@ -813,7 +814,7 @@ bool size_kv_pool(Model& m, uint64_t reserve, std::string& err) {
 
 ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::string& err) {
     ModelPtr m(new Model());
-    cudaGetDevice(&m->dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&m->dev));
     m->home = m->dev;
     m->g = g;
     m->w = w;

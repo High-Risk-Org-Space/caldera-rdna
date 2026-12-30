@@ -1,5 +1,6 @@
 // src/vision/vision_kernels.cu - see vision_kernels.cuh.
 #include "vision_kernels.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/gpu/hip_mma.cuh"
 
 #include <cstdint>
@@ -579,32 +580,40 @@ inline unsigned blocks(size_t total, int per) { return (unsigned) ((total + per 
 
 void launch_embed_finish(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, cudaStream_t s) {
     embed_finish_k<<<n, 128, 0, s>>>(x, bias, pos_table, gx, gy);
+    BASALT_GPU_CHECK_LAUNCH();
 }
-void launch_rope_table(float* tab, int n, int gx, cudaStream_t s) { rope_table_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
+void launch_rope_table(float* tab, int n, int gx, cudaStream_t s) { rope_table_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx);
+BASALT_GPU_CHECK_LAUNCH(); }
 void launch_layernorm(const float* x, const float* w, const float* b, __nv_bfloat16* y, int n, int cols, float eps,
                       cudaStream_t s) {
     float* xm = const_cast<float*>(x);   // read only: the in-place form is the other instance
     if (cols == 1024) layernorm_k<1024, false><<<blocks(n, 4), 128, 0, s>>>(xm, w, b, y, n, eps);
     else layernorm_k<E, false><<<blocks(n, 4), 128, 0, s>>>(xm, w, b, y, n, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, __half* q, __half* k, __half* v, int n,
                          cudaStream_t s) {
     qkv_epilogue_k<<<n, 256, 0, s>>>(g, bias, rope, q, k, v, n);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
                       int head_dim, float scale_log2, cudaStream_t s) {
     const dim3 grid(blocks((size_t) (q_end - q_begin), BQ), H);
     if (head_dim == 64) attention_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
     else attention_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_residual(float* x, const float* g, const float* bias, int n, int cols, cudaStream_t s) {
     bias_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, (size_t) n * cols, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_gelu(const float* g, const float* bias, __nv_bfloat16* y, int n, int cols, cudaStream_t s) {
     bias_gelu_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_copy(const float* g, const float* bias, float* y, int n, int cols, cudaStream_t s) {
     bias_copy_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_embed_finish_interp(float* x, const float* bias, const float* pos_table, int n, int gx, int gy, int table_edge,
@@ -612,67 +621,86 @@ void launch_embed_finish_interp(float* x, const float* bias, const float* pos_ta
     const float isx = gx == table_edge ? 0.0f : (float) (1.0 / (((double) gx + 0.1) / table_edge)),
                 isy = gy == table_edge ? 0.0f : (float) (1.0 / (((double) gy + 0.1) / table_edge));
     embed_finish_interp_k<<<n, 128, 0, s>>>(x, bias, pos_table, gx, table_edge, isx, isy);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_qkv_plain(const float* g, const float* bias, __half* q, __half* k, __half* v, int n, cudaStream_t s) {
     qkv_plain_k<<<n, 256, 0, s>>>(g, bias, q, k, v, n);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_rmsnorm(const float* x, const float* w, __nv_bfloat16* y, int n, float eps, cudaStream_t s) {
     rmsnorm_k<<<blocks(n, 4), 128, 0, s>>>(x, w, y, n, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_gelu_erf(const float* g, const float* bias, __nv_bfloat16* y, int n, int cols, cudaStream_t s) {
     bias_gelu_erf_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(g, bias, y, (size_t) n * cols, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_copy_lines(const float* g, const float* bias, const float* newline, float* y, int m, int cols, int ow,
                             cudaStream_t s) {
     const size_t rows = (size_t) m + (size_t) (m / ow);
     bias_copy_lines_k<<<blocks(rows * cols, 256), 256, 0, s>>>(g, bias, newline, y, rows * cols, cols, ow);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 
 void launch_patch_rows(const uint8_t* rgb, int w, int h, int gx, int patch, PixelNorm norm, __nv_bfloat16* rows, int r0,
                        int count, cudaStream_t s) {
     if (count > 0) patch_rows_k<<<count, 256, 0, s>>>(rgb, w, h, gx, patch, norm, rows, r0);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_embed_cls(float* x, const float* cls, const float* pos_table, int gx, int gy, int edge, int cols, cudaStream_t s) {
     embed_cls_k<<<gx * gy + 1, 256, 0, s>>>(x, cls, pos_table, gx, gy, edge, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_layernorm_inplace(float* x, const float* w, const float* b, int n, float eps, cudaStream_t s) {
     layernorm_k<CE, true><<<blocks(n, 4), 128, 0, s>>>(x, w, b, nullptr, n, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
-void launch_rope_axial(float* tab, int n, int gx, cudaStream_t s) { rope_axial_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx); }
+void launch_rope_axial(float* tab, int n, int gx, cudaStream_t s) { rope_axial_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx);
+BASALT_GPU_CHECK_LAUNCH(); }
 void launch_qkv_axial(const float* g, const float* bias, const float* rope, __half* q, __half* k, __half* v, int n, int r0,
                       int count, cudaStream_t s) {
     if (count > 0) qkv_axial_k<<<count, 256, 0, s>>>(g, bias, rope, q, k, v, n, r0);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_bias_scale_residual(float* x, const float* g, const float* bias, const float* scale, int n, int cols, cudaStream_t s) {
     bias_scale_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, scale, (size_t) n * cols, cols);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_to_bf16(const float* x, __nv_bfloat16* y, size_t count, cudaStream_t s) {
     if (count > 0) to_bf16_k<<<blocks(count, 256), 256, 0, s>>>(x, y, count);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_pool_patch_rows(const uint8_t* rgb, int w, int gx, int k, __nv_bfloat16* rows, int n, cudaStream_t s) {
     if (n > 0) pool_patch_rows_k<<<n, 256, 0, s>>>(rgb, w, gx, k, rows);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_pool_embed(float* x, const float* tables, int n, int gx, int k, int size, cudaStream_t s) {
     if (n > 0) pool_embed_k<<<n, 128, 0, s>>>(x, tables, gx, k, size);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_rope_pool(float* tab, int n, int gx, int k, float theta, cudaStream_t s) {
     if (n > 0) rope_pool_k<<<blocks(n, 128), 128, 0, s>>>(tab, n, gx, k, theta);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_qkv_normed(const float* g, const float* q_norm, const float* k_norm, const float* rope, __half* q, __half* k,
                        __half* v, int n, float eps, cudaStream_t s) {
     if (n > 0) qkv_normed_k<<<n, 256, 0, s>>>(g, q_norm, k_norm, rope, q, k, v, n, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_norm_residual(float* x, const float* g, const float* w, int n, float eps, cudaStream_t s) {
     if (n > 0) norm_residual_k<<<blocks(n, 4), 128, 0, s>>>(x, g, w, n, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_gelu_gate(const float* g, __nv_bfloat16* y, int n, int f, cudaStream_t s) {
     if (n > 0) gelu_gate_k<<<blocks((size_t) n * f, 256), 256, 0, s>>>(g, y, (size_t) n * f, f);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void launch_pool_finish(const float* x, const float* bias, const float* scale, __nv_bfloat16* y, int m, int k, float eps,
                         cudaStream_t s) {
     if (m > 0) pool_finish_k<<<blocks(m, 4), 128, 0, s>>>(x, bias, scale, y, m, k, eps);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::vision

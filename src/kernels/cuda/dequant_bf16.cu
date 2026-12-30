@@ -3,6 +3,7 @@
 // Arithmetic transcribed from ggml/src/ggml-quants.c at the pinned llama.cpp (MIT License, Copyright (c) 2023-2026
 // The ggml authors): dequantize_row_q2_0/q4_0/q5_0/q8_0/q3_K/q4_K/q5_K/q6_K/iq4_nl/iq4_xs.
 #include "basalt/kernels/dequant_bf16.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/packed_byte.hpp"
 #include "basalt/core/progress.hpp"
@@ -222,8 +223,10 @@ void launch(int type, const void* blocks, int64_t row0, int64_t rows, int64_t co
     cudaStream_t st = (cudaStream_t) stream;
 const bool vec = (reinterpret_cast<uintptr_t>(out) & 15) == 0;
 #define DEQUANT_CASE(TY) \
-    if (vec) dequant_kernel<TY, T, true><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out); \
-    else dequant_kernel<TY, T, false><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out); \
+    if (vec) dequant_kernel<TY, T, true><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out);
+    BASALT_GPU_CHECK_LAUNCH(); \
+    else dequant_kernel<TY, T, false><<<grid, 256, 0, st>>>(p, row_bytes, row0, rows, gpr, out);
+    BASALT_GPU_CHECK_LAUNCH(); \
     break
     switch (type) {
     case 2: DEQUANT_CASE(2);

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -91,13 +92,13 @@ static __device__ __forceinline__ int ggml_cuda_dp4a(const int a, const int b, i
 // become no-ops and the host side launches these kernels the plain way.
 static __device__ __forceinline__ void ggml_cuda_pdl_sync() {
 #if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaGridDependencySynchronize();
+    BASALT_GPU_CHECK(cudaGridDependencySynchronize());
 #endif
 }
 
 static __device__ __forceinline__ void ggml_cuda_pdl_lc() {
 #if !defined(BASALT_BACKEND_HIP) && (!defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900)
-    cudaTriggerProgrammaticLaunchCompletion();
+    BASALT_GPU_CHECK(cudaTriggerProgrammaticLaunchCompletion());
 #endif
 }
 

@@ -5,6 +5,7 @@
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d; MIT, Copyright (c) 2023-2026 The ggml authors, see
 // THIRD_PARTY_LICENSES).  The block structs and codebook grids are basalt/ggml/ggml_common.h.
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -3439,6 +3440,7 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
             const dim3 gm((unsigned) (2 * L.n_ff / kGmRows), grid.y);
             native_gu_mma_kernel<<<gm, 256, gu_mma_smem(L.n_embd), s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L,
                                                                          gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
@@ -3447,6 +3449,7 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
             const dim3 g2((unsigned) ((2 * L.n_ff + GU2_ROWS - 1) / GU2_ROWS), grid.y);
             if (gu2_usable(L)) native_gu2_kernel<TG><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
             else native_gu2_kernel<TG, TG, 160><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
@@ -3454,6 +3457,7 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
         constexpr int kc = TG == 40 ? 144 : 288;
         if (!g_old_kernels && L.n_embd == 2304) {
             native_gu_multi_kernel<TG, false, kc><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
@@ -3462,15 +3466,18 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
             if (rows2 && L.n_ff % 2 == 0) {
                 const dim3 g2((unsigned) ((L.n_ff + GU_ROWS - 1) / GU_ROWS), grid.y);
                 native_gu_rows2_kernel<40, 128><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+                BASALT_GPU_CHECK_LAUNCH();
                 return;
             }
             native_gu_multi_kernel<40, false, 128><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
     if constexpr (TG == 39) {   // MXFP4 n_embd 2048 (64 blocks * 2 calls = 128): unrolled row + PDL launch dependents
         if (!g_old_kernels && L.n_embd == 2048) {
             native_gu_multi_kernel<39, false, 128><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
@@ -3481,18 +3488,23 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
         if constexpr (kStageIqGrid<TG>) {
             if (!g_stage_grid) {
                 native_gu_multi_sx_kernel<TG, false><<<grid, 256, sx_bytes, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+                BASALT_GPU_CHECK_LAUNCH();
                 return;
             }
         }
         native_gu_multi_sx_kernel<TG><<<grid, 256, sx_bytes, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     else if constexpr (kStageIqGrid<TG>) {
         if (!g_stage_grid) {
             native_gu_multi_kernel<TG, false><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
         native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+        BASALT_GPU_CHECK_LAUNCH();
     } else native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 // The rows native_down_sub8_kernel takes: kDownSub8Calls calls of a split format that native_down_multi_kernel runs
@@ -3517,28 +3529,34 @@ void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, c
             if (L.n_ff == 512) {   // 32 calls a row
                 if (dep) launch_dependent(native_down_sub8_kernel<40, true, 32>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
                 else native_down_sub8_kernel<40, false, 32><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+                BASALT_GPU_CHECK_LAUNCH();
                 return;
             }
             if (L.n_ff == 704) {   // 44 calls a row (Gemma-4-26B-A4B)
                 if (dep) launch_dependent(native_down_sub8_kernel<40, true, 44>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
                 else native_down_sub8_kernel<40, false, 44><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+                BASALT_GPU_CHECK_LAUNCH();
                 return;
             }
         }
         if (dep) launch_dependent(native_down_sub8_kernel<TD, true>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         else native_down_sub8_kernel<TD><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     else if constexpr (TD == 39) {
         if (!g_grouped_v1 && L.n_ff == 2048) {
             if (dep) launch_dependent(native_down_multi_kernel<39, true, 128>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
             else native_down_multi_kernel<39, false, 128><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            BASALT_GPU_CHECK_LAUNCH();
             return;
         }
         if (dep) launch_dependent(native_down_multi_kernel<39, true>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         else native_down_multi_kernel<39><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     else if (dep) launch_dependent(native_down_multi_kernel<TD, true>, grid, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else native_down_multi_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace
@@ -3584,7 +3602,7 @@ __global__ void __launch_bounds__(256, 2) native_down_stream_kernel(const unsign
 int sm_count() {
     static int sms[64] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (sms[dev] == 0) cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
     return sms[dev];
 }
@@ -3602,7 +3620,7 @@ bool stream_smem_one() {
 void stream_smem() {
     static bool set[64] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (set[dev]) return;
     set[dev] = stream_smem_one<40, 1>() && stream_smem_one<40, 2>() && stream_smem_one<46, 1>() && stream_smem_one<46, 2>();
 }
@@ -3613,6 +3631,7 @@ void launch_gu_stream(cudaStream_t s, const unsigned long long* grp_ptr, const i
     stream_smem();
     native_gu_stream_kernel<TY, CT><<<(CT == 1 ? 2 : 1) * sm_count(), 256, kNvSmemBytes<TY, 2304, true, CT>, s>>>(
         grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 template<int TY, int CT>
 void launch_down_stream(cudaStream_t s, bool chain, const unsigned long long* grp_ptr, const int32_t* grp_start,
@@ -3623,6 +3642,7 @@ void launch_down_stream(cudaStream_t s, bool chain, const unsigned long long* gr
     constexpr size_t smem = kNvSmemBytes<TY, 1152, false, CT>;
     if (chain) launch_dependent_smem(native_down_stream_kernel<TY, true, CT>, gm, smem, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else native_down_stream_kernel<TY, false, CT><<<gm, 256, smem, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 template<int TY>
 void gu_stream(int64_t cap_entries, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
@@ -3683,6 +3703,7 @@ void quantize_q8_1_rows(const float* x, int64_t n_rows, int64_t n_cols, void* y,
     const long long n = (long long) n_rows * n_cols;
     if (n <= 0) return;
     quantize_q8_1_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(x, (block_q8_1*) y, n);
+    BASALT_GPU_CHECK_LAUNCH();
     check("quantize_q8_1_rows");
 }
 
@@ -3693,6 +3714,7 @@ void quantize_q8_1_rows_copy(const float* x, int64_t n_rows, int64_t n_cols, voi
     if (qblocks + cblocks == 0) return;
     quantize_q8_1_copy_kernel<<<qblocks + cblocks, 256, 0, (cudaStream_t) stream>>>(
         x, (block_q8_1*) y, n, qblocks, (const uint32_t*) src, (uint32_t*) dst, n_words);
+    BASALT_GPU_CHECK_LAUNCH();
     check("quantize_q8_1_rows_copy");
 }
 
@@ -3713,6 +3735,7 @@ void iq_mmvq(int t, const void* w, const void* x_q8_1, float* y, int n_in, int n
 void iq_dequant_f16(int t, const void* src, int64_t n, uint16_t* dst, void* stream, const float* scale) {
     if (n % 256 != 0 || !is_iq(t)) { basalt::log::error("basalt", "iq_dequant_f16: bad arguments"); std::exit(1); }
     dequant_flat_kernel<__half><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, (__half*) dst, scale);
+    BASALT_GPU_CHECK_LAUNCH();
     check("iq_dequant_f16");
 }
 
@@ -3738,12 +3761,14 @@ void iq_embed_rows(int t, const void* table, size_t row_bytes, const int32_t* to
     // a block a token: the grid is a token count (at most 2^31 - 1), not limited as a grid's y dimension is
     embed_rows_kernel<<<(unsigned) n_tok, 128, 0, (cudaStream_t) stream>>>(
         t, (const uint8_t*) table, (const uint8_t*) hot, n_hot, row_bytes, tokens, n_embd, out);
+    BASALT_GPU_CHECK_LAUNCH();
     check("iq_embed_rows");
 }
 
 void iq_dequant_f32(int t, const void* src, int64_t n, float* dst, void* stream) {
     if (n % 256 != 0 || !embed_type_supported(t)) { basalt::log::error("basalt", "iq_dequant_f32: bad arguments"); std::exit(1); }
     dequant_flat_kernel<float><<<(unsigned) (n / 256), 32, 0, (cudaStream_t) stream>>>(t, src, dst);
+    BASALT_GPU_CHECK_LAUNCH();
     check("iq_dequant_f32");
 }
 
@@ -3755,6 +3780,7 @@ void iq_dequant_gu_f16(int t, const void* gate, const void* up, int64_t n_ff, in
     const int64_t per_row = n_embd / 256;
     dequant_gu_kernel<<<dim3((unsigned) (n_ff * per_row), 2), 32, 0, (cudaStream_t) stream>>>(t, up_type, gate, up, per_row,
                                                                                            (__half*) dst, scale);
+    BASALT_GPU_CHECK_LAUNCH();
     check("iq_dequant_gu_f16");
 }
 
@@ -3989,7 +4015,8 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         const dim3 g2((unsigned) ((2 * L.n_ff + GU2_ROWS - 1) / GU2_ROWS), ggu.y);
         switch (L.gu_type * 100 + L.up_type) {
 #define GU_MIX_CASE(TG, TU) case TG * 100 + TU: \
-            native_gu2_kernel<TG, TU><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); break;
+            native_gu2_kernel<TG, TU><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            BASALT_GPU_CHECK_LAUNCH(); break;
             GU_MIX(GU_MIX_CASE)
 #undef GU_MIX_CASE
             default: basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d", L.gu_type, L.up_type); std::exit(1);
@@ -4021,6 +4048,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         else
             relu2_q8_1_entries_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
                                                                                            (int) L.n_ff, L.relu2_cap, hq);
+            BASALT_GPU_CHECK_LAUNCH();
     } else if constexpr (ACT == Act::Gelu) {
         if (chain)
             launch_dependent(gelu_q8_1_entries_kernel<true>, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
@@ -4028,6 +4056,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         else
             gelu_q8_1_entries_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
                                                                                           (int) L.n_ff, (int) n_ffk, hq);
+            BASALT_GPU_CHECK_LAUNCH();
     } else if constexpr (ACT == Act::Softcap) {
         if (chain)
             launch_dependent(swiglu_softcap_q8_1_entries_kernel<true>, dim3((unsigned) ((nh + 255) / 256)), s,
@@ -4036,6 +4065,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         else
             swiglu_softcap_q8_1_entries_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(
                 gate, up, grp_start, n_groups, (int) L.n_ff, L.gate_softcap, L.up_softcap, hq);
+            BASALT_GPU_CHECK_LAUNCH();
     } else if constexpr (CLAMP) {
         if (chain)
             launch_dependent(swiglu_clamp_q8_1_entries_kernel<true>, dim3((unsigned) ((nh + 255) / 256)), s,
@@ -4043,15 +4073,19 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         else
             swiglu_clamp_q8_1_entries_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(
                 gate, up, grp_start, n_groups, (int) L.n_ff, limit, hq);
+            BASALT_GPU_CHECK_LAUNCH();
     } else if (sw_v1) {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
+        BASALT_GPU_CHECK_LAUNCH();
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
+        BASALT_GPU_CHECK_LAUNCH();
     } else if (chain) {
         launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
                          (const float*) up, grp_start, n_groups, (int) L.n_ff, hq);
     } else {
         swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
                                                                                 (int) L.n_ff, hq);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     check("native_expert_grouped/swiglu");
     }
@@ -4149,6 +4183,7 @@ void gated_mlp_clamped(const NativeExpertLayout& L, float swiglu_limit, const vo
     auto* dst = ng + 1;
     auto* tok = dst + cap_tok;
     gated_mlp_plan_kernel<<<1, 128, 0, s>>>(blob, n_tok, ptr, start, ng, dst, tok);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gated_mlp_clamped/plan");
     grouped_impl<Act::Clamp>(L, ptr, start, ng, dst, tok, 1, n_tok, x_q8_1, scratch, out, stream, 0, swiglu_limit);
 }

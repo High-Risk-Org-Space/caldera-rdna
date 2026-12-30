@@ -58,6 +58,7 @@ private:
 
 #if defined(__HIPCC__) || (defined(BASALT_BACKEND_HIP) && defined(__HIP_PLATFORM_AMD__))
 #include "basalt/gpu/runtime.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::kernels {
 
@@ -74,6 +75,7 @@ template <typename... KArgs, typename... Args>
 inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t smem, cudaStream_t stream,
                        Args... args) {
     kernel<<<grid, block, smem, stream>>>(args...);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 #endif
 
@@ -191,6 +193,7 @@ inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t s
     }
 #endif
     kernel<<<grid, block, smem, stream>>>(args...);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::kernels

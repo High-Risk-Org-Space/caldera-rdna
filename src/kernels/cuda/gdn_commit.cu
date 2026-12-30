@@ -1,5 +1,6 @@
 // src/kernels/cuda/gdn_commit.cu - the plain GDN commit: see include/basalt/kernels/gdn_window.hpp.
 #include "basalt/kernels/gdn_commit.cuh"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -37,12 +38,14 @@ void gdn_commit_layers(const GdnCommitLayers& a, void* stream, int blocks, int m
     if (max_n <= 8) gdn_commit_layers_pipe_kernel<8><<<grid, block, 0, (cudaStream_t) stream>>>(a, conv_blocks);
     else if (max_n <= kDecMaxT) gdn_commit_layers_pipe_kernel<kDecMaxT><<<grid, block, 0, (cudaStream_t) stream>>>(a, conv_blocks);
     else gdn_commit_layers_pipe_kernel<32><<<grid, block, 0, (cudaStream_t) stream>>>(a, conv_blocks);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gdn_commit_layers");
 }
 
 void gdn_conv_commit(float* history, const float* qkv, int channels, const int32_t* n_keep, void* stream) {
     gdn_conv_commit_kernel<<<(unsigned) ((channels + 255) / 256), 256, 0, (cudaStream_t) stream>>>(history, qkv,
                                                                                                  channels, n_keep);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gdn_conv_commit");
 }
 

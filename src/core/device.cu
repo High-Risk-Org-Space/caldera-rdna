@@ -1,5 +1,6 @@
 // src/core/device.cu - the CUDA side of the runtime core.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/cuda_cc.hpp"
 #include "basalt/core/on_device.hpp"
@@ -197,7 +198,7 @@ bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
         uint64_t f = 0, t = 0;
         if (!device_memory(ordinal, f, t, why)) return false;
         int prev = 0;
-        cudaGetDevice(&prev);
+        BASALT_GPU_CHECK(cudaGetDevice(&prev));
         const int d = ordinal < 0 ? prev : ordinal;
         void* p = nullptr;
         cudaError_t e = d == prev ? cudaSuccess : cudaSetDevice(d);
@@ -232,12 +233,12 @@ double device_h2d_gbps(int ordinal) {
     for (cudaEvent_t& e : ev) ok = ok && cudaEventCreate(&e) == cudaSuccess;
     double best = 0;
     if (ok) {
-        cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st);   // the copy engine and the link up
-        cudaStreamSynchronize(st);
-        cudaEventRecord(ev[0], st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st));   // the copy engine and the link up
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
+        BASALT_GPU_CHECK(cudaEventRecord(ev[0], st));
         for (int i = 0; i < kCopies; ++i) {
-            cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st);
-            cudaEventRecord(ev[i + 1], st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st));
+            BASALT_GPU_CHECK(cudaEventRecord(ev[i + 1], st));
         }
         if (cudaEventSynchronize(ev[kCopies]) == cudaSuccess)
             for (int i = 0; i < kCopies; ++i) {
@@ -252,7 +253,7 @@ double device_h2d_gbps(int ordinal) {
     if (dev) cudaFree(dev);
     if (host) cudaFreeHost(host);
     cudaGetLastError();
-    cudaSetDevice(prev);
+    BASALT_GPU_CHECK(cudaSetDevice(prev));
     return best;
 }
 
@@ -333,8 +334,8 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
             }
             check(cudaDeviceSynchronize(), "poison sync");
         } catch (...) {
-            (void) cudaDeviceSynchronize();
-            cudaFree(base_);
+            BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
+            BASALT_GPU_CHECK_QUIET(cudaFree(base_));
             base_ = nullptr;
             throw;
         }
@@ -344,7 +345,7 @@ DeviceArena::DeviceArena(uint64_t bytes, int ordinal, bool poison)
 DeviceArena::~DeviceArena() {
     if (!base_) return;
     const OnDevice on(ordinal_);
-    cudaFree(base_);          // best effort: a destructor must not throw
+    BASALT_GPU_CHECK_QUIET(cudaFree(base_));          // best effort: a destructor must not throw
 }
 
 void* DeviceArena::alloc(uint64_t bytes, uint64_t align) {

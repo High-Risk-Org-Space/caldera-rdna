@@ -1,5 +1,6 @@
 // src/kernels/cuda/gqa_attn.cu - see include/basalt/kernels/gqa_attn.hpp.
 #include "basalt/kernels/gqa_attn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/kv_cells.cuh"
 #include "basalt/kernels/kv_fp4.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -2008,7 +2009,7 @@ __global__ void __launch_bounds__(HD) prompt_i8_merge_kernel(const float* __rest
 // the current device, for a per-device shared-memory opt-in
 int opt_in_device() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "gqa_prompt_attn: device %d out of range", dev);
         std::exit(1);
@@ -2033,9 +2034,11 @@ void launch_prompt_i8(const IO* q, int n_head, int n_kv, int pos0, int T, IO* ou
     float2* stats = reinterpret_cast<float2*>(scratch + (size_t) splits * T * n_head * HD);
     const dim3 grid((unsigned) ((T + W * 16 - 1) / (W * 16)), (unsigned) n_head, (unsigned) splits);
     prompt_i8_kernel<W, Split, IO><<<grid, W * 32, i8_smem<W>(), st>>>(q, n_head, n_kv, pos0, T, out, q8, rows, stats, far_kv);
+    BASALT_GPU_CHECK_LAUNCH();
     if (Split) {
         check("gqa_prompt_attn");
         prompt_i8_merge_kernel<IO><<<dim3((unsigned) T, (unsigned) n_head), HD, 0, st>>>(rows, stats, n_head, T, splits, out);
+        BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -2054,6 +2057,7 @@ void launch_prompt_k8v5(const IO* q, KvInt8 q8, int n_head, int n_kv, int64_t po
     const int pb = PROWS / (n_head / n_kv);
     const dim3 grid((unsigned) ((T + pb - 1) / pb), (unsigned) n_kv);
     prompt_k8v5_kernel<IO><<<grid, PNW * 32, sizeof(PromptSmem16), st>>>(q, q8, n_head, n_kv, pos0, T, out);
+    BASALT_GPU_CHECK_LAUNCH();
     check("gqa_prompt_attn");
 }
 
@@ -2099,6 +2103,7 @@ void rotate_rows(IO* x, int64_t rows, cudaStream_t st) {
     const dim3 grid((unsigned) ((rows + per_block - 1) / per_block));
     const dim3 block(32, per_block);
     kv8_rotate_rows_kernel<IO><<<grid, block, 0, st>>>(x, rows);
+    BASALT_GPU_CHECK_LAUNCH();
     check("kv8 rotate rows");
 }
 
@@ -2118,7 +2123,7 @@ I8Plan plan_prompt_i8(int n_head, int64_t T, int64_t cells, size_t split_floats)
     constexpr int kMaxSplits = 8;
     int dev = plan_device.load(std::memory_order_relaxed), sms = 0;
     if (dev < 0) cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     sms = std::max(sms, 1);
     const auto waves = [&](int64_t blocks) { return (double) ((blocks + sms - 1) / sms); };
     const double keys = (double) cells;
@@ -2185,6 +2190,7 @@ void kv4_to_int8(const KvInt8& f4, const KvInt8& out, int64_t cells, int n_kv, v
     const int64_t groups = cells * n_kv * (HD / 16);
     if (groups <= 0) return;
     kv4_to_int8_kernel<<<(unsigned) ((groups + 255) / 256), 256, 0, (cudaStream_t) stream>>>(f4, out, groups, n_kv);
+    BASALT_GPU_CHECK_LAUNCH();
     check("kv4_to_int8");
 }
 
@@ -2438,6 +2444,7 @@ void gqa_prompt_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
         const dim3 grid((unsigned) ((T + pb - 1) / pb), (unsigned) n_kv);
         prompt_f16_kernel<<<grid, PNW * 32, sizeof(PromptSmem16), st>>>(q, (const __half*) k_cache, (const __half*) v_cache,
                                                                          n_head, n_kv, pos0, T, out, far_kv, q8.cs);
+        BASALT_GPU_CHECK_LAUNCH();
     }
     check("gqa_prompt_attn");
 }

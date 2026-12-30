@@ -40,6 +40,18 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    models, prefill and tests (1,499 in tests alone): failed launches/copies
    leave stale buffers that then pass A/B tests or get served as results.
    HIP branches are systematically less checked than CUDA twins.
+   Status 2026-12-31 (phase 3 stage 2): shared helper landed
+   (`include/basalt/gpu/check.hpp`: BASALT_GPU_CHECK / BASALT_GPU_CHECK_LAUNCH /
+   non-throwing BASALT_GPU_CHECK_QUIET for cleanup / BASALT_GPU_IGNORE with
+   mandatory reason), inventory + CI lint enforcement
+   (`scripts/check_gpu_calls.py`, per-file baseline allowlist), and the served
+   production path outside the model families swept to zero: 712 sites
+   converted/exempted (366 bare + 346 launches across include, src/core,
+   src/dense, src/kernels, src/prefill, src/vision, src/diffusion,
+   src/program). Exact remaining denominators: src/models 3,168, tests 3,295,
+   tools 3 (6,466 total) — next subsystem batches, not claimed done. Detail and
+   reconciliation: `docs/review/checked-launch-inventory.md`. No AMD GPU in CI:
+   compile + cpu-labelled helper falsifier only, runtime-unproven.
 3. **Silent fallbacks.** Unsupported shapes/types/arches no-op or truncate
    instead of erroring (kernels, dense, diffusion, converters dropping
    unmapped tensors, unknown GGUF arch converted as qwen4exp).

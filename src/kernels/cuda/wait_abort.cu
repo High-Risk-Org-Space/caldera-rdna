@@ -1,5 +1,6 @@
 // src/kernels/cuda/wait_abort.cu - see include/basalt/kernels/wait_abort.hpp.
 #include "basalt/kernels/wait_abort.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -65,7 +66,7 @@ bool wait_abort_try_init() {
                 return true;
             }
             (void) cudaGetLastError();
-            (void) cudaFreeHost(p);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
             basalt::log::warn("basalt", "wait abort word: portable device alias failed on device %d (%s); falling back to per-device mapped memory",
                               dev, cudaGetErrorString(de));
         } else {
@@ -85,7 +86,7 @@ bool wait_abort_try_init() {
     void* d = nullptr;
     if (const cudaError_t e = cudaHostGetDevicePointer(&d, p, 0); e != cudaSuccess) {
         (void) cudaGetLastError();
-        (void) cudaFreeHost(p);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         basalt::log::error("basalt", "wait abort word: device alias failed on device %d: %s", dev, cudaGetErrorString(e));
         return false;
     }

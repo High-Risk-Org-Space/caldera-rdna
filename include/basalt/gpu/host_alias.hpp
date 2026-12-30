@@ -11,6 +11,7 @@
 #define BASALT_GPU_HOST_ALIAS_HPP
 
 #include "basalt/platform/memory.hpp"
+#include "basalt/gpu/check.hpp"
 
 #if BASALT_PLATFORM_WINDOWS && defined(BASALT_BACKEND_HIP)
 
@@ -90,7 +91,7 @@ public:
         const hipError_t w = hipStreamSynchronize(st);
         if (e == hipSuccess) e = w;
         if (e == hipSuccess && !in) std::memcpy(dst, pin, n);
-        (void) hipHostFree(pin);
+        BASALT_GPU_CHECK_QUIET(hipHostFree(pin));
         rerouted_.fetch_add(1);
         return e;
     }

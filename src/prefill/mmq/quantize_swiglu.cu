@@ -2,6 +2,7 @@
 // IEEE-expf fused SwiGLU + block_q8_1_mmq quantization (compiled without -use_fast_math so expf and division match
 // standalone IEEE SwiGLU bit-for-bit, while using __fdividef for the q8_1 scale to match quantize_mmq_q8_1 bit-for-bit).
 #include "quantize.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include <cstdint>
 #include <type_traits>
@@ -150,9 +151,11 @@ void swiglu_clamped_quantize_exact_mmq_q8_1_cuda(
         if (has_tails) {
             swiglu_clamped_quantize_exact_mmq_q8_1<L, true><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, tail_ptrs, tail_blobs, tail_stride, tail_off, tail_bounds, tail_n);
+            BASALT_GPU_CHECK_LAUNCH();
         } else {
             swiglu_clamped_quantize_exact_mmq_q8_1<L, false><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, nullptr, nullptr, 0, 0, nullptr, 0);
+            BASALT_GPU_CHECK_LAUNCH();
         }
     };
     switch (mmq_get_q8_1_ds_layout(type_x)) {

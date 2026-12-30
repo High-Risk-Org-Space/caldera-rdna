@@ -1,5 +1,6 @@
 // src/core/pinned.cu - the pinned host arena.
 #include "basalt/core/pinned.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
@@ -109,25 +110,25 @@ StreamStats stream_bandwidth(const uint8_t* src, uint64_t bytes, uint64_t chunk,
         st.seconds = -1.0;
         return st;
     }
-    cudaStreamCreate(&s);
+    BASALT_GPU_CHECK(cudaStreamCreate(&s));
 
     // one untimed pass so the first transfer's page-fault and setup cost is not in the measurement
     for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-        cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s));
     }
-    cudaStreamSynchronize(s);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
 
     const auto t0 = std::chrono::steady_clock::now();
     for (int it = 0; it < iters; ++it) {
         for (uint64_t off = 0; off + chunk <= bytes; off += chunk) {
-            cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src + off, (size_t) chunk, cudaMemcpyHostToDevice, s));
         }
     }
-    cudaStreamSynchronize(s);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
     st.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    cudaStreamDestroy(s);
-    cudaFree(dst);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dst));
     return st;
 }
 

@@ -2,6 +2,7 @@
 // hyper-connection collapse (hc_pre), so the collapsed row never makes a round trip through memory before it is
 // normalised.
 #include "basalt/kernels/row_norm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/mhc.hpp"
 
@@ -182,6 +183,7 @@ void check_geometry(int n) {
 void rms_norm_rows(const float* x, const float* w, int n_tokens, int n, float eps, float* out, void* stream) {
     check_geometry(n);
     rms_norm_rows_kernel<<<n_tokens, kThreads, 0, (cudaStream_t) stream>>>(x, w, n, eps, out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -189,6 +191,7 @@ void hc_pre_rms_norm(const float* x, const float* pre, int pre_stride, const flo
                      float* cur, float* out, void* stream) {
     check_geometry(n);
     hc_pre_rms_norm_kernel<<<n_tokens, kThreads, 0, (cudaStream_t) stream>>>(x, pre, pre_stride, w, n, eps, cur, out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -197,6 +200,7 @@ void layernorm_rows(const float* x, const float* w, const float* b, int n_tokens
     check_geometry(n);
     if (n_tokens <= 0) return;
     layernorm_rows_kernel<<<n_tokens, kThreads, 0, (cudaStream_t) stream>>>(x, w, b, n, eps, out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 
@@ -205,6 +209,7 @@ void layernorm_affine_rows(const float* x, const float* w, const float* b, int n
     if (n <= 0 || n > 4096) throw std::invalid_argument("layernorm: unsupported width");
     const int threads = 128, blocks = (n_tokens + threads - 1) / threads;
     layernorm_affine_rows_kernel<<<blocks, threads, 0, (cudaStream_t) stream>>>(x, w, b, n_tokens, n, eps, out);
+    BASALT_GPU_CHECK_LAUNCH();
     if (!stream) cudaStreamSynchronize(nullptr);
 }
 

@@ -1,5 +1,6 @@
 // src/vision/encoder_region.cpp - see basalt/vision/encoder_region.hpp.
 #include "basalt/vision/encoder_region.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -30,7 +31,7 @@ bool EncoderRegion::open(CudaEncoder& enc, int tokens, std::string& err) {
 void EncoderRegion::drop() {
     if (!region_) return;
     enc_->detach();
-    cudaFree(region_);
+    BASALT_GPU_CHECK_QUIET(cudaFree(region_));
     region_ = nullptr;
     tokens_ = 0;
 }

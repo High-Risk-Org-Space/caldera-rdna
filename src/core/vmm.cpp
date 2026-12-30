@@ -1,6 +1,7 @@
 // src/core/vmm.cpp - the driver's virtual memory functions through the runtime's entry points (no link against the
 // driver library).  Read the header first.
 #include "basalt/core/vmm.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/system.hpp"
 
@@ -60,7 +61,7 @@ hipError_t set_rw_access(uint8_t* va, uint64_t bytes, int dev) {
 
 int current_device() {
     int dev = 0;
-    (void) hipGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(hipGetDevice(&dev));
     return dev;
 }
 
@@ -148,15 +149,15 @@ unsigned long long map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
         if (out_of_memory) *out_of_memory = r == hipErrorOutOfMemory;
         basalt::log::warn("basalt memory", "hipMemMap failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
                           (unsigned long long) bytes);
-        (void) hipMemRelease(h);
+        BASALT_GPU_CHECK_QUIET(hipMemRelease(h));
         return 0;
     }
     if (const hipError_t r = set_rw_access(va, bytes, dev); r != hipSuccess) {
         if (out_of_memory) *out_of_memory = r == hipErrorOutOfMemory;
         basalt::log::warn("basalt memory", "hipMemSetAccess failed: %s (%d) for %llu B", hipGetErrorString(r), (int) r,
                           (unsigned long long) bytes);
-        (void) hipMemUnmap(va, (size_t) bytes);
-        (void) hipMemRelease(h);
+        BASALT_GPU_CHECK_QUIET(hipMemUnmap(va, (size_t) bytes));
+        BASALT_GPU_CHECK_QUIET(hipMemRelease(h));
         return 0;
     }
     return reinterpret_cast<uintptr_t>(h);
@@ -200,7 +201,7 @@ bool map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle) {
     if (const hipError_t r = set_rw_access(va, bytes, current_device()); r == hipSuccess) return true;
     else basalt::log::warn("basalt memory", "hipMemSetAccess(handle) failed: %s (%d) for %llu B at %p",
                            hipGetErrorString(r), (int) r, (unsigned long long) bytes, (void*) va);
-    (void) hipMemUnmap(va, (size_t) bytes);
+    BASALT_GPU_CHECK_QUIET(hipMemUnmap(va, (size_t) bytes));
     return false;
 }
 
@@ -287,7 +288,7 @@ const char* error_name(CUresult r) {
 
 int current_device() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     return dev;
 }
 

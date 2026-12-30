@@ -11,6 +11,7 @@
 // beta, and the others read them the same way.  The state and every constant are loaded before the grid
 // dependency wait (the window never writes the state).
 #include "basalt/kernels/gdn_window.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
@@ -1118,7 +1119,7 @@ void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
         constexpr size_t smem = sizeof(RecSmem<20, 32>);
         static bool attr_set = false;
         if (!attr_set) {
-            cudaFuncSetAttribute(rec_tree32_kernel<20>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+            BASALT_GPU_CHECK(cudaFuncSetAttribute(rec_tree32_kernel<20>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
             attr_set = true;
         }
         launch_pdl(rec_tree32_kernel<20>, grid, block, smem, s, a, n_tok);
@@ -1126,7 +1127,7 @@ void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
         constexpr size_t smem = sizeof(RecSmem<8, 32>);
         static bool attr_set8 = false;
         if (!attr_set8) {
-            cudaFuncSetAttribute(rec_tree32_kernel<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+            BASALT_GPU_CHECK(cudaFuncSetAttribute(rec_tree32_kernel<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
             attr_set8 = true;
         }
         launch_pdl(rec_tree32_kernel<8>, grid, block, smem, s, a, n_tok);

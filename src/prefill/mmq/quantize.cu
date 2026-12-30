@@ -3,6 +3,7 @@
 // llama.cpp commit 3cf03257f219afbe7334045ff7c6a06ac68c627d (https://github.com/ggml-org/llama.cpp),
 // ggml/src/ggml-cuda/quantize.cu.  Copyright (c) 2023-2026 The ggml authors.  MIT licence: see THIRD_PARTY_LICENSES.
 #include "quantize.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include <cstdint>
 #include <type_traits>
@@ -123,14 +124,17 @@ void quantize_mmq_q8_1_cuda(
         case MMQ_Q8_1_DS_LAYOUT_D4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D4><<<num_blocks, block_size, 0, stream>>>(
                 x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2);
+            BASALT_GPU_CHECK_LAUNCH();
             break;
         case MMQ_Q8_1_DS_LAYOUT_DS4:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_DS4><<<num_blocks, block_size, 0, stream>>>(
                 x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2);
+            BASALT_GPU_CHECK_LAUNCH();
             break;
         case MMQ_Q8_1_DS_LAYOUT_D2S6:
             quantize_mmq_q8_1<MMQ_Q8_1_DS_LAYOUT_D2S6><<<num_blocks, block_size, 0, stream>>>(
                 x, ids, vy, ne00, s01, s02, s03, ne0, ne1, ne2);
+            BASALT_GPU_CHECK_LAUNCH();
             break;
     }
 }
@@ -267,9 +271,11 @@ void swiglu_clamped_quantize_mmq_q8_1_cuda(
         if (has_tails)
             swiglu_clamped_quantize_mmq_q8_1<L, true><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, tail_ptrs, tail_blobs, tail_stride, tail_off, tail_bounds, tail_n);
+            BASALT_GPU_CHECK_LAUNCH();
         else
             swiglu_clamped_quantize_mmq_q8_1<L, false><<<num_blocks, block_size, 0, stream>>>(
                 gate, up, vy, ne00, ne0, (int) rows, limit, nullptr, nullptr, 0, 0, nullptr, 0);
+            BASALT_GPU_CHECK_LAUNCH();
     };
     switch (mmq_get_q8_1_ds_layout(type_x)) {
         case MMQ_Q8_1_DS_LAYOUT_D4:   launch(std::integral_constant<mmq_q8_1_ds_layout, MMQ_Q8_1_DS_LAYOUT_D4>{}); break;
