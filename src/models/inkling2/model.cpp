@@ -1639,8 +1639,8 @@ bool InklingModel::stage(int l, const uint8_t* want, void* stream, bool with_pee
             op.kind == StageOp::Guard ? cudaMemsetAsync(dst, 0, kSlotGuard, st)
             : op.kind == StageOp::Card
                 ? cudaMemcpyAsync(dst, card[(size_t) op.slot], w.expert_stride, cudaMemcpyDeviceToDevice, st)
-                : BASALT_GPU_CHECK(cudaMemcpyAsync(dst, w.spill_host + (uint64_t) op.slot * w.expert_stride, (size_t) op.n * w.expert_stride,
-                                  cudaMemcpyHostToDevice, st));
+                : cudaMemcpyAsync(dst, w.spill_host + (uint64_t) op.slot * w.expert_stride, (size_t) op.n * w.expert_stride,
+                                  cudaMemcpyHostToDevice, st);
         if (e != cudaSuccess) return false;
     }
     return true;

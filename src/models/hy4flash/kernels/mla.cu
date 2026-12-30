@@ -876,7 +876,7 @@ void attend_impl(const float* qcur, const C* cache, const RowSpans& r, int n_tok
             if (!have_dev || !raised[dev][g - 1].load(std::memory_order_acquire)) {
                 const cudaError_t se =
                     g == 2 ? cudaFuncSetAttribute(attend_mma_kernel<C, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<2>())
-                           : BASALT_GPU_CHECK(cudaFuncSetAttribute(attend_mma_kernel<C, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<1>()));
+                           : cudaFuncSetAttribute(attend_mma_kernel<C, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<1>());
                 if (have_dev && se == cudaSuccess) raised[dev][g - 1].store(true, std::memory_order_release);
             }
             if (g == 2)
