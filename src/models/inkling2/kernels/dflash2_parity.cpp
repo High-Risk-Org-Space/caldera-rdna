@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/dflash2_parity.cpp - CPU vs GPU parity & solo/batched bit-identity tests for Inkling 2's
 // DFlash 2 block-diffusion drafter kernels (dflash2_kernels.hpp), both plain and inside PdlScope. Exit 77 without a GPU.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -60,7 +61,7 @@ std::vector<uint16_t> bf16s(const std::vector<float>& v) {
 
 template <class T> T* dev(const std::vector<T>& h) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16));
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16)));
     basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
     return p;
 }
@@ -68,14 +69,14 @@ template <class T> T* dev(const std::vector<T>& h) {
 template <class T> T* zeros(size_t n) {
     T* p = nullptr;
     const size_t b = std::max<size_t>(n * sizeof(T), 16);
-    cudaMalloc(&p, b);
-    cudaMemset(p, 0, b);
+    BASALT_GPU_CHECK(cudaMalloc(&p, b));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, b));
     return p;
 }
 
 template <class T> std::vector<T> host(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     basalt::core::device_copy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
     return h;
 }
@@ -107,12 +108,12 @@ void test_pack_tap_and_split_fc() {
     uint16_t *bf_got_d = zeros<uint16_t>((size_t) rows * kDf2Targets * E);
     uint16_t *bf_ref_d = zeros<uint16_t>((size_t) rows * kDf2Targets * E);
     cudaStream_t st = nullptr;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     dflash2_pack_tap_bf16(tap_d, (int64_t) tap_rows * E, rows, bf_got_d, st);
     basalt::kernels::wgemm::pack(cat_d, kDf2Targets * E, kDf2Targets * E, rows, bf_ref_d, st);
     dflash2_pack_tap_q8_1(tap_d, (int64_t) tap_rows * E, rows, got_d, st);
     basalt::kernels::native_quantize_q8_1(cat_d, ref_d, kDf2Targets * E, rows, st);
-    cudaStreamSynchronize(st);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(st));
 
     const bool ok_bf = (host(bf_got_d, (size_t) rows * kDf2Targets * E) == host(bf_ref_d, (size_t) rows * kDf2Targets * E));
     std::printf("  %-44s %s\n", "pack_tap_bf16 bitwise vs wgemm::pack", ok_bf ? "PASS" : "FAIL");
@@ -143,15 +144,15 @@ void test_pack_tap_and_split_fc() {
     std::printf("  %-44s %s\n", "split_fc_q8 exact block slice", ok_sp ? "PASS" : "FAIL");
     if (!ok_sp) ++failures;
 
-    cudaStreamDestroy(st);
-    cudaFree(tap_d);
-    cudaFree(cat_d);
-    cudaFree(got_d);
-    cudaFree(ref_d);
-    cudaFree(bf_got_d);
-    cudaFree(bf_ref_d);
-    cudaFree(fc_d);
-    cudaFree(sp_d);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+    BASALT_GPU_CHECK_QUIET(cudaFree(tap_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(cat_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(got_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(ref_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(bf_got_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(bf_ref_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(fc_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(sp_d));
 }
 
 void test_conv2_and_qk_prep() {
@@ -260,14 +261,14 @@ void test_conv2_and_qk_prep() {
     std::printf("  %-44s %s\n", "norm_draft_pack solo vs batch bitwise", nd_id ? "PASS" : "FAIL");
     if (!nd_id) ++failures;
 
-    cudaFree(z_d); cudaFree(dyn_d); cudaFree(base_d); cudaFree(x_d); cudaFree(x2_d); cudaFree(y_d); cudaFree(act_d);
-    cudaFree(xn_sep_d); cudaFree(xn_fus_d); cudaFree(act_sep_d); cudaFree(act_fus_d);
-    cudaFree(q_d); cudaFree(kb_d); cudaFree(vb_d); cudaFree(qn_d); cudaFree(kn_d); cudaFree(nw_d); cudaFree(meta_d);
-    cudaFree(qout_b); cudaFree(qout_s);
+    BASALT_GPU_CHECK_QUIET(cudaFree(z_d)); BASALT_GPU_CHECK_QUIET(cudaFree(dyn_d)); BASALT_GPU_CHECK_QUIET(cudaFree(base_d)); BASALT_GPU_CHECK_QUIET(cudaFree(x_d)); BASALT_GPU_CHECK_QUIET(cudaFree(x2_d)); BASALT_GPU_CHECK_QUIET(cudaFree(y_d)); BASALT_GPU_CHECK_QUIET(cudaFree(act_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(xn_sep_d)); BASALT_GPU_CHECK_QUIET(cudaFree(xn_fus_d)); BASALT_GPU_CHECK_QUIET(cudaFree(act_sep_d)); BASALT_GPU_CHECK_QUIET(cudaFree(act_fus_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(q_d)); BASALT_GPU_CHECK_QUIET(cudaFree(kb_d)); BASALT_GPU_CHECK_QUIET(cudaFree(vb_d)); BASALT_GPU_CHECK_QUIET(cudaFree(qn_d)); BASALT_GPU_CHECK_QUIET(cudaFree(kn_d)); BASALT_GPU_CHECK_QUIET(cudaFree(nw_d)); BASALT_GPU_CHECK_QUIET(cudaFree(meta_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(qout_b)); BASALT_GPU_CHECK_QUIET(cudaFree(qout_s));
     for (int s = 0; s < count; ++s) {
-        cudaFree(kv_b.k[s]); cudaFree(kv_b.v[s]); cudaFree(kv_s.k[s]); cudaFree(kv_s.v[s]);
+        BASALT_GPU_CHECK_QUIET(cudaFree(kv_b.k[s])); BASALT_GPU_CHECK_QUIET(cudaFree(kv_b.v[s])); BASALT_GPU_CHECK_QUIET(cudaFree(kv_s.k[s])); BASALT_GPU_CHECK_QUIET(cudaFree(kv_s.v[s]));
     }
-    cudaFree(nd_act_b); cudaFree(nd_act_s); cudaFree(nd_hq_b); cudaFree(nd_hq_s); cudaFree(nd_f_b);
+    BASALT_GPU_CHECK_QUIET(cudaFree(nd_act_b)); BASALT_GPU_CHECK_QUIET(cudaFree(nd_act_s)); BASALT_GPU_CHECK_QUIET(cudaFree(nd_hq_b)); BASALT_GPU_CHECK_QUIET(cudaFree(nd_hq_s)); BASALT_GPU_CHECK_QUIET(cudaFree(nd_f_b));
 }
 
 void test_top16_and_selector() {
@@ -394,9 +395,9 @@ void test_top16_and_selector() {
     if (!sel_id_ok) ++failures;
     check_close("select calibrated full-vocab conf", got_conf_vec, ref_conf, 1e-4);
 
-    cudaFree(logits_d); cudaFree(scr_d); cudaFree(cand_d); cudaFree(tail_lse_d);
-    cudaFree(pred_d); cudaFree(succ_d); cudaFree(g_d); cudaFree(sc_tail_d); cudaFree(sc_cand_d); cudaFree(meta_d);
-    cudaFree(ids_d); cudaFree(ids_s); cudaFree(conf_d); cudaFree(conf_s);
+    BASALT_GPU_CHECK_QUIET(cudaFree(logits_d)); BASALT_GPU_CHECK_QUIET(cudaFree(scr_d)); BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_lse_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(pred_d)); BASALT_GPU_CHECK_QUIET(cudaFree(succ_d)); BASALT_GPU_CHECK_QUIET(cudaFree(g_d)); BASALT_GPU_CHECK_QUIET(cudaFree(sc_tail_d)); BASALT_GPU_CHECK_QUIET(cudaFree(sc_cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(meta_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(ids_d)); BASALT_GPU_CHECK_QUIET(cudaFree(ids_s)); BASALT_GPU_CHECK_QUIET(cudaFree(conf_d)); BASALT_GPU_CHECK_QUIET(cudaFree(conf_s));
 }
 
 // A Q8 head in planes (int8 codes [V][E], then fp16 scales [V][NB]) and R draft rows in Q8_1, for the rescore tests.
@@ -597,8 +598,8 @@ void test_top16_rescore(bool bench) {
 
     bool rows_ok = true;
     for (const int n : {1, 3}) {
-        cudaMemset(cand_d, 0, (size_t) R * 2 * kDf2TopK * 4);
-        cudaMemset(tail_d, 0, (size_t) R * 2 * 4);
+        BASALT_GPU_CHECK(cudaMemset(cand_d, 0, (size_t) R * 2 * kDf2TopK * 4));
+        BASALT_GPU_CHECK(cudaMemset(tail_d, 0, (size_t) R * 2 * 4));
         for (int r0 = 0; r0 + n <= R; r0 += n) run(n, r0);
         const size_t done = (size_t) (R / n) * n;
         rows_ok = rows_ok && host(cand_d, done * 2 * kDf2TopK) == std::vector<int32_t>(cand_h.begin(), cand_h.begin() + done * 32) &&
@@ -620,32 +621,32 @@ void test_top16_rescore(bool bench) {
         uint8_t* flush = zeros<uint8_t>((size_t) 192 << 20);
         float* warm = zeros<float>((size_t) R * V);
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (const int n : {1, 3, 7}) {
             for (const bool rescored : {false, true}) {
                 double us = 0;
                 const int iters = 20;
                 for (int i = 0; i < iters + 2; ++i) {
-                    cudaMemsetAsync(flush, i & 0xff, (size_t) 192 << 20);
-                    cudaMemcpyAsync(warm, logits_d, (size_t) n * V * 4, cudaMemcpyDeviceToDevice);
-                    cudaEventRecord(e0);
+                    BASALT_GPU_CHECK(cudaMemsetAsync(flush, i & 0xff, (size_t) 192 << 20));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(warm, logits_d, (size_t) n * V * 4, cudaMemcpyDeviceToDevice));
+                    BASALT_GPU_CHECK(cudaEventRecord(e0));
                     dflash2_top16(logits_d, rescored ? planes_d : nullptr, true, hq_d, n, V, V, cap, scr_d, cand_d, tail_d,
                                   nullptr);
-                    cudaEventRecord(e1);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     if (i >= 2) us += 1e3 * ms;
                 }
                 std::printf("  bench top16 %s %d rows x %d: %.1f us (head cold, logits in L2)\n", rescored ? "Q8-rescored" : "unrescored", n, V,
                             us / iters);
             }
         }
-        cudaFree(flush);
-        cudaFree(warm);
+        BASALT_GPU_CHECK_QUIET(cudaFree(flush));
+        BASALT_GPU_CHECK_QUIET(cudaFree(warm));
     }
-    cudaFree(planes_d); cudaFree(hq_d); cudaFree(logits_d); cudaFree(scr_d); cudaFree(cand_d); cudaFree(tail_d);
+    BASALT_GPU_CHECK_QUIET(cudaFree(planes_d)); BASALT_GPU_CHECK_QUIET(cudaFree(hq_d)); BASALT_GPU_CHECK_QUIET(cudaFree(logits_d)); BASALT_GPU_CHECK_QUIET(cudaFree(scr_d)); BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_d));
 }
 
 // The selector over rows whose top16 holds empty slots (id 0x7fffffff, logit -inf: fewer than 16 usable logits): it picks
@@ -720,8 +721,8 @@ void test_select_empty() {
     if (!ok) ++failures;
     if (!empty_ok) ++failures;
     if (ok) check_close("select: conf with empty slots", got_conf, ref_conf, 1e-4);
-    cudaFree(pred_d); cudaFree(succ_d); cudaFree(g_d); cudaFree(tail_d); cudaFree(cand_d); cudaFree(meta_d);
-    cudaFree(ids_d); cudaFree(conf_d);
+    BASALT_GPU_CHECK_QUIET(cudaFree(pred_d)); BASALT_GPU_CHECK_QUIET(cudaFree(succ_d)); BASALT_GPU_CHECK_QUIET(cudaFree(g_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_d)); BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(meta_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(ids_d)); BASALT_GPU_CHECK_QUIET(cudaFree(conf_d));
 }
 
 // The --draft-vocab shortlist: the head scores K columns, column c token map[c] (a scattered permutation of K of the
@@ -814,33 +815,33 @@ void test_top16_shortlist(bool bench) {
         float* t7 = zeros<float>((size_t) D * 2);
         uint8_t* flush = zeros<uint8_t>((size_t) 192 << 20);
         cudaStream_t st = nullptr;
-        cudaStreamCreate(&st);
+        BASALT_GPU_CHECK(cudaStreamCreate(&st));
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (const bool shortlist : {false, true}) {
             const int iters = 20;
             double us = 0;
             for (int i = 0; i < iters + 2; ++i) {
-                cudaMemsetAsync(flush, i & 0xff, (size_t) 192 << 20, st);   // head rows and logits out of L2
-                cudaEventRecord(e0, st);
+                BASALT_GPU_CHECK(cudaMemsetAsync(flush, i & 0xff, (size_t) 192 << 20, st));   // head rows and logits out of L2
+                BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                 dflash2_top16(lg_d, planes_d, true, hq7_d, D, V, shortlist ? KS : V, cap, scr7, c7, t7, st,
                               shortlist ? m32_d : nullptr, KS);
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 if (i >= 2) us += 1e3 * ms;
             }
             std::printf("  bench top16 %d rows x %d columns%s: %.1f us (after a 192 MiB flush)\n", D, shortlist ? KS : V,
                         shortlist ? " (shortlist)" : "", us / iters);
         }
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
-        cudaStreamDestroy(st);
-        cudaFree(lg_d); cudaFree(m32_d); cudaFree(hq7_d); cudaFree(scr7); cudaFree(c7); cudaFree(t7); cudaFree(flush);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+        BASALT_GPU_CHECK_QUIET(cudaFree(lg_d)); BASALT_GPU_CHECK_QUIET(cudaFree(m32_d)); BASALT_GPU_CHECK_QUIET(cudaFree(hq7_d)); BASALT_GPU_CHECK_QUIET(cudaFree(scr7)); BASALT_GPU_CHECK_QUIET(cudaFree(c7)); BASALT_GPU_CHECK_QUIET(cudaFree(t7)); BASALT_GPU_CHECK_QUIET(cudaFree(flush));
     }
-    cudaFree(planes_d); cudaFree(hq_d); cudaFree(logits_d); cudaFree(map_d); cudaFree(scr_d); cudaFree(cand_d); cudaFree(tail_d);
+    BASALT_GPU_CHECK_QUIET(cudaFree(planes_d)); BASALT_GPU_CHECK_QUIET(cudaFree(hq_d)); BASALT_GPU_CHECK_QUIET(cudaFree(logits_d)); BASALT_GPU_CHECK_QUIET(cudaFree(map_d)); BASALT_GPU_CHECK_QUIET(cudaFree(scr_d)); BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_d));
 }
 
 // The selector with a shortlist: the card holds the listed tokens' pred/succ rows, an unlisted token's row is read from
@@ -874,12 +875,12 @@ void test_select_shortlist() {
     }
     uint16_t *pred_d = dev(pred_h), *succ_d = dev(succ_h), *pred_sd = dev(pred_s), *succ_sd = dev(succ_s);
     void *pred_host = nullptr, *succ_host = nullptr, *pred_view = nullptr, *succ_view = nullptr;
-    cudaHostAlloc(&pred_host, pred_h.size() * 2, cudaHostAllocMapped);
-    cudaHostAlloc(&succ_host, succ_h.size() * 2, cudaHostAllocMapped);
+    BASALT_GPU_CHECK(cudaHostAlloc(&pred_host, pred_h.size() * 2, cudaHostAllocMapped));
+    BASALT_GPU_CHECK(cudaHostAlloc(&succ_host, succ_h.size() * 2, cudaHostAllocMapped));
     std::memcpy(pred_host, pred_h.data(), pred_h.size() * 2);
     std::memcpy(succ_host, succ_h.data(), succ_h.size() * 2);
-    cudaHostGetDevicePointer(&pred_view, pred_host, 0);
-    cudaHostGetDevicePointer(&succ_view, succ_host, 0);
+    BASALT_GPU_CHECK(cudaHostGetDevicePointer(&pred_view, pred_host, 0));
+    BASALT_GPU_CHECK(cudaHostGetDevicePointer(&succ_view, succ_host, 0));
     float *g_d = dev(g_h), *tail_d = dev(tail_h);
     int32_t *cand_d = dev(cand_h), *meta_d = dev(meta_h), *col_d = dev(col);
     int32_t* ids_a = zeros<int32_t>((size_t) count * kDf2Block);
@@ -898,9 +899,9 @@ void test_select_shortlist() {
     const bool ok = ia == ib && std::memcmp(ca.data(), cb.data(), ca.size() * 4) == 0 && listed_unlisted;
     std::printf("  %-44s %s\n", "select shortlist: ids + conf vs whole tables", ok ? "bitwise PASS" : "FAIL");
     if (!ok) ++failures;
-    cudaFree(pred_d); cudaFree(succ_d); cudaFree(pred_sd); cudaFree(succ_sd); cudaFree(g_d); cudaFree(tail_d);
-    cudaFree(cand_d); cudaFree(meta_d); cudaFree(col_d); cudaFree(ids_a); cudaFree(ids_b); cudaFree(conf_a); cudaFree(conf_b);
-    cudaFreeHost(pred_host); cudaFreeHost(succ_host);
+    BASALT_GPU_CHECK_QUIET(cudaFree(pred_d)); BASALT_GPU_CHECK_QUIET(cudaFree(succ_d)); BASALT_GPU_CHECK_QUIET(cudaFree(pred_sd)); BASALT_GPU_CHECK_QUIET(cudaFree(succ_sd)); BASALT_GPU_CHECK_QUIET(cudaFree(g_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_d));
+    BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(meta_d)); BASALT_GPU_CHECK_QUIET(cudaFree(col_d)); BASALT_GPU_CHECK_QUIET(cudaFree(ids_a)); BASALT_GPU_CHECK_QUIET(cudaFree(ids_b)); BASALT_GPU_CHECK_QUIET(cudaFree(conf_a)); BASALT_GPU_CHECK_QUIET(cudaFree(conf_b));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(pred_host)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(succ_host));
 }
 
 // The selection's cutoffs, exact against the CPU. A 200,064-row head: in row 0 the 64th and 65th candidates tie on their
@@ -918,7 +919,7 @@ void test_top16_cutoffs() {
         float* tail_d = zeros<float>((size_t) R * 2);
         dflash2_top16(logits_d, head_d, planes, hq_d, R, h.V, h.V, cap, scr_d, cand_d, tail_d, nullptr);
         auto cand = host(cand_d, (size_t) R * 2 * kDf2TopK);
-        cudaFree(logits_d); cudaFree(hq_d); cudaFree(scr_d); cudaFree(cand_d); cudaFree(tail_d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(logits_d)); BASALT_GPU_CHECK_QUIET(cudaFree(hq_d)); BASALT_GPU_CHECK_QUIET(cudaFree(scr_d)); BASALT_GPU_CHECK_QUIET(cudaFree(cand_d)); BASALT_GPU_CHECK_QUIET(cudaFree(tail_d));
         return cand;
     };
     {
@@ -937,7 +938,7 @@ void test_top16_cutoffs() {
         for (int i = 0; i < 200; ++i) logits[(size_t) V + (size_t) i * 997] = -INFINITY;
         uint8_t* planes_d = dev(h.planes);
         const auto cand = run(h, planes_d, true, logits, R);
-        cudaFree(planes_d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(planes_d));
         std::printf("  %-44s %s\n", "top16 cutoffs: the fixture's ties in place", fixed ? "PASS" : "FAIL");
         if (!fixed) ++failures;
         check_top16_exact("top16 cutoffs: ties at ranks 64 and 16", h, logits, R, cand);
@@ -952,8 +953,8 @@ void test_top16_cutoffs() {
         uint8_t* q80_d = dev(packed_q8_0(h));
         const auto cp = run(h, planes_d, true, logits, R);
         const auto c0 = run(h, q80_d, false, logits, R);
-        cudaFree(planes_d);
-        cudaFree(q80_d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(planes_d));
+        BASALT_GPU_CHECK_QUIET(cudaFree(q80_d));
         check_top16_exact("top16 short chunk + -inf, planes", h, logits, R, cp);
         check_top16_exact("top16 short chunk + -inf, Q8_0 blocks", h, logits, R, c0);
     }
@@ -969,8 +970,8 @@ void test_top16_cutoffs() {
         uint8_t* q80_d = dev(packed_q8_0(h));
         const auto cp = run(h, planes_d, true, logits, R);
         const auto c0 = run(h, q80_d, false, logits, R);
-        cudaFree(planes_d);
-        cudaFree(q80_d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(planes_d));
+        BASALT_GPU_CHECK_QUIET(cudaFree(q80_d));
         check_top16_exact("top16 NaN logits, 10 left in a row, planes", h, logits, R, cp);
         check_top16_exact("top16 NaN logits, 10 left in a row, Q8_0", h, logits, R, c0);
     }
@@ -1038,19 +1039,19 @@ void test_head_screen(bool bench) {
     if (bench) {
         const int VB = 200064;
         void* pb = zeros<uint8_t>(basalt::kernels::nvfp4p::bytes(VB, kE));
-        cudaMemset(pb, 0x22, basalt::kernels::nvfp4p::bytes(VB, kE));   // finite codes and scales
+        BASALT_GPU_CHECK(cudaMemset(pb, 0x22, basalt::kernels::nvfp4p::bytes(VB, kE)));   // finite codes and scales
         float* lb = zeros<float>((size_t) D * VB);
         for (const int n : {4, 64, 256, 320}) {
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
             fd::product(pb, scale, VB, kE, act, gs, n, lb, VB, false, nullptr);
-            cudaEventRecord(e0);
+            BASALT_GPU_CHECK(cudaEventRecord(e0));
             for (int i = 0; i < 20; ++i) fd::product(pb, scale, VB, kE, act, gs, n, lb, VB, false, nullptr);
-            cudaEventRecord(e1);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             const double us = 1e3 * ms / 20;
             std::printf("  bench head screen %d x %d: %.1f us, %.0f TFLOP/s, %.0f GB/s of planes\n", VB, n, us,
                         2.0 * VB * kE * n / (us * 1e6), (double) basalt::kernels::nvfp4p::bytes(VB, kE) / (us * 1e3));

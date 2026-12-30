@@ -1,5 +1,6 @@
 // src/models/inkling2/dflash2.cpp - Inkling 2's embedded DFlash 2 block-diffusion drafter (see dflash2.hpp).
 #include "models/inkling2/dflash2.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/inkling2/draft_vocab.hpp"
 
 #include "basalt/core/device_copy.hpp"
@@ -86,8 +87,8 @@ void window_range(const Dflash2Geometry& d, int64_t pos, int64_t lo, int64_t& wi
 // ---- weights ----------------------------------------------------------------------------------------------------------
 
 Dflash2Weights::~Dflash2Weights() {
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : host_allocs_) cudaFreeHost(p);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : host_allocs_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* Dflash2Weights::dev(size_t bytes, bool& ok) {
@@ -296,8 +297,8 @@ model::Result Dflash2Weights::finish(const void* head_q8, const uint16_t* emb, c
             cudaStream_t st = nullptr;
             ~Scratch() {
                 if (!p) return;
-                (void) cudaStreamSynchronize(st);
-                cudaFree(p);
+                BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(st));
+                BASALT_GPU_CHECK_QUIET(cudaFree(p));
             }
         } scratch{nullptr, s};
         check(cudaMalloc(&scratch.p, tmp_bytes), "out of device memory converting DFlash 2 planes");
@@ -316,8 +317,8 @@ model::Result Dflash2Weights::finish(const void* head_q8, const uint16_t* emb, c
                 cudaStream_t st = nullptr;
                 ~Pinned() {
                     if (!p) return;
-                    (void) cudaStreamSynchronize(st);
-                    cudaFreeHost(p);
+                    BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(st));
+                    BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
                 }
             };
             const size_t rb = q8_bytes(1, kE);
@@ -383,7 +384,7 @@ model::Result Dflash2Weights::finish(const void* head_q8, const uint16_t* emb, c
                 bk::nvfp4p::from_q8(tmp, (int64_t) m.rows, (int64_t) m.K, planes, L.fp4_scale + m.sc_idx, s);
                 check(cudaStreamSynchronize(s), "converting DFlash 2 planes failed");
                 allocs_.erase(std::find(allocs_.begin(), allocs_.end(), *m.w));
-                cudaFree(*m.w);
+                BASALT_GPU_CHECK_QUIET(cudaFree(*m.w));
                 bytes_ -= q8_b;
                 *m.w = planes;
                 freed += q8_b - fp4_b;
@@ -418,7 +419,7 @@ const Dflash2Weights::SharedScratch* Dflash2Weights::ensure_shared_scratch(std::
     bool ok = true;
     auto alloc_z = [&](size_t bytes) -> void* {
         void* p = self->dev(bytes, ok);
-        if (p) cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+        if (p) BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
         return p;
     };
     auto f = [&](size_t n) { return (float*) alloc_z(n * 4); };
@@ -474,11 +475,11 @@ const Dflash2Weights::SharedScratch* Dflash2Weights::ensure_shared_scratch(std::
 
 Dflash2Hook::~Dflash2Hook() {
     for (cudaGraphExec_t g : g_stage_)
-        if (g) cudaGraphExecDestroy(g);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g));
     for (cudaGraphExec_t g : g_head_)
-        if (g) cudaGraphExecDestroy(g);
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g));
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* Dflash2Hook::dev(size_t bytes, bool& ok) {
@@ -487,7 +488,7 @@ void* Dflash2Hook::dev(size_t bytes, bool& ok) {
         ok = false;
         return nullptr;
     }
-    cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
     allocs_.push_back(p);
     return p;
 }
@@ -759,8 +760,8 @@ void Dflash2Hook::stage(int k, int n, void* stream) {
                   stream, w.head_map, w.head_cols);
     dflash2_select(meta_d_, 2, s.cand, s.tail_lse, s.g, w.pred, w.succ, 1, n, d.logit_softcap, ids_d_, kDf2Block,
                    conf_d_, kDf2Block, stream, w.col_of, w.pred_all, w.succ_all);
-    cudaMemcpyAsync(ids_h_, ids_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
-    cudaMemcpyAsync(conf_h_, conf_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ids_h_, ids_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(conf_h_, conf_d_, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream));
 }
 
 bool Dflash2Hook::stage_graph(int k, int n, void* stream) {
@@ -775,7 +776,7 @@ bool Dflash2Hook::stage_graph(int k, int n, void* stream) {
         stage(k, n, stream);
         const cudaError_t ce = cudaStreamEndCapture(st, &graph);
         const cudaError_t ci = ce == cudaSuccess ? cudaGraphInstantiateWithFlags(&g, graph, 0) : ce;
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         if (ci != cudaSuccess) {
             (void) cudaGetLastError();
             g = nullptr;
@@ -799,7 +800,7 @@ model::Result Dflash2Hook::draft_begin(int32_t anchor, int64_t pos, int n, void*
     const auto& s = w_->shared_scr_;
     meta_h_[0] = anchor;
     meta_h_[1] = (int32_t) pos;
-    cudaMemcpyAsync(meta_d_, meta_h_, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(meta_d_, meta_h_, 2 * sizeof(int32_t), cudaMemcpyHostToDevice, (cudaStream_t) stream));
     if (!stream) graphs_ = false;
     try {
         for (int k = 0; k <= d.n_layers; ++k) {
@@ -971,8 +972,8 @@ bool Dflash2Hook::restore_cells(size_t kv_size, size_t at, int64_t positions, vo
 // ---- multi-session batched DFlash 2 commit & draft -------------------------------------------------------------------
 
 Dflash2Batch::~Dflash2Batch() {
-    for (void* p : allocs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 void* Dflash2Batch::dev(size_t bytes, bool& ok) {
@@ -981,7 +982,7 @@ void* Dflash2Batch::dev(size_t bytes, bool& ok) {
         ok = false;
         return nullptr;
     }
-    cudaMemset(p, 0, std::max<size_t>(bytes, 16));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(bytes, 16)));
     allocs_.push_back(p);
     return p;
 }
@@ -1139,7 +1140,7 @@ model::Result Dflash2Batch::draft(Dflash2Hook* const* hooks, const int32_t* anch
     const Dflash2Weights& w = *w_;
     const Dflash2Geometry& d = w.geo;
     const cudaStream_t st = (cudaStream_t) stream;
-    cudaMemcpyAsync(meta_d_, meta_h_, (size_t) B * 2 * sizeof(int32_t), cudaMemcpyHostToDevice, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(meta_d_, meta_h_, (size_t) B * 2 * sizeof(int32_t), cudaMemcpyHostToDevice, st));
 
     namespace wg = bk::wgemm;
     const auto mat = [](const void* p, int64_t rows, const float* scale, float* y, int64_t ld_y) {
@@ -1240,8 +1241,8 @@ model::Result Dflash2Batch::draft(Dflash2Hook* const* hooks, const int32_t* anch
                            ids_d_ + (size_t) s0 * kDf2Block, kDf2Block, conf_d_ + (size_t) s0 * kDf2Block, kDf2Block, st,
                            w.col_of, w.pred_all, w.succ_all);
         }
-        cudaMemcpyAsync(ids_h_, ids_d_, (size_t) B * kDf2Block * 4, cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(conf_h_, conf_d_, (size_t) B * kDf2Block * 4, cudaMemcpyDeviceToHost, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(ids_h_, ids_d_, (size_t) B * kDf2Block * 4, cudaMemcpyDeviceToHost, st));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(conf_h_, conf_d_, (size_t) B * kDf2Block * 4, cudaMemcpyDeviceToHost, st));
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("inkling2: dflash2 drafter: ") + e.what()};
     }

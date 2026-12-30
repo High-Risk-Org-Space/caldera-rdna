@@ -1,5 +1,6 @@
 // src/models/inkling2/cpu_experts.cpp - see the header.
 #include "models/inkling2/cpu_experts.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "models/inkling2/cpu_expert_drain.hpp"
 
@@ -100,7 +101,7 @@ struct CpuExperts::Impl {
                 g_owner = nullptr;
             }
         }
-        if (stream) cudaStreamSynchronize(stream);
+        if (stream) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream));
         if (server.joinable()) {
             stop.store(true, std::memory_order_seq_cst);
             {
@@ -110,12 +111,12 @@ struct CpuExperts::Impl {
             server.join();
         }
         pool.reset();
-        if (seq) cudaFree(seq);
+        if (seq) BASALT_GPU_CHECK_QUIET(cudaFree(seq));
         for (void* q : {(void*) bell, (void*) input, (void*) ids, (void*) out})
-            if (q) cudaFreeHost(q);
-        if (ready) cudaEventDestroy(ready);
-        if (done) cudaEventDestroy(done);
-        if (stream) cudaStreamDestroy(stream);
+            if (q) BASALT_GPU_CHECK_QUIET(cudaFreeHost(q));
+        if (ready) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ready));
+        if (done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(done));
+        if (stream) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream));
     }
 
     // The second card cannot finish a share: nothing may read the rows it owes, so the sticky abort word releases every

@@ -2,6 +2,7 @@
 // With --bench, also time decode window attention over every cache format at the model's depths. With --reduced, check only
 // a short list of MMA cases and one replayed decode graph (for a race checker).
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "prep.cuh"
 #include "basalt/kernels/pdl.hpp"
 
@@ -137,11 +138,11 @@ static bool bench_register_ring() {
         double roof = 1e30;
         for (const int per_sm : {2, 4, 8, 16}) {
             const int grid = per_sm * prop.multiProcessorCount;
-            stream_read_kernel<<<grid, 256>>>((const int4*) kc, (const int4*) vc, cache / 16, (int*) scr);
-            cudaEventRecord(t0);
+            stream_read_kernel<<<grid, 256>>>((const int4*) kc, (const int4*) vc, cache / 16, (int*) scr); BASALT_GPU_CHECK_LAUNCH();
+            BASALT_GPU_CHECK(cudaEventRecord(t0));
             for (int i = 0; i < reps; ++i)
-                stream_read_kernel<<<grid, 256>>>((const int4*) kc, (const int4*) vc, cache / 16, (int*) scr);
-            cudaEventRecord(t1);
+                stream_read_kernel<<<grid, 256>>>((const int4*) kc, (const int4*) vc, cache / 16, (int*) scr); BASALT_GPU_CHECK_LAUNCH();
+            BASALT_GPU_CHECK(cudaEventRecord(t1));
             float ms = 0.f;
             ok = ok && check_cuda(cudaEventSynchronize(t1), "ring stream") &&
                  check_cuda(cudaEventElapsedTime(&ms, t0, t1), "ring stream");
@@ -172,10 +173,10 @@ static bool bench_register_ring() {
                 same[p] = p == 0 || std::memcmp(want.data(), got.data(), got.size() * 4) == 0;
             }
             const auto time = [&](int p) {
-                cudaEventRecord(t0);
+                BASALT_GPU_CHECK(cudaEventRecord(t0));
                 for (int i = 0; i < reps; ++i)
                     ink::attention_decode_int8_test(aa, rows, depth, scr, nullptr, nullptr, true, plans[p]);
-                cudaEventRecord(t1);
+                BASALT_GPU_CHECK(cudaEventRecord(t1));
                 float ms = 0.f;
                 ok = ok && check_cuda(cudaEventSynchronize(t1), "ring time") &&
                      check_cuda(cudaEventElapsedTime(&ms, t0, t1), "ring time");
@@ -196,13 +197,13 @@ static bool bench_register_ring() {
                             info[p].units, same[p]);
             }
         }
-        cudaFree(kc);
-        cudaFree(vc);
+        BASALT_GPU_CHECK_QUIET(cudaFree(kc));
+        BASALT_GPU_CHECK_QUIET(cudaFree(vc));
     }
-    if (t0) cudaEventDestroy(t0);
-    if (t1) cudaEventDestroy(t1);
+    if (t0) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t0));
+    if (t1) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t1));
     for (void* p : {(void*) y, (void*) table, (void*) q, (void*) r, (void*) sink, (void*) out, (void*) pos, (void*) q8, scr})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok;
 }
 
@@ -249,8 +250,8 @@ static bool bench_attention() {
                 ok = false;
                 break;
             }
-            cudaMemset(kc, 0x11, cache);
-            cudaMemset(vc, 0x11, cache);
+            BASALT_GPU_CHECK(cudaMemset(kc, 0x11, cache));
+            BASALT_GPU_CHECK(cudaMemset(vc, 0x11, cache));
             for (const int rows : widths) {
                 const bool compare = f.int8 && depth >= 32768;
                 if (!compare && rows != 1 && rows != 3 && rows != 8) continue;
@@ -271,9 +272,9 @@ static bool bench_attention() {
                 const int64_t keys = window ? ink::kExtent : depth;
                 constexpr int reps = 50;
                 ink::attention_window(pa, aa, rows, keys, scr, nullptr);
-                cudaEventRecord(t0);
+                BASALT_GPU_CHECK(cudaEventRecord(t0));
                 for (int i = 0; i < reps; ++i) ink::attention_window(pa, aa, rows, keys, scr, nullptr);
-                cudaEventRecord(t1);
+                BASALT_GPU_CHECK(cudaEventRecord(t1));
                 float ms = 0.f;
                 ok = check_cuda(cudaEventSynchronize(t1), "bench") && check_cuda(cudaEventElapsedTime(&ms, t0, t1), "bench");
                 const double us = (double) ms * 1000. / reps, kv = 2. * (double) keys * ink::kKvHeads * (double) row_bytes;
@@ -293,9 +294,9 @@ static bool bench_attention() {
                         return true;
                     };
                     if (!launch(info)) return 0.;
-                    cudaEventRecord(t0);
+                    BASALT_GPU_CHECK(cudaEventRecord(t0));
                     for (int i = 0; i < reps; ++i) launch();
-                    cudaEventRecord(t1);
+                    BASALT_GPU_CHECK(cudaEventRecord(t1));
                     float elapsed = 0.f;
                     ok = check_cuda(cudaEventSynchronize(t1), "bench read") &&
                          check_cuda(cudaEventElapsedTime(&elapsed, t0, t1), "bench elapsed") && ok;
@@ -393,14 +394,14 @@ static bool bench_attention() {
                                 (long long) depth, rows, (scalar_a + scalar_d) / 2., (mma_b + mma_c) / 2.);
                 }
             }
-            cudaFree(kc);
-            cudaFree(vc);
+            BASALT_GPU_CHECK_QUIET(cudaFree(kc));
+            BASALT_GPU_CHECK_QUIET(cudaFree(vc));
         }
-    if (t0) cudaEventDestroy(t0);
-    if (t1) cudaEventDestroy(t1);
+    if (t0) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t0));
+    if (t1) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t1));
     for (void* p : {(void*) y, (void*) taps, (void*) qs, (void*) rs, (void*) kr, (void*) vr, (void*) table, (void*) q, (void*) r,
                     (void*) sink, (void*) pos, (void*) q8, scr})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok;
 }
 
@@ -802,7 +803,7 @@ static bool check_attention_mma(bool reduced) {
     if (reduced) std::printf("reduced case list: %zu cases\n", cases.size());
     for (void* p : {(void*) dp, (void*) dq, (void*) dr, (void*) ds, (void*) dg, (void*) dt, (void*) dout, (void*) dq8,
                     (void*) dk, (void*) dv, scratch})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok && schedules_ok;
 }
 
@@ -928,8 +929,8 @@ static bool check_decode_graph(bool reduced) {
                                                 cudaMemcpyDeviceToHost, stream), "graph q8") &&
                      check_cuda(cudaStreamSynchronize(stream), "graph replay");
             }
-            if (exec) cudaGraphExecDestroy(exec);
-            if (graph) cudaGraphDestroy(graph);
+            if (exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+            if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         }
         if (!ok) break;
         bool finite = true;
@@ -953,10 +954,10 @@ static bool check_decode_graph(bool reduced) {
                     info.prime_span, identical, (long long) bucket, (long long) fewest, finite, pdl_launches);
         pass &= identical && finite && pdl_launches > 0 && primed;
     }
-    if (stream) cudaStreamDestroy(stream);
+    if (stream) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream));
     for (void* p : {(void*) dy, (void*) dtaps, (void*) dqs, (void*) drs, (void*) dkr, (void*) dvr, (void*) dtable, (void*) dq,
                     (void*) dr, (void*) dsink, (void*) dout, (void*) dpos, (void*) dk, (void*) dv, (void*) dq8, scratch})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok && pass;
 }
 
@@ -1044,7 +1045,7 @@ int main(int argc, char** argv) {
             ok = check_cuda(cudaGetLastError(), "bench warm-up") && check_cuda(cudaDeviceSynchronize(), "bench warm-up sync");
         }
         if (ok) ok = check_cuda(cudaEventRecord(start), "record start");
-        for (int i = 0; ok && i < reps; ++i) encode_rows<<<bench_rows, 32>>>(bi, bo, bench_rows);
+        for (int i = 0; ok && i < reps; ++i) encode_rows<<<bench_rows, 32>>>(bi, bo, bench_rows); BASALT_GPU_CHECK_LAUNCH();
         if (ok) ok = check_cuda(cudaEventRecord(stop), "record stop") && check_cuda(cudaEventSynchronize(stop), "wait stop");
         float ms = 0.f;
         if (ok) ok = check_cuda(cudaEventElapsedTime(&ms, start, stop), "elapsed time");
@@ -1053,13 +1054,13 @@ int main(int argc, char** argv) {
             const double bytes = (double) bench_rows * (ink::kHeadDim * sizeof(float) + row_bytes);
             std::printf("kv_int8_parity bench: rows=%d us/call=%.3f GB/s=%.1f\n", bench_rows, us, bytes / us / 1000.);
         }
-        if (start) cudaEventDestroy(start);
-        if (stop) cudaEventDestroy(stop);
-        if (bi) cudaFree(bi);
-        if (bo) cudaFree(bo);
+        if (start) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(start));
+        if (stop) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(stop));
+        if (bi) BASALT_GPU_CHECK_QUIET(cudaFree(bi));
+        if (bo) BASALT_GPU_CHECK_QUIET(cudaFree(bo));
         ok = ok && bench_attention();
     }
-    cudaFree(di);
-    cudaFree(dout);
+    BASALT_GPU_CHECK_QUIET(cudaFree(di));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     return ok ? 0 : 1;
 }

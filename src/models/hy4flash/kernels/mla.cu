@@ -2,6 +2,7 @@
 // products, the query and cache-row preparation, and the attention over the shared latent with a per-head sink. A row's
 // result does not depend on the other rows or on how many there are.
 #include "basalt/kernels/mma_f16.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/mqa_chunk.cuh"
 #include "basalt/models/hy4flash/kernels.hpp"
 
@@ -816,8 +817,8 @@ template <typename C>
 void prepare_impl(const float* q, const float* q_abs, const float* kv_raw, const float* kv_norm, const MlaArgs& a, int pos0,
                   int n_tok, int ring, float* qcur, C* cache, void* stream) {
     if (n_tok <= 0) return;
-    prepare_kernel<C><<<dim3(a.heads + 1, n_tok), kThreads, 0, (cudaStream_t) stream>>>(q, q_abs, kv_raw, kv_norm, a, pos0, ring, qcur, cache);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    prepare_kernel<C><<<dim3(a.heads + 1, n_tok), kThreads, 0, (cudaStream_t) stream>>>(q, q_abs, kv_raw, kv_norm, a, pos0, ring, qcur, cache); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 template <typename C> struct RowOf;
@@ -867,24 +868,24 @@ void attend_impl(const float* qcur, const C* cache, const RowSpans& r, int n_tok
                         if (have_dev && se == cudaSuccess) raised[dev][1].store(true, std::memory_order_release);
                     }
                     attend_mma_512_fp8_kernel<<<dim3(a.heads / 32, n_tok), 512, mma_smem<2>(), st>>>(qcur, cache, r.firsts, r.counts, r.cells, r.cells_stride,
-                                                                                                     r.fill, sinks, a, ring, o_lat);
-                    if (!stream) cudaStreamSynchronize(nullptr);
+                                                                                                     r.fill, sinks, a, ring, o_lat); BASALT_GPU_CHECK_LAUNCH();
+                    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
                     return;
                 }
             }
             if (!have_dev || !raised[dev][g - 1].load(std::memory_order_acquire)) {
                 const cudaError_t se =
                     g == 2 ? cudaFuncSetAttribute(attend_mma_kernel<C, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<2>())
-                           : cudaFuncSetAttribute(attend_mma_kernel<C, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<1>());
+                           : BASALT_GPU_CHECK(cudaFuncSetAttribute(attend_mma_kernel<C, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) mma_smem<1>()));
                 if (have_dev && se == cudaSuccess) raised[dev][g - 1].store(true, std::memory_order_release);
             }
             if (g == 2)
-                attend_mma_kernel<C, 2><<<dim3(a.heads / 32, n_tok), 256, mma_smem<2>(), st>>>(qcur, cache, r.firsts, r.counts, r.cells, r.cells_stride,
-                                                                                             r.fill, sinks, a, ring, o_lat);
+                { attend_mma_kernel<C, 2><<<dim3(a.heads / 32, n_tok), 256, mma_smem<2>(), st>>>(qcur, cache, r.firsts, r.counts, r.cells, r.cells_stride,
+                                                                                             r.fill, sinks, a, ring, o_lat); BASALT_GPU_CHECK_LAUNCH(); }
             else
-                attend_mma_kernel<C, 1><<<dim3(a.heads / 16, n_tok), 256, mma_smem<1>(), st>>>(qcur, cache, r.firsts, r.counts, r.cells, r.cells_stride,
-                                                                                             r.fill, sinks, a, ring, o_lat);
-            if (!stream) cudaStreamSynchronize(nullptr);
+                { attend_mma_kernel<C, 1><<<dim3(a.heads / 16, n_tok), 256, mma_smem<1>(), st>>>(qcur, cache, r.firsts, r.counts, r.cells, r.cells_stride,
+                                                                                             r.fill, sinks, a, ring, o_lat); BASALT_GPU_CHECK_LAUNCH(); }
+            if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
             return;
         }
     }
@@ -906,13 +907,13 @@ void attend_impl(const float* qcur, const C* cache, const RowSpans& r, int n_tok
         // 8 heads a block while the launch fits one block per SM, else 16; the heads of a block share no sums, so both give
         // the same bits
         if (max_ch * (a.heads / 8) * T <= sm_count() || a.heads % 16)
-            attend_kernel<R, 8><<<dim3(max_ch, a.heads / 8, T), mqa::kThreads, 0, st>>>(q, (const uint8_t*) cache, rt, ring, sinks, a.heads, a.scale,
-                                                                                        max_ch, ml, op, counters, o);
+            { attend_kernel<R, 8><<<dim3(max_ch, a.heads / 8, T), mqa::kThreads, 0, st>>>(q, (const uint8_t*) cache, rt, ring, sinks, a.heads, a.scale,
+                                                                                        max_ch, ml, op, counters, o); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            attend_kernel<R, 16><<<dim3(max_ch, a.heads / 16, T), mqa::kThreads, 0, st>>>(q, (const uint8_t*) cache, rt, ring, sinks, a.heads, a.scale,
-                                                                                          max_ch, ml, op, counters, o);
+            { attend_kernel<R, 16><<<dim3(max_ch, a.heads / 16, T), mqa::kThreads, 0, st>>>(q, (const uint8_t*) cache, rt, ring, sinks, a.heads, a.scale,
+                                                                                          max_ch, ml, op, counters, o); BASALT_GPU_CHECK_LAUNCH(); }
     }
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 template <typename C>
@@ -922,8 +923,8 @@ void query_impl(const void* w_kb, const float* q, const float* kv_raw, const flo
     if (a.nope != 192 || ((uintptr_t) w_kb & 15)) throw std::invalid_argument("mla_query: k_b rows of 192, 16-byte aligned");
     const int nb = a.nope / 32, ltr = gemv_rows_log2(a.rank, nb, n_tok, kQueryTile), tr = 1 << ltr;
     query_kernel<C, 6><<<a.heads * (a.rank / tr) + n_tok, kThreads, gemv_smem(tr, nb, n_tok), (cudaStream_t) stream>>>(
-        (const uint8_t*) w_kb, q, kv_raw, kv_norm, a, pos, n_tok, ring, ltr, qcur, cache);
-    if (!stream) cudaStreamSynchronize(nullptr);
+        (const uint8_t*) w_kb, q, kv_raw, kv_norm, a, pos, n_tok, ring, ltr, qcur, cache); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 }  // namespace
@@ -931,8 +932,8 @@ void query_impl(const void* w_kb, const float* q, const float* kv_raw, const flo
 void head_major_ids(int32_t* ids, int32_t* bounds, int heads, int rows, void* stream) {
     if (heads <= 0 || rows < 0) return;
     const int n = std::max(heads * rows, heads + 1);
-    head_major_ids_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(ids, bounds, heads, rows);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    head_major_ids_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(ids, bounds, heads, rows); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void q8_0_heads_gemv(const void* w, const float* x, int x_head_stride, int x_tok_stride, int heads, int rows, int k, int n_tok,
@@ -944,9 +945,9 @@ void q8_0_heads_gemv(const void* w, const float* x, int x_head_stride, int x_tok
     for (int t0 = 0; t0 < n_tok; t0 += kAttTok) {
         const int T = std::min(kAttTok, n_tok - t0), ltr = gemv_rows_log2(rows, nb, T, kGemvTile), tr = 1 << ltr;
         kern<<<heads * (rows / tr), kGemvThreads, gemv_smem(tr, nb, T), (cudaStream_t) stream>>>(
-            (const uint8_t*) w, x + (size_t) t0 * x_tok_stride, x_head_stride, x_tok_stride, rows, heads, T, ltr, y + (size_t) t0 * heads * rows);
+            (const uint8_t*) w, x + (size_t) t0 * x_tok_stride, x_head_stride, x_tok_stride, rows, heads, T, ltr, y + (size_t) t0 * heads * rows); BASALT_GPU_CHECK_LAUNCH();
     }
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 size_t mla_attend_work_bytes(int heads, int max_cells, int max_rows) {

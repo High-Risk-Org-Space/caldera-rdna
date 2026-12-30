@@ -9,6 +9,7 @@
 // across consecutive rows of the same conversation. Both paths merge a row's slices with its sink, gate the heads and round to
 // the output projection's q8_1 blocks.
 #include "basalt/kernels/kv_fp4.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
 #include "basalt/log.hpp"
@@ -2550,11 +2551,11 @@ static bool launch_attention_decode(const AttnArgs& a, int rows, int64_t max_key
     static bool attr[kOptInDevices] = {};   // the opt-in is per device: a layer split launches these on two cards
     const int dev = opt_in_device();
     if (bool& set = attr[dev]; !set) {
-        cudaFuncSetAttribute(attn_split_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem));
-        cudaFuncSetAttribute(attn_split_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem));
-        cudaFuncSetAttribute(attn_split_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem));
-        cudaFuncSetAttribute(attn_split_kernel<false, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem));
-        cudaFuncSetAttribute(attn_split_kernel<false, false, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_split_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_split_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_split_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_split_kernel<false, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_split_kernel<false, false, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem)));
         set = true;
 
     }
@@ -2575,7 +2576,7 @@ static bool launch_attention_decode(const AttnArgs& a, int rows, int64_t max_key
                                                    : std::min(rows, kDecodeRows));
         }
         static int sms_of[kOptInDevices] = {};
-        if (!sms_of[dev]) cudaDeviceGetAttribute(&sms_of[dev], cudaDevAttrMultiProcessorCount, dev);
+        if (!sms_of[dev]) BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms_of[dev], cudaDevAttrMultiProcessorCount, dev));
         const int bm = max_seg_rows * kGroup > 16 ? 32 : 16;
         const int tiles_per_seg = (max_seg_rows * kGroup + bm - 1) / bm;
         const int slots64 = sms_of[dev] * (bm == 16 ? 3 : 2);
@@ -2725,17 +2726,17 @@ void attention_window(const AttnPrep& pa, const AttnArgs& a, int rows, int64_t m
     size_t& smem = smem_of[dev];
     if (!smem) {
         int per_sm = 0, reserved = 0;
-        cudaDeviceGetAttribute(&per_sm, cudaDevAttrMaxSharedMemoryPerMultiprocessor, dev);
-        cudaDeviceGetAttribute(&reserved, cudaDevAttrReservedSharedMemoryPerBlock, dev);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&per_sm, cudaDevAttrMaxSharedMemoryPerMultiprocessor, dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&reserved, cudaDevAttrReservedSharedMemoryPerBlock, dev));
         smem = std::max(sizeof(FusedSmem<2>), (size_t) std::max(0, per_sm / 2 - reserved + 128));
-        cudaFuncSetAttribute(attn_fused_kernel<false, false, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
-        cudaFuncSetAttribute(attn_fused_kernel<true, false, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
-        cudaFuncSetAttribute(attn_fused_kernel<false, true, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
-        cudaFuncSetAttribute(attn_fused_kernel<false, false, 2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
-        cudaFuncSetAttribute(attn_fused_kernel<false, false, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>));
-        cudaFuncSetAttribute(attn_fused_kernel<true, false, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>));
-        cudaFuncSetAttribute(attn_fused_kernel<false, true, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>));
-        cudaFuncSetAttribute(attn_fused_kernel<false, false, 3, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, false, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<true, false, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, true, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, false, 2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, false, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<true, false, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, true, 3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_fused_kernel<false, false, 3, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(FusedSmem<3>)));
     }
     const dim3 grid((unsigned) rows, kKvHeads, kClusterSplits);
     cudaStream_t s = (cudaStream_t) stream;

@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/prompt_ops.cu - the prompt path's small kernels: the staged sliding-window keys moved into
 // the window rings, the rows' positions, the experts' remap and combine.
 #include "basalt/models/inkling2/prompt_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/prefill/q8_gemm.hpp"
 
 #include <cuda_fp16.h>
@@ -821,7 +822,7 @@ bool is_gfx12_prompt_ops() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
     return cached != 0;

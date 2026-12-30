@@ -10,6 +10,7 @@
 // position comes from the chunk's own buffer (a full layer's cache, a sliding-window layer's stage), an earlier one from
 // the cache (a window ring or the full cache).
 #include "basalt/kernels/kv_fp4.cuh"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/inkling2/prompt_kernels.hpp"
 #include "attn_mma.cuh"
 
@@ -1154,15 +1155,15 @@ void attention_prompt(const AttnPromptArgs& a, int rows, float* out, void* strea
     cudaStream_t s = (cudaStream_t) stream;
     static bool sized[kOptInDevices] = {};
     if (bool& z = sized[opt_in_device()]; !z) {
-        cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Fp8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Fp8>));
-        cudaFuncSetAttribute(attn_prompt_kernel<KvKind::F16>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::F16>));
-        cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Int8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Int8>));
-        cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Nvfp4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Nvfp4>));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Fp8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Fp8>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_prompt_kernel<KvKind::F16>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::F16>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Int8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Int8>)));
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(attn_prompt_kernel<KvKind::Nvfp4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) sizeof(Smem<KvKind::Nvfp4>)));
         z = true;
     }
-    if (a.nvfp4) attn_prompt_kernel<KvKind::Nvfp4><<<grid, kThreads, sizeof(Smem<KvKind::Nvfp4>), s>>>(a, rows, out);
-    else if (a.int8) attn_prompt_kernel<KvKind::Int8><<<grid, kThreads, sizeof(Smem<KvKind::Int8>), s>>>(a, rows, out);
-    else if (a.fp8) attn_prompt_kernel<KvKind::Fp8><<<grid, kThreads, sizeof(Smem<KvKind::Fp8>), s>>>(a, rows, out);
+    if (a.nvfp4) { attn_prompt_kernel<KvKind::Nvfp4><<<grid, kThreads, sizeof(Smem<KvKind::Nvfp4>), s>>>(a, rows, out); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (a.int8) { attn_prompt_kernel<KvKind::Int8><<<grid, kThreads, sizeof(Smem<KvKind::Int8>), s>>>(a, rows, out); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (a.fp8) { attn_prompt_kernel<KvKind::Fp8><<<grid, kThreads, sizeof(Smem<KvKind::Fp8>), s>>>(a, rows, out); BASALT_GPU_CHECK_LAUNCH(); }
     else attn_prompt_kernel<KvKind::F16><<<grid, kThreads, sizeof(Smem<KvKind::F16>), s>>>(a, rows, out);
     check("attention_prompt");
 }

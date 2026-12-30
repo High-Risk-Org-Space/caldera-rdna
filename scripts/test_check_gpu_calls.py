@@ -41,6 +41,21 @@ class Classify(unittest.TestCase):
         bare = lint.classify_file("src/kernels/x.cu", "void f() {\n    k<<<1, 1>>>(x);\n}\n")
         self.assertEqual(bare["launch"], 1)
 
+    def test_launch_followed_by_local_check_helper(self):
+        # Model kernels define void check(const char*) / check_launch(...) that
+        # throw on cudaGetLastError; a launch followed by one is already checked.
+        for helper in ('check("k");', 'check_launch("k");', 'check_launch();'):
+            counts = lint.classify_file(
+                "src/models/x/k.cu",
+                "void f() {\n    k<<<1, 1>>>(x);\n    " + helper + "\n}\n")
+            self.assertEqual(counts.get("launch", 0), 0, helper)
+            self.assertEqual(counts["launch_checked"], 1, helper)
+        # check(bool, ...) is a test assertion, not a launch check.
+        counts = lint.classify_file(
+            "src/models/x/k.cu",
+            'void f() {\n    k<<<1, 1>>>(x);\n    check(ok, "k");\n}\n')
+        self.assertEqual(counts["launch"], 1)
+
 
 class InjectedSite(unittest.TestCase):
     def _tree(self, body):
@@ -55,6 +70,14 @@ class InjectedSite(unittest.TestCase):
 
     def test_injected_bare_call_fails(self):
         root, baseline = self._tree("void f() {\n    cudaMemcpy(a, b, n, k);\n}\n")
+        self.assertEqual(lint.main(["--root", root, "--baseline", baseline]), 1)
+
+    def test_inc_body_file_is_scanned(self):
+        # .inc kernel-body files are included into .cu translation units; their
+        # unchecked sites count too (they were invisible to the lint before).
+        root, baseline = self._tree("void f() {}\n")
+        with open(os.path.join(root, "src", "core", "body.inc"), "w") as fh:
+            fh.write("void g() {\n    cudaMemcpy(a, b, n, k);\n}\n")
         self.assertEqual(lint.main(["--root", root, "--baseline", baseline]), 1)
 
     def test_checked_call_passes(self):

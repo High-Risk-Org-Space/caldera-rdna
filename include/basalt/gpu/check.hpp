@@ -74,6 +74,18 @@ inline bool check_code_quiet(int code, const char* expr, const char* file, int l
     ::basalt::gpu::detail::check_code((int) cudaGetLastError(), "kernel launch", __FILE__, __LINE__, \
                                       [](int code_) { return cudaGetErrorString((cudaError_t) code_); })
 
+/// Check a BLAS call (cublas*/hipblas*): BASALT_BLAS_CHECK(cublasSetStream(...));
+/// BLAS status codes are not cudaError_t, so the message carries the numeric status
+/// instead of feeding it to cudaGetErrorString (which would print unrelated text).
+#define BASALT_BLAS_CHECK(expr)                                                                \
+    ::basalt::gpu::detail::check_code((int) (expr), #expr, __FILE__, __LINE__,                 \
+                                      [](int) { return "BLAS status"; })
+
+/// Non-throwing BLAS variant for destructors/cleanup: logs on failure, never throws.
+#define BASALT_BLAS_CHECK_QUIET(expr)                                                          \
+    ::basalt::gpu::detail::check_code_quiet((int) (expr), #expr, __FILE__, __LINE__,           \
+                                            [](int) { return "BLAS status"; })
+
 /// Explicit intentional ignore, with the reason at the call site. This is the allowlist mechanism for a single
 /// site: the lint (scripts/check_gpu_calls.py) treats BASALT_GPU_IGNORE as checked-by-decision, and the reason
 /// string is mandatory so the decision is reviewable. Prefer BASALT_GPU_CHECK_QUIET for cleanup calls.

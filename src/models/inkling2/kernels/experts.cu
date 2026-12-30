@@ -3,6 +3,7 @@
 // convolution over the rows before it in the window (the ring before the window) and the residual, run by the down block
 // that completes the segment's ticket for a range of channels: the same arithmetic whichever block runs it.
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
 #include "kernels/cuda/expert_tile.cuh"
 
@@ -180,9 +181,9 @@ void gate_up_one(const ExpertCall& e, cudaStream_t s) {
     auto* kern = xt::gate_up_kernel<TY, kWidth, C>;
     static thread_local int set_dev = -1;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (set_dev != dev) {
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
         set_dev = dev;
     }
     const int tiles = xt::max_tiles(e.pairs, e.n_expert, C::TT);
@@ -196,9 +197,9 @@ void down_one(const ExpertCall& e, const Finish& f, bool fin, cudaStream_t s) {
     auto* kern = xt::down_kernel<TY, kFf, C, Finish>;
     static thread_local int set_dev = -1;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (set_dev != dev) {
-        cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM);
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
         set_dev = dev;
     }
     const int tiles = xt::max_tiles(e.pairs, e.n_expert, C::TT);

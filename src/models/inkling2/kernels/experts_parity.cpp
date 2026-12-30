@@ -11,6 +11,7 @@
 //   - --bench-small: a single conversation's window of 1..8 rows over 128 distinct experts, L2 cleared: gate/up, down and
 //     finish alone and chained.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -46,7 +47,7 @@ int failures = 0;
 
 template <class T> T* dev(const std::vector<T>& h) {
     T* p = nullptr;
-    cudaMalloc(&p, h.size() * sizeof(T) + 64);
+    BASALT_GPU_CHECK(cudaMalloc(&p, h.size() * sizeof(T) + 64));
     basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
     return p;
 }
@@ -57,8 +58,8 @@ template <class T> std::vector<T> host(const T* d, size_t n) {
 }
 template <class T> T* zeros(size_t n) {
     T* p = nullptr;
-    cudaMalloc(&p, n * sizeof(T) + 64);
-    cudaMemset(p, 0, n * sizeof(T) + 64);
+    BASALT_GPU_CHECK(cudaMalloc(&p, n * sizeof(T) + 64));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, n * sizeof(T) + 64));
     return p;
 }
 std::vector<float> randn(size_t n, float s, float mean = 0.f) {
@@ -309,7 +310,7 @@ void test_format(int type) {
     const bool bf = type == 46;
     const Experts X = make_experts(type);
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     char name[96];
 
     // a single conversation's window of 4 rows: the CPU reference and the kernels it replaces
@@ -318,7 +319,7 @@ void test_format(int type) {
         const std::vector<float> ring0 = randn((size_t) kConvRing * E, 0.4f);
         float* ring = dev(ring0);
         run(X, c, finish_of(c, ring), X.dtable, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const std::vector<float> got = host(c.out, (size_t) c.rows * E);
         const std::vector<double> ref = reference(X, c, 0, c.rows, ring0);
         std::snprintf(name, sizeof name, "experts %s: vs CPU (4 rows)", tag);
@@ -334,7 +335,7 @@ void test_format(int type) {
         bk::native_expert_grouped(X.L, c.ptr, c.start, c.ng, c.dst, c.tok, NE, c.rows * K, xq, scr, rows_old, st);
         moe_combine(rows_old, c.d_w, c.rows, K, y, st);
         post_conv(y, c.d_pos, c.d_taps, ring_old, c.d_resid, c.rows, out_old, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const std::vector<float> old = host(out_old, (size_t) c.rows * E);
         std::snprintf(name, sizeof name, "  the replaced kernels vs CPU");
         report(name, old, ref, 2e-2);
@@ -364,7 +365,7 @@ void test_format(int type) {
         MoeFinish f = finish_of(c, d_rings[0]);
         f.seg = segs;
         run(X, c, f, X.dtable, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const std::vector<float> batch = host(c.out, (size_t) R * E);
         bool same = true;
         for (int sg = 0; sg < S && same; ++sg) {
@@ -379,17 +380,17 @@ void test_format(int type) {
             basalt::core::device_copy(one.d_pos, c.d_pos + sg * T, (size_t) T * 4, cudaMemcpyDeviceToDevice);
             float* ring1 = dev(rings[(size_t) sg]);
             run(X, one, finish_of(one, ring1), X.dtable, st);
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             same = !std::memcmp(host(one.out, (size_t) T * E).data(), batch.data() + (size_t) sg * T * E, (size_t) T * E * 4) &&
                    host(ring1, (size_t) kConvRing * E) == host(d_rings[(size_t) sg], (size_t) kConvRing * E);
             // the same rows alone through the chain with RAM experts (the down's rows, then the finish)
             float* ring2 = dev(rings[(size_t) sg]);
-            cudaMemset(one.out, 0, (size_t) T * E * 4);
+            BASALT_GPU_CHECK(cudaMemset(one.out, 0, (size_t) T * E * 4));
             const ExpertCall e1 = expert_call(X, one, X.dtable);
             experts_gate_up(e1, st);
             experts_down_rows(e1, finish_of(one, ring2), T, st);
             experts_finish(e1, finish_of(one, ring2), T, st);
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             same = same && !std::memcmp(host(one.out, (size_t) T * E).data(), batch.data() + (size_t) sg * T * E, (size_t) T * E * 4) &&
                    host(ring2, (size_t) kConvRing * E) == host(d_rings[(size_t) sg], (size_t) kConvRing * E);
         }
@@ -405,8 +406,8 @@ void test_format(int type) {
         const std::vector<float> ring0 = randn((size_t) kConvRing * E, 0.4f);
         const auto chain = [&](Call& c, bool rows_path) {   // outputs, ring and the down's rows; the outputs poisoned first
             float* ring = dev(ring0);
-            cudaMemset(c.out, 0xff, (size_t) c.rows * E * 4);
-            cudaMemset(c.part, 0xff, (size_t) c.rows * K * E * 4);
+            BASALT_GPU_CHECK(cudaMemset(c.out, 0xff, (size_t) c.rows * E * 4));
+            BASALT_GPU_CHECK(cudaMemset(c.part, 0xff, (size_t) c.rows * K * E * 4));
             const MoeFinish f = finish_of(c, ring);
             bk::moe_plan(c.d_ids, c.rows, K, NE, X.dtable, c.ptr, c.start, c.ng, c.dst, c.tok, st);
             const ExpertCall e = expert_call(X, c, X.dtable);
@@ -417,7 +418,7 @@ void test_format(int type) {
             } else {
                 experts_down(e, f, c.rows, st);
             }
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             return std::make_tuple(host(c.out, (size_t) c.rows * E), host(ring, (size_t) kConvRing * E),
                                    host(c.part, (size_t) c.rows * K * E));
         };
@@ -472,7 +473,7 @@ void test_format(int type) {
         const std::vector<float> ring0 = randn((size_t) kConvRing * E, 0.4f);
         float* ring = dev(ring0);
         run(X, c, finish_of(c, ring), X.dtable, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const std::vector<float> all_on = host(c.out, (size_t) c.rows * E);
         const std::vector<float> part = host(c.part, (size_t) c.rows * K * E);
         std::vector<unsigned long long> off = X.table;
@@ -492,7 +493,7 @@ void test_format(int type) {
         experts_gate_up(e, st);
         experts_down_rows(e, finish_of(c2, ring2), c2.rows, st);
         experts_finish(e, finish_of(c2, ring2), c2.rows, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         std::snprintf(name, sizeof name, "experts %s: a third off the card = all on it", tag);
         same_bits(name, host(c2.out, (size_t) c.rows * E).data(), all_on.data(), (size_t) c.rows * E * 4);
         // and every expert off the card: the down writes nothing, the finish reads the rows given
@@ -508,7 +509,7 @@ void test_format(int type) {
         experts_gate_up(e3, st);
         experts_down_rows(e3, finish_of(c3, ring3), c3.rows, st);
         experts_finish(e3, finish_of(c3, ring3), c3.rows, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         std::snprintf(name, sizeof name, "experts %s: every expert off the card", tag);
         same_bits(name, host(c3.out, (size_t) c.rows * E).data(), all_on.data(), (size_t) c.rows * E * 4);
         const std::vector<int32_t> tk = host(c3.tickets, expert_tickets());
@@ -516,7 +517,7 @@ void test_format(int type) {
         std::printf("%-48s %s\n", "  the tickets after the calls", zero ? "zero" : "FAIL");
         failures += !zero;
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 // `same`: every row routes the same 8 experts (a batch of one conversation repeated: few groups, many entries each)
@@ -524,7 +525,7 @@ void bench(int type, bool same) {
     const bool bf = type == 46;
     const Experts X = make_experts(type);
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     for (const int R : {1, 4, 8, 64, 256, 320}) {
         Call c = make_call(R, bf, 100);
         if (same) {
@@ -548,23 +549,23 @@ void bench(int type, bool same) {
             experts_gate_up(e, st);
             experts_down(e, f, R, st);
         }
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const int n = 50;
         cudaEvent_t a, b, m;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
-        cudaEventCreate(&m);
+        BASALT_GPU_CHECK(cudaEventCreate(&a));
+        BASALT_GPU_CHECK(cudaEventCreate(&b));
+        BASALT_GPU_CHECK(cudaEventCreate(&m));
         float gu = 0.f, dn = 0.f;
         for (int i = 0; i < n; ++i) {
             float t0 = 0.f, t1 = 0.f;
-            cudaEventRecord(a, st);
+            BASALT_GPU_CHECK(cudaEventRecord(a, st));
             experts_gate_up(e, st);
-            cudaEventRecord(m, st);
+            BASALT_GPU_CHECK(cudaEventRecord(m, st));
             experts_down(e, f, R, st);
-            cudaEventRecord(b, st);
-            cudaEventSynchronize(b);
-            cudaEventElapsedTime(&t0, a, m);
-            cudaEventElapsedTime(&t1, m, b);
+            BASALT_GPU_CHECK(cudaEventRecord(b, st));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&t0, a, m));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&t1, m, b));
             gu += t0;
             dn += t1;
         }
@@ -573,7 +574,7 @@ void bench(int type, bool same) {
                     type == 40 ? "NVFP4" : "MXFP8", same ? " (one routing)" : "", R, ug, ud, distinct.size(), bytes / ((ug + ud) * 1e3),
                     flop / ((ug + ud) * 1e6));
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 // --bench-small: a single conversation's window of T = 1..8 rows over 128 distinct experts (every row routes 8 of them at
@@ -590,12 +591,12 @@ void bench_small(int type) {
     const bool bf = type == 46;
     const Experts X = make_experts(type, NE, false);
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     const size_t flush_bytes = (size_t) 192 << 20;
     void* flush = zeros<uint8_t>(flush_bytes);
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
     constexpr int kCalls = 8, kIters = 120;
     for (int T = 1; T <= 8; ++T) {
         std::vector<Call> calls;
@@ -615,16 +616,16 @@ void bench_small(int type) {
                 const ExpertCall e = expert_call(X, c, X.dtable);
                 const MoeFinish f = finish_of(c, rings[(size_t) (it % kCalls)]);
                 pre(e, f, c);
-                if (cold) cudaMemsetAsync(flush, it & 255, flush_bytes, st);
-                cudaEventRecord(a, st);
+                if (cold) BASALT_GPU_CHECK(cudaMemsetAsync(flush, it & 255, flush_bytes, st));
+                BASALT_GPU_CHECK(cudaEventRecord(a, st));
                 {
                     bk::PdlScope pdl(true, true);   // chained as in the engine's graph
                     body(e, f, c);
                 }
-                cudaEventRecord(b, st);
-                cudaEventSynchronize(b);
+                BASALT_GPU_CHECK(cudaEventRecord(b, st));
+                BASALT_GPU_CHECK(cudaEventSynchronize(b));
                 float ms = 0.f;
-                cudaEventElapsedTime(&ms, a, b);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
                 if (it >= 4) t.push_back(1e3f * ms);
             }
             return median(t);
@@ -650,7 +651,7 @@ void bench_small(int type) {
                     "  %5.1f experts  %4.0f GB/s\n",
                     type == 40 ? "NVFP4" : "MXFP8", T, t_gu, t_dn, t_fin, t_path, t_card, t_hot, distinct, bytes / (t_path * 1e3));
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 }  // namespace

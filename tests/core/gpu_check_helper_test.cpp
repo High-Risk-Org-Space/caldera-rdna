@@ -72,6 +72,20 @@ int main() {
     }
     CHECK(threw);
 
+    // BLAS variant: numeric status in the message, no cuda error text involved.
+    threw = false;
+    try {
+        BASALT_BLAS_CHECK(3);
+    } catch (const basalt::gpu::GpuError& e) {
+        threw = true;
+        CHECK(e.code() == 3);
+        CHECK(std::string(e.what()).find("BLAS status") != std::string::npos);
+        CHECK(std::string(e.what()).find("code 3") != std::string::npos);
+    }
+    CHECK(threw);
+    BASALT_BLAS_CHECK(0);
+    CHECK(!BASALT_BLAS_CHECK_QUIET(5));
+
     if (g_fail == 0) std::printf("gpu_check_helper_test: all checks passed\n");
     return g_fail == 0 ? 0 : 1;
 }

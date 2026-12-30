@@ -1,6 +1,7 @@
 // src/models/inkling2/kernels/kv_nvfp4_parity.cu - NVFP4 KV writer and decode attention parity against CPU references.
 // With --bench, also time the encoder and decode window attention over every cache format at the model's depths.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "prep.cuh"
 
 #include <cuda_runtime.h>
@@ -303,7 +304,7 @@ static bool check_attention_nvfp4() {
     }
     for (void* p : {(void*) dp, (void*) dq, (void*) dr, (void*) ds, (void*) dg, (void*) dt, (void*) dout, (void*) dk,
                     (void*) dv, scratch})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok;
 }
 
@@ -350,8 +351,8 @@ static bool bench_attention() {
                 ok = false;
                 break;
             }
-            cudaMemset(kc, 0x11, cache);
-            cudaMemset(vc, 0x11, cache);
+            BASALT_GPU_CHECK(cudaMemset(kc, 0x11, cache));
+            BASALT_GPU_CHECK(cudaMemset(vc, 0x11, cache));
             for (const int rows : widths) {
                 const int64_t p0 = (window ? 8192 : depth) - rows;
                 std::vector<int32_t> hp(rows);
@@ -372,9 +373,9 @@ static bool bench_attention() {
                 const int64_t keys = window ? ink::kExtent : depth;
                 constexpr int reps = 50;
                 ink::attention_window(pa, aa, rows, keys, scr, nullptr);
-                cudaEventRecord(t0);
+                BASALT_GPU_CHECK(cudaEventRecord(t0));
                 for (int i = 0; i < reps; ++i) ink::attention_window(pa, aa, rows, keys, scr, nullptr);
-                cudaEventRecord(t1);
+                BASALT_GPU_CHECK(cudaEventRecord(t1));
                 float ms = 0.f;
                 ok = check_cuda(cudaEventSynchronize(t1), "bench") && check_cuda(cudaEventElapsedTime(&ms, t0, t1), "bench");
                 const double us = (double) ms * 1000. / reps, kv = 2. * (double) keys * ink::kKvHeads * (double) row_bytes;
@@ -382,9 +383,9 @@ static bool bench_attention() {
                             window ? "window ring" : "full cache ", f.name, rows, us, kv / us / 1000.);
                 if (!window) {
                     ink::attention_decode(aa, rows, keys, scr, nullptr, nullptr);
-                    cudaEventRecord(t0);
+                    BASALT_GPU_CHECK(cudaEventRecord(t0));
                     for (int i = 0; i < reps; ++i) ink::attention_decode(aa, rows, keys, scr, nullptr, nullptr);
-                    cudaEventRecord(t1);
+                    BASALT_GPU_CHECK(cudaEventRecord(t1));
                     float elapsed = 0.f;
                     ok = check_cuda(cudaEventSynchronize(t1), "bench read") &&
                          check_cuda(cudaEventElapsedTime(&elapsed, t0, t1), "bench elapsed") && ok;
@@ -393,14 +394,14 @@ static bool bench_attention() {
                                 (long long) depth, f.name, rows, us2, kv / us2 / 1000.);
                 }
             }
-            cudaFree(kc);
-            cudaFree(vc);
+            BASALT_GPU_CHECK_QUIET(cudaFree(kc));
+            BASALT_GPU_CHECK_QUIET(cudaFree(vc));
         }
-    if (t0) cudaEventDestroy(t0);
-    if (t1) cudaEventDestroy(t1);
+    if (t0) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t0));
+    if (t1) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(t1));
     for (void* p : {(void*) y, (void*) taps, (void*) qs, (void*) rs, (void*) kr, (void*) vr, (void*) table, (void*) q, (void*) r,
                     (void*) sink, (void*) pos, (void*) q8, scr})
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return ok;
 }
 
@@ -431,7 +432,7 @@ int main(int argc, char** argv) {
         !check_cuda(cudaMemset(dout, 0xa5, (size_t) rows * row_bytes * 2), "poison rows")) return 1;
 
     // keys (Hadamard-rotated) into the first rows, values (unrotated) into the second
-    encode_rows_nvfp4<<<rows, 32>>>(di, dout, rows, 1);
+    encode_rows_nvfp4<<<rows, 32>>>(di, dout, rows, 1); BASALT_GPU_CHECK_LAUNCH();
     encode_rows_nvfp4<<<rows, 32>>>(di, dout + (size_t) rows * row_bytes, rows, 0);
     if (!check_cuda(cudaGetLastError(), "launch") || !check_cuda(cudaDeviceSynchronize(), "synchronize")) return 1;
 
@@ -483,7 +484,7 @@ int main(int argc, char** argv) {
             ok = check_cuda(cudaGetLastError(), "bench warm-up") && check_cuda(cudaDeviceSynchronize(), "bench warm-up sync");
         }
         if (ok) ok = check_cuda(cudaEventRecord(start), "record start");
-        for (int i = 0; ok && i < reps; ++i) encode_rows_nvfp4<<<bench_rows, 32>>>(bi, bo, bench_rows, 1);
+        for (int i = 0; ok && i < reps; ++i) encode_rows_nvfp4<<<bench_rows, 32>>>(bi, bo, bench_rows, 1); BASALT_GPU_CHECK_LAUNCH();
         if (ok) ok = check_cuda(cudaEventRecord(stop), "record stop") && check_cuda(cudaEventSynchronize(stop), "wait stop");
         float ms = 0.f;
         if (ok) ok = check_cuda(cudaEventElapsedTime(&ms, start, stop), "elapsed time");
@@ -492,13 +493,13 @@ int main(int argc, char** argv) {
             const double bytes = (double) bench_rows * (ink::kHeadDim * sizeof(float) + row_bytes);
             std::printf("kv_nvfp4_parity bench: rows=%d us/call=%.3f GB/s=%.1f\n", bench_rows, us, bytes / us / 1000.);
         }
-        if (start) cudaEventDestroy(start);
-        if (stop) cudaEventDestroy(stop);
-        if (bi) cudaFree(bi);
-        if (bo) cudaFree(bo);
+        if (start) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(start));
+        if (stop) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(stop));
+        if (bi) BASALT_GPU_CHECK_QUIET(cudaFree(bi));
+        if (bo) BASALT_GPU_CHECK_QUIET(cudaFree(bo));
         ok = ok && bench_attention();
     }
-    cudaFree(di);
-    cudaFree(dout);
+    BASALT_GPU_CHECK_QUIET(cudaFree(di));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     return ok ? 0 : 1;
 }

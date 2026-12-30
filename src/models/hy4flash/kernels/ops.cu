@@ -1,6 +1,7 @@
 // src/models/hy4flash/kernels/ops.cu - the sigmoid gate, small products, the stream fill and the Engram apply of
 // Hy4-flash.
 #include "basalt/kernels/dp4a.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/hy4flash/kernels.hpp"
 #include "basalt/prefill/q8_gemm.hpp"
@@ -320,7 +321,7 @@ __global__ void engram_kernel(const float* __restrict__ kv, const float* __restr
 void mul_sigmoid(const float* g, float* x, int n, void* stream) {
     if (n <= 0) return;
     bk::launch_pdl(mul_sigmoid_kernel, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (cudaStream_t) stream, g, x, n);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void mul_sigmoid_q8_planes(const float* g, const float* x, int rows, int cols, void* act, void* stream) {
@@ -331,8 +332,8 @@ void mul_sigmoid_q8_planes(const float* g, const float* x, int rows, int cols, v
     const int64_t sc_ld = basalt::prefill::q8::act_scale_ld(rows);
     const unsigned grid = (unsigned) (((nblocks + 3) / 4 + 7) / 8);
     gated_q8_planes_vec4_kernel<false><<<grid, 256, 0, (cudaStream_t) stream>>>(
-        g, x, rows, cols, sc_ld, static_cast<int8_t*>(act), basalt::prefill::q8::act_scales(act, rows, cols));
-    if (!stream) cudaStreamSynchronize(nullptr);
+        g, x, rows, cols, sc_ld, static_cast<int8_t*>(act), basalt::prefill::q8::act_scales(act, rows, cols)); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void swiglu_q8_planes(const float* g, const float* u, int rows, int cols, void* act, void* stream) {
@@ -343,15 +344,15 @@ void swiglu_q8_planes(const float* g, const float* u, int rows, int cols, void* 
     const int64_t sc_ld = basalt::prefill::q8::act_scale_ld(rows);
     const unsigned grid = (unsigned) (((nblocks + 3) / 4 + 7) / 8);
     gated_q8_planes_vec4_kernel<true><<<grid, 256, 0, (cudaStream_t) stream>>>(
-        g, u, rows, cols, sc_ld, static_cast<int8_t*>(act), basalt::prefill::q8::act_scales(act, rows, cols));
-    if (!stream) cudaStreamSynchronize(nullptr);
+        g, u, rows, cols, sc_ld, static_cast<int8_t*>(act), basalt::prefill::q8::act_scales(act, rows, cols)); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void f32_gemm_rows(const float* x, const float* w, int rows, int cols, float scale, int n_tok, float* y, void* stream) {
     if (cols % 4) throw std::invalid_argument("f32_gemm_rows: cols");
     if (rows <= 0 || n_tok <= 0) return;
-    rows_gemv_kernel<<<dim3((rows + 7) / 8, n_tok), 256, 0, (cudaStream_t) stream>>>(x, w, rows, cols, scale, y);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    rows_gemv_kernel<<<dim3((rows + 7) / 8, n_tok), 256, 0, (cudaStream_t) stream>>>(x, w, rows, cols, scale, y); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 __global__ void add_kernel(const float* __restrict__ a, const float* __restrict__ b, float* __restrict__ out, int n) {
@@ -444,19 +445,19 @@ __global__ void swa_meta_kernel(const int32_t* __restrict__ pos0, int R, int win
 void swa_meta(const int32_t* pos0, int R, int window, int arows, int32_t* meta, void* stream) {
     if (R < 0 || R > arows || window <= 0) throw std::invalid_argument("swa_meta: invalid bounds");
     if (R == 0) return;
-    swa_meta_kernel<<<(unsigned) ((R + 31) / 32), 32, 0, (cudaStream_t) stream>>>(pos0, R, window, arows, meta);
+    swa_meta_kernel<<<(unsigned) ((R + 31) / 32), 32, 0, (cudaStream_t) stream>>>(pos0, R, window, arows, meta); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void add_vectors(const float* a, const float* b, float* out, int n, void* stream) {
     if (n <= 0) return;
     bk::launch_pdl(add_kernel, dim3((unsigned) ((n + 255) / 256)), dim3(256), 0, (cudaStream_t) stream, a, b, out, n);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void weighted_sum_window(const float* const* rows, const float* w, int n_tok, int K, int n, float* out, void* stream) {
     if (n_tok <= 0 || n <= 0) return;
-    wsum_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, w, K, n, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    wsum_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, w, K, n, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void put_words(const void* src, void* dst, int n_words, void* stream) {
@@ -464,54 +465,54 @@ void put_words(const void* src, void* dst, int n_words, void* stream) {
     if (n_words <= kPutWords) {
         PutWords<kPutWords> s;
         std::memcpy(s.w, src, (size_t) n_words * 4);
-        put_words_kernel<kPutWords><<<1, 256, 0, (cudaStream_t) stream>>>(s, (int*) dst, n_words);
+        put_words_kernel<kPutWords><<<1, 256, 0, (cudaStream_t) stream>>>(s, (int*) dst, n_words); BASALT_GPU_CHECK_LAUNCH();
         return;
     }
     for (int w0 = 0; w0 < n_words; w0 += kPutWordsWide) {   // a batch window's plan: launches of the wide parameter block
         const int n = std::min(kPutWordsWide, n_words - w0);
         PutWords<kPutWordsWide> s;
         std::memcpy(s.w, (const int*) src + w0, (size_t) n * 4);
-        put_words_kernel<kPutWordsWide><<<1, 1024, 0, (cudaStream_t) stream>>>(s, (int*) dst + w0, n);
+        put_words_kernel<kPutWordsWide><<<1, 1024, 0, (cudaStream_t) stream>>>(s, (int*) dst + w0, n); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
 void wait_word_mark(const uint32_t* word, uint32_t value, uint32_t* mark, void* stream) {
-    wait_word_mark_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value, mark);
+    wait_word_mark_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value, mark); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void l2_read_ahead(const L2Ranges& r, uint32_t* mark, uint32_t value, void* stream) {
     if (r.n[0] == 0) return;
-    l2_read_ahead_kernel<<<kReadAheadBlocks, 32, 0, (cudaStream_t) stream>>>(r, mark, value);
+    l2_read_ahead_kernel<<<kReadAheadBlocks, 32, 0, (cudaStream_t) stream>>>(r, mark, value); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void swiglu_split_clamped(const float* gu, float* h, int64_t rows, int n_ff, float limit, void* stream, const ExpertTails* tails) {
     if (rows <= 0) return;
     const unsigned blocks = (unsigned) ((rows * n_ff + 255) / 256);
-    if (tails && tails->n > 0) swiglu_split_kernel<true><<<blocks, 256, 0, (cudaStream_t) stream>>>(gu, h, rows, n_ff, limit, *tails);
-    else swiglu_split_kernel<false><<<blocks, 256, 0, (cudaStream_t) stream>>>(gu, h, rows, n_ff, limit, ExpertTails{});
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (tails && tails->n > 0) { swiglu_split_kernel<true><<<blocks, 256, 0, (cudaStream_t) stream>>>(gu, h, rows, n_ff, limit, *tails); BASALT_GPU_CHECK_LAUNCH(); }
+    else { swiglu_split_kernel<false><<<blocks, 256, 0, (cudaStream_t) stream>>>(gu, h, rows, n_ff, limit, ExpertTails{}); BASALT_GPU_CHECK_LAUNCH(); }
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void weighted_sum_tokens(const float* rows, const int32_t* map, const float* w, int n_tok, int K, int n, float* out, void* stream) {
     if (n_tok <= 0 || n <= 0) return;
-    wsum_tokens_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, map, w, K, n, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    wsum_tokens_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, map, w, K, n, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void weighted_sum_tokens_f16(const uint16_t* rows, const float* w, int n_tok, int K, int n, float* out, void* stream) {
     if (n_tok <= 0 || n <= 0) return;
     if ((n & 7) == 0 && K <= 32 && n / 8 <= 1024 && (((uintptr_t) rows | (uintptr_t) out) & 15u) == 0) {
-        wsum_tokens_f16_vec8_kernel<<<(unsigned) n_tok, (unsigned) (n / 8), 0, (cudaStream_t) stream>>>(rows, w, K, n / 8, out);
+        wsum_tokens_f16_vec8_kernel<<<(unsigned) n_tok, (unsigned) (n / 8), 0, (cudaStream_t) stream>>>(rows, w, K, n / 8, out); BASALT_GPU_CHECK_LAUNCH();
     } else {
-        wsum_tokens_f16_scalar_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, w, K, n, out);
+        wsum_tokens_f16_scalar_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(rows, w, K, n, out); BASALT_GPU_CHECK_LAUNCH();
     }
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void fill_streams(const float* e, int n, int n_tok, float* x, void* stream) {
     if (n_tok <= 0 || n <= 0) return;
-    fill_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(e, n, x);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    fill_kernel<<<dim3((n + 255) / 256, n_tok), 256, 0, (cudaStream_t) stream>>>(e, n, x); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void engram_norm_e4m3(const uint8_t* raw, const float* norm_w, const float* valid, int n_tok, int n_cols, int W,
@@ -520,15 +521,15 @@ void engram_norm_e4m3(const uint8_t* raw, const float* norm_w, const float* vali
     const int pairs = n_tok * n_cols;
     if (pairs <= 0) return;
     const int blocks = (pairs + kEngramNormWarps - 1) / kEngramNormWarps;
-    engram_norm_e4m3_kernel<<<blocks, kEngramNormWarps * 32, 0, (cudaStream_t) stream>>>(raw, norm_w, valid, n_tok, n_cols, W, out);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    engram_norm_e4m3_kernel<<<blocks, kEngramNormWarps * 32, 0, (cudaStream_t) stream>>>(raw, norm_w, valid, n_tok, n_cols, W, out); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 void engram_apply(const float* kv, const float* kv_b, const float* gate_w, const float* pre_gamma, const float* hc_scale,
                   const float* valid, int n_tok, const EngramArgs& a, float* x, void* stream) {
     if (n_tok <= 0) return;
-    engram_kernel<<<dim3(4, n_tok), kEngramThreads, 0, (cudaStream_t) stream>>>(kv, kv_b, gate_w, pre_gamma, hc_scale, valid, a, x);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    engram_kernel<<<dim3(4, n_tok), kEngramThreads, 0, (cudaStream_t) stream>>>(kv, kv_b, gate_w, pre_gamma, hc_scale, valid, a, x); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 namespace {
@@ -675,7 +676,7 @@ void q8x_mmvq(const Q8xMat* mats, int n, int n_in, int ncols, void* stream) {
     cudaStream_t s = (cudaStream_t) stream;
     if (n_in == 3072) hy4_launch_q8x_nc<3>(a, mats, n, ncols, s);
     else hy4_launch_q8x_nc<6>(a, mats, n, ncols, s);
-    if (!stream) cudaStreamSynchronize(nullptr);
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 }  // namespace basalt::models::hy4flash
