@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -25,8 +26,8 @@ void Prefill::route_hist_reset() {
             else m.owned.push_back(m.hist);
         }
         if (m.hist != nullptr) {
-            cudaStreamSynchronize(m.cs);
-            cudaMemset(m.hist, 0, (size_t) m.hist_n * 4);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
+            BASALT_GPU_CHECK(cudaMemset(m.hist, 0, (size_t) m.hist_n * 4));
         }
         m.hist_tokens = 0;
         m.hist_on = m.hist != nullptr;
@@ -40,7 +41,7 @@ bool Prefill::route_hist_take(std::vector<uint32_t>& out, int64_t& tokens) {
     m.hist_on = false;
     {
         const core::OnDevice od(m.device);
-        cudaStreamSynchronize(m.cs);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
         std::vector<uint32_t> h((size_t) m.hist_n);
         if (basalt::core::device_copy(h.data(), m.hist, (size_t) m.hist_n * 4, cudaMemcpyDeviceToHost) != cudaSuccess) return false;
         if (out.size() != h.size()) out.assign(h.size(), 0u);

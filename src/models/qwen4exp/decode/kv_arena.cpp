@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/kv_arena.cpp - the elastic KV pools.  Read the header first.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/vmm.hpp"
@@ -55,10 +56,10 @@ void KvArena::set_contents(size_t i, std::vector<uint8_t> bytes) {
 }
 
 void KvArena::close() {
-    if (!arrays_.empty()) cudaDeviceSynchronize();
+    if (!arrays_.empty()) BASALT_GPU_CHECK(cudaDeviceSynchronize());
     for (Array& a : arrays_) {
         if (flat_) {
-            cudaFree(a.base);
+            BASALT_GPU_CHECK_QUIET(cudaFree(a.base));
             continue;
         }
         for (const Extent& x : a.extents) vmm::unmap(a.base + x.off, x.bytes, x.handle);

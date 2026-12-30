@@ -20,6 +20,7 @@
 // coefficients are carried raw (gate 2 sigmoid(inj / 4) applied where read), the norm gain is the FP32 (1 + w), the
 // normalized rows the epilogues read are a BF16 copy the combine writes, and the mixed rows are FP32.
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "basalt/gpu/check.hpp"
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -71,7 +72,7 @@ HipScratch g_hip_scratch[64]{};
 
 HipScratch ensure_hip_scratch() {
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) dev = 0;
     std::lock_guard<std::mutex> lock(g_hip_mu);
     if (g_hip_scratch[dev].xn == nullptr) {
@@ -1635,9 +1636,9 @@ void launch_hip_down_up(const HipScratch& sc, const HipFp8Copy& down, const HipF
         const unsigned down_blocks =
             (unsigned) ((kHipRank / 16) * kHipDownKSplit + (a.w_inject != nullptr ? kHipStreams : 0));
         hip_hc_down_inject_wmma_gfx12_kernel<NT><<<dim3(down_blocks, (unsigned) n_tiles, 1u), dim3(256u), 0, stream>>>(
-            sc.xn, down.codes, a.w_inject, sc.lo_part, a.w_inject != nullptr ? a.inject_out : nullptr, a.T);
+            sc.xn, down.codes, a.w_inject, sc.lo_part, a.w_inject != nullptr ? a.inject_out : nullptr, a.T); BASALT_GPU_CHECK_LAUNCH();
         hip_hc_up_mix_wmma_gfx12_kernel<NT><<<dim3((unsigned) (kHipWidth / 16), (unsigned) n_tiles, 1u), dim3(256u), 0, stream>>>(
-            sc.xn, sc.lo_part, down.scales, up.codes, up.scales, a.mixed, a.T);
+            sc.xn, sc.lo_part, down.scales, up.codes, up.scales, a.mixed, a.T); BASALT_GPU_CHECK_LAUNCH();
         return;
     }
     // On gfx11, the SIMT fast kernels avoid 16x16x16 WMMA zero-column waste and
@@ -1645,14 +1646,14 @@ void launch_hip_down_up(const HipScratch& sc, const HipFp8Copy& down, const HipF
     (void) sc.is_gfx11;
     const unsigned down_blocks = (unsigned) (kHipRank + (a.w_inject != nullptr ? kHipStreams : 0));
     hip_hc_down_inject_fast_kernel<NT><<<dim3(down_blocks, (unsigned) n_tiles, 1u), dim3(256u), 0, stream>>>(
-        sc.xn, down.codes, down.scales, a.w_inject, sc.lo, a.w_inject != nullptr ? a.inject_out : nullptr, a.T);
+        sc.xn, down.codes, down.scales, a.w_inject, sc.lo, a.w_inject != nullptr ? a.inject_out : nullptr, a.T); BASALT_GPU_CHECK_LAUNCH();
     if constexpr (NT == 1) {
         hip_hc_up_mix_t1_q8_kernel<<<dim3((unsigned) (kHipWidth / 8), 1u, 1u), dim3(128u), 0, stream>>>(
-            sc.xn, sc.lo, up.codes, up.scales, a.mixed, reinterpret_cast<HipQ81Block*>(a.xq));
+            sc.xn, sc.lo, up.codes, up.scales, a.mixed, reinterpret_cast<HipQ81Block*>(a.xq)); BASALT_GPU_CHECK_LAUNCH();
     } else {
         HipQ81Block* xq_ptr = (NT >= 2 && NT <= 8 && n_tiles == 1) ? reinterpret_cast<HipQ81Block*>(a.xq) : nullptr;
         hip_hc_up_mix_fast_kernel<NT><<<dim3((unsigned) (kHipWidth / 8), (unsigned) n_tiles, 1u), dim3(128u), 0, stream>>>(
-            sc.xn, sc.lo, up.codes, up.scales, a.mixed, xq_ptr, a.T);
+            sc.xn, sc.lo, up.codes, up.scales, a.mixed, xq_ptr, a.T); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -1706,7 +1707,7 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     if (a.T == 1 && sc.is_gfx11) {
         static int fused_grid[64] = {};
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         if (dev >= 0 && dev < 64 && fused_grid[dev] == 0) {
             cudaDeviceProp prop{};
             int max_active = 0;
@@ -1729,7 +1730,7 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
             return cudaGetLastError() == cudaSuccess;
         }
     }
-    hip_hc_combine_norm_kernel<<<dim3(kHipStreams, (unsigned) a.T, 1u), dim3(256u), 0, stream>>>(in, sc.xn);
+    hip_hc_combine_norm_kernel<<<dim3(kHipStreams, (unsigned) a.T, 1u), dim3(256u), 0, stream>>>(in, sc.xn); BASALT_GPU_CHECK_LAUNCH();
     switch (a.T) {
         case 1: launch_hip_down_up<1>(sc, down, up, a, n_tiles, stream); break;
         case 2: launch_hip_down_up<2>(sc, down, up, a, n_tiles, stream); break;
@@ -2595,7 +2596,7 @@ int g_slot = 0;
 // the current device's scratch, allocated with its first copy (the reads may run inside a graph capture)
 char* scratch_base(bool allocate) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     std::lock_guard<std::mutex> lock(g_mu);
     char*& base = g_scratch[dev];
     if (base == nullptr && allocate && cudaMalloc(&base, kSlots * kSlotBytes) != cudaSuccess) base = nullptr;
@@ -2690,9 +2691,9 @@ void launch_stream_up(const Read& r, Mode mode, Scratch s, cudaStream_t stream, 
     const UpOutput output{s.normalized, r.mixed, m};
     const float* staged = stage ? s.staged : nullptr;
     if (plain)
-        kernel<<<grid, S::kThreads, bytes, stream>>>((const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
+        { kernel<<<grid, S::kThreads, bytes, stream>>>((const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
                                                      reinterpret_cast<const Bf*>(r.up.scales), output, values, staged,
-                                                     r.in.R_out);
+                                                     r.in.R_out); BASALT_GPU_CHECK_LAUNCH(); }
     else
         FP8_TMA_CUDA_CHECK(launch_dependent({grid, dim3(S::kThreads), std::size_t(bytes), stream}, kernel,
                                             (const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,

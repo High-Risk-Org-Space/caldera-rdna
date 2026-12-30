@@ -367,11 +367,11 @@ void native_ple_postops(const float* projected_key, const float* hidden,
     native_gr_rms_norm_weighted(projected_key,w.norm_key,b.key,N,H,NG_RMS_EPS,stream);
     native_gr_rms_norm_weighted(hidden,w.norm_query,b.query,N,H,NG_RMS_EPS,stream);
     auto st = static_cast<cudaStream_t>(stream);
-    gate_kernel<<<H,512,0,st>>>(b.key,b.query,b.gate,1.0f / std::sqrt(float(N)));
-    broadcast_kernel<<<D/256,256,0,st>>>(value,b.gate,b.gated);
+    gate_kernel<<<H,512,0,st>>>(b.key,b.query,b.gate,1.0f / std::sqrt(float(N))); BASALT_GPU_CHECK_LAUNCH();
+    broadcast_kernel<<<D/256,256,0,st>>>(value,b.gate,b.gated); BASALT_GPU_CHECK_LAUNCH();
     launch_check();
     native_gr_rms_norm_weighted(b.gated,w.norm_conv,b.normalized,N,H,NG_RMS_EPS,stream);
-    conv_residual_kernel<<<D/256,256,0,st>>>(history,b.normalized,w.conv1d_f16,hidden,b.gated,b.conv,b.result);
+    conv_residual_kernel<<<D/256,256,0,st>>>(history,b.normalized,w.conv1d_f16,hidden,b.gated,b.conv,b.result); BASALT_GPU_CHECK_LAUNCH();
     launch_check();
 }
 
@@ -385,12 +385,12 @@ void native_ple_window(const PleWindowArgs& a, const PleWeights& w, void* stream
     r.norm_key = w.norm_key; r.norm_query = w.norm_query; r.norm_conv = w.norm_conv;
     r.gated = a.scratch; r.normalized = a.scratch + size_t(a.T) * D;
     r.n_cols = N; r.epsilon = NG_RMS_EPS; r.inv_hc = 1.0f / float(H); r.gate_scale = 1.0f / std::sqrt(float(N));
-    ple_win_rows_kernel<<<dim3(H, unsigned(a.T)), 1024, 0, st>>>(r);
+    ple_win_rows_kernel<<<dim3(H, unsigned(a.T)), 1024, 0, st>>>(r); BASALT_GPU_CHECK_LAUNCH();
     if (a.segs)
-        ple_win_conv_seg_kernel<<<dim3(D / 128, unsigned(a.T)), 128, 0, st>>>(a.R, r.gated, r.normalized, w.conv1d_f16,
-                                                                              a.history, a.hist_snap, a.segs);
+        { ple_win_conv_seg_kernel<<<dim3(D / 128, unsigned(a.T)), 128, 0, st>>>(a.R, r.gated, r.normalized, w.conv1d_f16,
+                                                                              a.history, a.hist_snap, a.segs); BASALT_GPU_CHECK_LAUNCH(); }
     else
-        ple_win_conv_kernel<<<D / 128, 128, 0, st>>>(a.R, r.gated, r.normalized, w.conv1d_f16, a.history, a.hist_snap, a.T);
+        { ple_win_conv_kernel<<<D / 128, 128, 0, st>>>(a.R, r.gated, r.normalized, w.conv1d_f16, a.history, a.hist_snap, a.T); BASALT_GPU_CHECK_LAUNCH(); }
     launch_check();
 }
 
@@ -401,10 +401,10 @@ void native_ple_postops_batch(const float* key, float* hidden, const float* valu
     auto st = static_cast<cudaStream_t>(stream);
     const unsigned rows = unsigned(T) * H;
     const unsigned blocks = unsigned((size_t(T) * D + 255) / 256);
-    gate_norm_kernel<<<rows, 1024, 0, st>>>(key, hidden, w.norm_key, w.norm_query, gate, 1.0f / std::sqrt(float(N)));
-    rms_gated_kernel<<<rows, 1024, 0, st>>>(value, gate, w.norm_conv, query_norm);
-    conv_residual_batch_kernel<<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, value, gate, T);
-    history_batch_kernel<<<D / 256, 256, 0, st>>>(history, query_norm, T);
+    gate_norm_kernel<<<rows, 1024, 0, st>>>(key, hidden, w.norm_key, w.norm_query, gate, 1.0f / std::sqrt(float(N))); BASALT_GPU_CHECK_LAUNCH();
+    rms_gated_kernel<<<rows, 1024, 0, st>>>(value, gate, w.norm_conv, query_norm); BASALT_GPU_CHECK_LAUNCH();
+    conv_residual_batch_kernel<<<blocks, 256, 0, st>>>(history, query_norm, w.conv1d_f16, hidden, value, gate, T); BASALT_GPU_CHECK_LAUNCH();
+    history_batch_kernel<<<D / 256, 256, 0, st>>>(history, query_norm, T); BASALT_GPU_CHECK_LAUNCH();
     launch_check();
 }
 } // namespace PLE_NS

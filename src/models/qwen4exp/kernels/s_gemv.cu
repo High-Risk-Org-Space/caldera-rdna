@@ -5,6 +5,7 @@
 // takes the rest of the per-type attributes as run-time arguments, because the manifest supplies them per
 // tensor and a 13-way switch inside the inner loop would be the naive-but-wrong kind of naive.
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #if !defined(BASALT_BACKEND_HIP)
@@ -356,17 +357,17 @@ void s_gemv(const uint16_t* x, const uint8_t* codes, const float* scales, const 
         case 2:
             s_gemv_kernel<2><<<(unsigned) blocks, threads>>>(x, codes, scales, offset, y, n_in, n_out,
                                                              form.code_bias, cb, form.group_elems,
-                                                             form.has_offset ? 1 : 0);
+                                                             form.has_offset ? 1 : 0); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 4:
             s_gemv_kernel<4><<<(unsigned) blocks, threads>>>(x, codes, scales, offset, y, n_in, n_out,
                                                              form.code_bias, cb, form.group_elems,
-                                                             form.has_offset ? 1 : 0);
+                                                             form.has_offset ? 1 : 0); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 8:
             s_gemv_kernel<8><<<(unsigned) blocks, threads>>>(x, codes, scales, offset, y, n_in, n_out,
                                                              form.code_bias, cb, form.group_elems,
-                                                             form.has_offset ? 1 : 0);
+                                                             form.has_offset ? 1 : 0); BASALT_GPU_CHECK_LAUNCH();
             break;
         default:
             basalt::log::error("basalt", "s_gemv: unsupported code_bits %d", form.code_bits);
@@ -501,17 +502,17 @@ static void s_gemv_split_impl(const uint16_t* x, const uint8_t* codes, const flo
         case 2:
             s_gemv_split_kernel<2><<<grid, threads_per_row, smem, stream>>>(
                 x, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems,
-                group_shift, form.has_offset ? 1 : 0, threads_per_row);
+                group_shift, form.has_offset ? 1 : 0, threads_per_row); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 4:
             s_gemv_split_kernel<4><<<grid, threads_per_row, smem, stream>>>(
                 x, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems,
-                group_shift, form.has_offset ? 1 : 0, threads_per_row);
+                group_shift, form.has_offset ? 1 : 0, threads_per_row); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 8:
             s_gemv_split_kernel<8><<<grid, threads_per_row, smem, stream>>>(
                 x, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems,
-                group_shift, form.has_offset ? 1 : 0, threads_per_row);
+                group_shift, form.has_offset ? 1 : 0, threads_per_row); BASALT_GPU_CHECK_LAUNCH();
             break;
         default:
             basalt::log::error("basalt", "s_gemv_split: unsupported code_bits %d", form.code_bits);
@@ -575,11 +576,11 @@ void s_gemv_q8k(const uint8_t* x_q8k, const uint8_t* codes, const float* scales,
     switch (form.code_bits) {
         case 4:
             s_gemv_q8k_kernel<4><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho);
+                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 8:
             s_gemv_q8k_kernel<8><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho);
+                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, form.group_elems, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         default:
             // 2-bit S2 never has a Q8_K activation: its `vec_dot_type` is Q8_0.  Refusing is better than
@@ -618,11 +619,11 @@ void s_gemv_q8k_split(const uint8_t* x_q8k, const uint8_t* codes, const float* s
     switch (form.code_bits) {
         case 4:
             s_gemv_q8_split_kernel<4, true><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
+                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 8:
             s_gemv_q8_split_kernel<8, true><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
+                x_q8k, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         default:
             basalt::log::error("basalt", "s_gemv_q8k_split: code_bits %d has no Q8_K contract", form.code_bits);
@@ -665,11 +666,11 @@ void s_gemv_q8_0_split(const uint8_t* x_q8_0, const uint8_t* codes, const float*
     switch (form.code_bits) {
         case 4:
             s_gemv_q8_split_kernel<4, false><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
+                x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         case 8:
             s_gemv_q8_split_kernel<8, false><<<blocks, threads, 0, (cudaStream_t) stream>>>(
-                x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho);
+                x_q8_0, codes, scales, offset, y, n_in, n_out, form.code_bias, cb, group_shift, ho); BASALT_GPU_CHECK_LAUNCH();
             break;
         default:
             basalt::log::error("basalt", "s_gemv_q8_0_split: code_bits %d has no Q8_0 contract", form.code_bits);

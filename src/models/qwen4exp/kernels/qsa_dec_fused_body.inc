@@ -442,10 +442,10 @@ void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const Rop
     if (blocks == 0) return;
     const bool int8 = a.k_q != nullptr || a.k_q4 != nullptr || a.k_q80 != nullptr;
     if (ra.rt.cos != nullptr) {
-        if (int8) kv_post_kernel<true, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
-        else kv_post_kernel<true, false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
+        if (int8) kv_post_kernel<true, { true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
+        else kv_post_kernel<true, { false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
     } else {
-        if (int8) kv_post_kernel<false, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
+        if (int8) kv_post_kernel<false, { true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
         else kv_post_kernel<false, false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
     }
     check("qsa_dec_kv_post");
@@ -464,12 +464,12 @@ void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, con
     if (blocks == 0) return;
     if (ra.rt.cos != nullptr) {
         if (int8)
-            kv_post_seg_kernel<true, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+            { kv_post_seg_kernel<true, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            kv_post_seg_kernel<true, false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+            { kv_post_seg_kernel<true, false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
     } else {
         if (int8)
-            kv_post_seg_kernel<false, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+            { kv_post_seg_kernel<false, true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra); BASALT_GPU_CHECK_LAUNCH(); }
         else
             kv_post_seg_kernel<false, false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
     }
@@ -486,7 +486,7 @@ void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeS
     const unsigned blocks = (unsigned) (n * ((a.part != 2 ? s.n_head : 0) + (a.q_idx != nullptr && a.part != 1 ? s.idx_n_head : 0)));
     if (blocks == 0) return;
     if (ra.rt.cos != nullptr)
-        q_post_kernel<true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head, (int) s.idx_n_head, ra);
+        { q_post_kernel<true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head, (int) s.idx_n_head, ra); BASALT_GPU_CHECK_LAUNCH(); }
     else
         q_post_kernel<false><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head, (int) s.idx_n_head, ra);
     check("qsa_dec_q_post");

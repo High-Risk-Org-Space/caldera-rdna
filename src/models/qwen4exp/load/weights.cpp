@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
@@ -178,7 +179,7 @@ int weights(Context& context) {
             return 1;
         }
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         if (!dense_i8.place(*context.model_file, wt, (uint8_t*) block, 0, i8_hi, true, dev, i8_q8_1, *context.reads, err)) {
             basalt::log::error("basalt generate", "%s", err.c_str());
             return 1;

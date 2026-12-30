@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/serve.cpp - Flash-Next's engine handed to the shared server: the slots' sessions, the model they
 // belong to, and the checks that run in place of serving.
 #include "basalt/core/elastic_kv.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/model/batch_check.hpp"
@@ -113,7 +114,7 @@ void Engine::warm_pipe_graphs() {
             basalt::core::gpu_mem_info(&f, &t);
             return (double) f / 1048576.0;
         };
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const double a0 = free_mib(0), b0 = free_mib(dev1);
         const int top = std::min(a_zero ? ver.max_t() : S + 1, ver_b.max_t());
         int n = 0;
@@ -143,7 +144,7 @@ void Engine::warm_pipe_graphs() {
             }
             ++n;
         }
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const double a1 = free_mib(0), b1 = free_mib(dev1);
         basalt::log::info("basalt serve", "pipe batch: chain B warmed %d row counts, %.0f MiB cuda0, %.0f MiB cuda1", n,
                           std::max(0.0, a0 - a1), std::max(0.0, b0 - b1));
@@ -169,7 +170,7 @@ void Engine::warm_batch_graphs() {
     }
     const auto t0 = Clock::now();
     size_t f0 = 0, f1 = 0, total_b = 0;
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     basalt::core::gpu_mem_info(&f0, &total_b);
     // the graphs take at most the VRAM the start set aside for them (Options::window_graph_bytes), and leave the reserve
     // and the pool's graph headroom free
@@ -243,7 +244,7 @@ void Engine::warm_prompt_path(Session& s) {
     const bool a = pass(n1, read_n[0]);
     const bool b = pass(n2, read_n[1]);
     drive.d.usage = usage;
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     (void) cudaGetLastError();
     basalt::log::info("basalt serve", "prompt path warmed by %lld and %lld tokens (%s), short warmup %lld (%s) in %.1f s",
                       (long long) read_n[0], (long long) read_n[1], a && b ? "both read" : "one or both skipped",

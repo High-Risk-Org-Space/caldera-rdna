@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/tiers.cpp - tiers operations for the persistent engine.
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 
@@ -266,12 +267,12 @@ bool Engine::adapt() {
                          (int) s.layer, (int) slot, cudaGetErrorString(cudaGetLastError()));
             if (main_live || !pending.empty()) {
                 const basalt::core::OnDevice on0(0);
-                cudaEventRecord(adapt_ev, adapt_stream);
+                BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
             }
             for (auto& st : stages)
                 if (st->adapt_live) {
                     const basalt::core::OnDevice ons(st->dev);
-                    cudaEventRecord(st->adapt_ev, st->adapt_stream);
+                    BASALT_GPU_CHECK(cudaEventRecord(st->adapt_ev, st->adapt_stream));
                 }
             return false;
         }
@@ -283,12 +284,12 @@ bool Engine::adapt() {
         pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
         if (peer.valid() && peer.has(s.layer, s.in)) promoted.push_back({s.layer, s.in, s.out});
     }
-    if (!swaps.empty()) cudaEventRecord(adapt_ev, adapt_stream);
+    if (!swaps.empty()) BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
     (void) main_live;
     for (auto& st : stages)
         if (st->adapt_live) {
             const basalt::core::OnDevice on(st->dev);
-            cudaEventRecord(st->adapt_ev, st->adapt_stream);
+            BASALT_GPU_CHECK(cudaEventRecord(st->adapt_ev, st->adapt_stream));
         }
     // the routing counted since the start (each count adds up to 1 / (1 - --adapt-decay) over its decays: the
     // sum is proportional to the routing itself) - only with --expert-profile-save, else `heat` is empty
@@ -377,7 +378,7 @@ bool Engine::xq_round() {
                                 cudaMemcpyDeviceToHost, adapt_stream) != cudaSuccess) {
                 basalt::log::error("basalt serve", "an eviction copy failed (layer %d, slot %d): %s",
                              (int) s.lout, (int) slot, cudaGetErrorString(cudaGetLastError()));
-                (void) cudaStreamSynchronize(adapt_stream);
+                BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(adapt_stream));
                 src.spare_return(s.lout, off);
                 return false;
             }
@@ -390,7 +391,7 @@ bool Engine::xq_round() {
     };
     auto rollback_xq = [&]() {
         if (xq.empty()) return;
-        (void) cudaStreamSynchronize(adapt_stream);
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(adapt_stream));
         for (const XSwap& x : xq)
             if (x.xchg) src.spare_return(x.lout, x.off);
         xq.clear();
@@ -429,7 +430,7 @@ bool Engine::xq_round() {
     xq_swapped += (int64_t) xq.size();
     xq_noplace += (int64_t) n_noplace;
     if (!xq.empty()) {
-        cudaEventRecord(adapt_ev, adapt_stream);
+        BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
         xq_stage = 1;
     }
     for (float& v : drive.d.usage) v *= fast_decay;
@@ -484,7 +485,7 @@ bool Engine::xq_advance(bool wait) {
             }
             deferred = true;
         }
-        if (p2p) cudaEventRecord(p2p_ev, adapt_stream);
+        if (p2p) BASALT_GPU_CHECK(cudaEventRecord(p2p_ev, adapt_stream));
         const uint32_t* pw = nullptr;   // this round's landed words and number
         // the landed words let a window use a swapped-in expert on the GPU the moment its own copy lands, which
         // rounds differently from the CPU's: off, a swap's experts are used only from the step that lands them
@@ -538,8 +539,8 @@ bool Engine::xq_advance(bool wait) {
                     }
                 }
                 if (timing) adapt_in_bytes.fetch_add(copied, std::memory_order_relaxed);
-                cudaEventRecord(adapt_ev, adapt_stream);
-                (void) cudaStreamQuery(adapt_stream);
+                BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
+                BASALT_GPU_IGNORE(cudaStreamQuery(adapt_stream), "polling/flush probe; not-ready is an expected result, not a failure");
             };
             // a copy from pageable RAM holds the calling thread until the copy runs, and a window launched ahead of it
             // waits for that thread to serve its rings: such a round's copies are queued here, before the window
@@ -548,8 +549,8 @@ bool Engine::xq_advance(bool wait) {
             else
                 copies();
         } else {
-            cudaEventRecord(adapt_ev, adapt_stream);
-            (void) cudaStreamQuery(adapt_stream);
+            BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
+            BASALT_GPU_IGNORE(cudaStreamQuery(adapt_stream), "polling/flush probe; not-ready is an expected result, not a failure");
         }
         xq_stage = 2;
         return true;

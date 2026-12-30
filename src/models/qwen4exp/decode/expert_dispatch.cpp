@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/expert_dispatch.cpp - the pool's side of a layer: which routed experts go where.
 #include "basalt/core/expert_source.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -481,10 +482,10 @@ void expert_hit_run(void* user, void* stream, HitPhase phase, const int32_t* ids
                 d.x_q8_0_hit, d.hit_scratch, d.hit_out, cs, d.x_q8_0_hit_scale);
         d.hit_pending = true;
         if (d.hit_done != nullptr) {
-            cudaEventRecord((cudaEvent_t) d.hit_done, cs);
+            BASALT_GPU_CHECK(cudaEventRecord((cudaEvent_t) d.hit_done, cs));
             // ONE driver entry here: if the work was waiting for the host to enter the driver, this is what lets it
             // start while the pool runs.
-            (void) cudaEventQuery((cudaEvent_t) d.hit_done);
+            BASALT_GPU_IGNORE(cudaEventQuery((cudaEvent_t) d.hit_done), "polling/flush probe; not-ready is an expected result, not a failure");
         }
         return;
     }

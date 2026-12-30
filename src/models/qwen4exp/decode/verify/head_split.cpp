@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -162,16 +163,16 @@ void Verifier::hs_init() {
 void Verifier::hs_free() {
     if (hs_dev_ >= 0 || hs_w_ != nullptr || hs_s_ != nullptr) {
         const OnDevice on(dm_ != nullptr && dm_->pdev >= 0 ? dm_->pdev : hs_dev_);
-        if (hs_s_) { cudaStreamSynchronize(hs_s_); cudaStreamDestroy(hs_s_); }
-        if (dm_ != nullptr && dm_->ps != nullptr) cudaStreamSynchronize(dm_->ps);   // the peer's share of a window
-        if (hs_out_) cudaEventDestroy(hs_out_);
-        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) cudaFree(p);
+        if (hs_s_) { BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(hs_s_)); BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(hs_s_)); }
+        if (dm_ != nullptr && dm_->ps != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(dm_->ps));   // the peer's share of a window
+        if (hs_out_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(hs_out_));
+        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     {
         const OnDevice on(device_);
-        if (hs_y0_) cudaFree(hs_y0_);
-        if (hs_in_) cudaEventDestroy(hs_in_);
-        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) cudaFreeHost(p);
+        if (hs_y0_) BASALT_GPU_CHECK_QUIET(cudaFree(hs_y0_));
+        if (hs_in_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(hs_in_));
+        for (void* p : {hs_hxq_, (void*) hs_hy_, hs_link_, hs_input_, hs_list_}) if (p) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     }
     hs_rows_ = 0; hs_dev_ = -1;
     hs_two_ = false;

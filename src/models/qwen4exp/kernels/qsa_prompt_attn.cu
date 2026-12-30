@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/qsa_prompt_attn.cu - see include/basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp.
 #include <cstdlib>
+#include "basalt/gpu/check.hpp"  // for the checked calls in the .inc body below
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"

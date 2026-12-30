@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -55,7 +56,7 @@ bool Verifier::capture(int T, std::string& err) {
                      why.c_str());
         (void) cudaGetLastError();
         pdl_off_ = true;
-        if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
+        if (exec_t != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec_t));
         exec_t = nullptr;
         stale_t = false;
         return capture(T, err);
@@ -74,7 +75,7 @@ bool Verifier::capture(int T, std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         if (pdl_try) return retry_plain(rerr);
         err = rerr;
         return false;
@@ -86,7 +87,7 @@ bool Verifier::capture(int T, std::string& err) {
     }
     const bool updated = exec_t != nullptr && stale_t;
     const cudaError_t ie = place_graph(exec_t, stale_t, graph, 0) ? cudaSuccess : cudaGetLastError();
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     if (ie != cudaSuccess) {
         if (pdl_try) return retry_plain(cudaGetErrorString(ie));
         err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
@@ -115,7 +116,7 @@ bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, 
         if (cudaGraphExecUpdate(ex, graph, &info) == cudaSuccess) return true;
 #endif
         (void) cudaGetLastError();   // not the same work (the driver says why in info): a new instance
-        cudaGraphExecDestroy(ex);
+        BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex));
         ex = nullptr;
     }
     stale = false;

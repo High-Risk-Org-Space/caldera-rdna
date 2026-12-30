@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q6_K x q8_1 dot this repeats.
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/head_proxy.cuh"
@@ -277,15 +278,15 @@ void launch_nc(const void* w, const void* x, float* y, int n_out, cudaStream_t s
             opt_in_check(cudaFuncSetAttribute(q6k_head_kernel<NC>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
                          "q6k_head");
             int sms = 0, per_sm = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_head_kernel<NC>, WPB * WARP, smem);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_head_kernel<NC>, WPB * WARP, smem));
             grid_max[dev] = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
             ready[dev].store(true, std::memory_order_release);
         }
     }
     const long long want = ((long long) n_out + WPB - 1) / WPB;
     const unsigned grid = (unsigned) (want < grid_max[dev] ? want : grid_max[dev]);
-    q6k_head_kernel<NC><<<grid, WPB * WARP, smem, s>>>((const Q6KBlock*) w, (const Q81Block*) x, y, n_out);
+    q6k_head_kernel<NC><<<grid, WPB * WARP, smem, s>>>((const Q6KBlock*) w, (const Q81Block*) x, y, n_out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 // ---- the 2-bit copy and the two-stage argmax (head_proxy.cuh)
@@ -383,8 +384,8 @@ bool q6k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     int gm = grid_max[dev].load(std::memory_order_acquire);
     if (gm == 0) {
         int sms = 0, per_sm = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_head_top1_kernel, WPB * WARP, 0);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+        BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q6k_head_top1_kernel, WPB * WARP, 0));
         gm = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (gm > 4096) gm = 4096;
         grid_max[dev].store(gm, std::memory_order_release);

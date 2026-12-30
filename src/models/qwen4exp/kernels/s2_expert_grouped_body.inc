@@ -390,11 +390,11 @@ void launch_hit_gu(bool fast, const uint8_t* blob_base, const int32_t* slot_inde
     if (fast) {
         const long long pairs = cap * (long long) FF;
         gu_pair_kernel<<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
-            blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div);
+            blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div); BASALT_GPU_CHECK_LAUNCH();
     } else {
         const long long rows = cap * 2LL * FF;
         gu_kernel<<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
-            blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div);
+            blob_base, slot_index, blob_bytes, x_q8_0, x_scales, gate_up, (int) cap, d_count, dst_index, tok_div); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -405,11 +405,11 @@ void launch_hit_down(bool fast, const uint8_t* blob_base, const int32_t* slot_in
     if (fast) {
         const long long pairs = cap * (long long) (H / 2);
         down_pair_kernel<<<(unsigned) ((pairs + warps - 1) / warps), THREADS, 0, cs>>>(
-            blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count);
+            blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count); BASALT_GPU_CHECK_LAUNCH();
     } else {
         const long long rows = cap * (long long) H;
         down_kernel<<<(unsigned) ((rows + warps - 1) / warps), THREADS, 0, cs>>>(
-            blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count);
+            blob_base, slot_index, dst_index, blob_bytes, h_q8_0, h_scales, out, (int) cap, d_count); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -900,8 +900,8 @@ void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start,
     {
         const dim3 grid((unsigned) (2 * FF / GU_ROWS), (unsigned) cap_groups);
         if (fast)
-            gu_grouped_t_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales,
-                                                      gate_up, (int) cap_entries);
+            { gu_grouped_t_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales,
+                                                      gate_up, (int) cap_entries); BASALT_GPU_CHECK_LAUNCH(); }
         else
             gu_grouped_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_tok, x_q8_0, x_scales, gate_up,
                                                     (int) cap_entries);
@@ -918,7 +918,7 @@ void moe_grouped_s2(const unsigned long long* grp_ptr, const int32_t* grp_start,
         const dim3 grid((unsigned) (H / D_ROWS), (unsigned) cap_groups);
         const float* hs = x_scales != nullptr ? h_scales : nullptr;
         if (fast)
-            down_grouped_t_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs, out);
+            { down_grouped_t_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs, out); BASALT_GPU_CHECK_LAUNCH(); }
         else
             down_grouped_kernel<<<grid, 256, 0, cs>>>(grp_ptr, grp_start, n_groups, ent_dst, h_q8_0, hs, out);
         check("moe_grouped_s2/down", stream);

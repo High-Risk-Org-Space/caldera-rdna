@@ -5,6 +5,7 @@
 // meet once, in the epilogue.  The design follows NInfer's row-scaled W8A8 projection (Apache-2.0): per-row weight
 // scales, per-token activation scales, the scales applied to the accumulator at the end.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
@@ -67,14 +68,14 @@ Plane& scratch_of(const void* key) {
     static std::mutex mu;
     static std::map<std::pair<int, const void*>, Plane> all;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     std::lock_guard<std::mutex> lk(mu);
     Plane& pl = all[{dev, key}];
     uint8_t*& p = pl.p;
     cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;   // the first call may come inside a graph capture
-    cudaThreadExchangeStreamCaptureMode(&mode);
+    BASALT_GPU_CHECK(cudaThreadExchangeStreamCaptureMode(&mode));
     const bool fail = (!p && cudaMalloc(&p, basalt::prefill::i8::plane_bytes(kMaxTok, kMaxIn)) != cudaSuccess);
-    cudaThreadExchangeStreamCaptureMode(&mode);
+    BASALT_GPU_CHECK(cudaThreadExchangeStreamCaptureMode(&mode));
     if (fail) {
         basalt::log::error("basalt", "w8a8: scratch allocation failed (%s)", cudaGetErrorString(cudaGetLastError()));
         std::exit(1);

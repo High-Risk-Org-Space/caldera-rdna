@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -21,8 +22,8 @@ bool Prefill::Run::Chunk::inputs() {
     // inputs) would be ahead of it there - the layer would wait for a whole layer of experts before its first kernel
     // ---- the QSA step records of every position in the chunk
     for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
-    cudaMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
-                    cudaMemcpyHostToDevice, m.cs);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
+                    cudaMemcpyHostToDevice, m.cs));
     // a chunk whose PLE gather is done (read ahead during the previous chunk) lands its rows here too, ahead of the expert
     // stream's copies: queued after them on the one H2D engine, the rows' upload would wait for all the experts they
     // started (the first chunk's gather is still running: its rows land before layer 1)

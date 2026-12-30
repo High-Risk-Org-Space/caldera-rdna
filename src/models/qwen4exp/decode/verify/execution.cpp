@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/diag.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
@@ -170,9 +171,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     // device then knows the epoch); if that does not happen within moments, the window follows the commit on the device
     if (!finisher_on() || (commit_pending_ && !commit_begun()))
         order_after_commit(true);
-    if (after != nullptr) cudaStreamWaitEvent(cs_, after, 0);   // behind another verifier's work on the same state
+    if (after != nullptr) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs_, after, 0));   // behind another verifier's work on the same state
     if (wait_ev_ != nullptr) {
-        cudaStreamWaitEvent(cs_, wait_ev_, 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cs_, wait_ev_, 0));
         wait_ev_ = nullptr;
     }
     *(volatile int32_t*) h_head_from_ = head_sampling_ ? std::clamp(head_from_, 0, T) : T;
@@ -244,7 +245,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         const int n_vocab_i = (int) n_vocab_;
         hip_launch_thr_ = std::thread([this, g_ex, g_cs, g_dev, rec_post, early_sample, probe, T, n_vocab_i,
                                        sp_early, taps_fn = std::move(taps_fn)]() mutable {
-            (void) cudaSetDevice(g_dev);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(g_dev));
             const cudaError_t e = cudaGraphLaunch(g_ex, g_cs);
             if (e != cudaSuccess) {
                 hip_launch_err_.store((int) e, std::memory_order_release);
@@ -254,7 +255,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                     sample_tokens_probe(head_logits_, T, n_vocab_i, hist_d_, hist_len_, sp_early, m_out_,
                                         probe ? m_q_ : nullptr, probe ? T - 1 : 0, probe ? m_qp_ : nullptr, g_cs);
                 }
-                (void) cudaStreamQuery(g_cs);
+                BASALT_GPU_IGNORE(cudaStreamQuery(g_cs), "polling/flush probe; not-ready is an expected result, not a failure");
                 if (taps_fn) taps_fn();
             }
             hip_launch_done_.store(true, std::memory_order_release);
@@ -278,7 +279,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp_early, m_out_,
                                 probe ? m_q_ : nullptr, probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
         }
-        (void) cudaStreamQuery(cs_);
+        BASALT_GPU_IGNORE(cudaStreamQuery(cs_), "polling/flush probe; not-ready is an expected result, not a failure");
         if (taps_hook_) {
             const std::function<void()> f = std::move(taps_hook_);
             taps_hook_ = nullptr;
@@ -535,7 +536,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         // --wait-stats: the last wstat_every windows' counters
         std::vector<unsigned long long> w((size_t) kDmStatWords);
         basalt::core::device_copy(w.data(), dm_->wstat, w.size() * 8, cudaMemcpyDeviceToHost);
-        cudaMemset(dm_->wstat, 0, w.size() * 8);
+        BASALT_GPU_CHECK(cudaMemset(dm_->wstat, 0, w.size() * 8));
         const double nw = (double) dm_->wstat_windows;
         basalt::log::raw("basalt verify: dm_wait over %lld windows (avg T %.2f):\n%s", (long long) dm_->wstat_windows,
                      dm_->wstat_t / nw, basalt::kernels::dec_moe_stats_text(w.data(), nw).c_str());

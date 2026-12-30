@@ -1,6 +1,7 @@
 // src/models/qwen4exp/kernels/kv_q4.cu - see include/basalt/models/qwen4exp/kernels/kv_q4.hpp. Q4_0 KV with Walsh-Hadamard rotation
 // (with KV-streaming integration and a deterministic group maximum).
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/kv_fp4.cuh"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
@@ -209,8 +210,8 @@ void kv_append_q4_step(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, 
     const dim3 grid((unsigned) s.n_head_kv, (unsigned) (s.head_dim / QK4_0), 2);
     const KvHostPools h = host ? *host : KvHostPools{};
     if (fp4)
-        kv_append_q4_kernel<true><<<grid, 32, 0, (cudaStream_t) stream>>>(
-            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
+        { kv_append_q4_kernel<true><<<grid, 32, 0, (cudaStream_t) stream>>>(
+            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h); BASALT_GPU_CHECK_LAUNCH(); }
     else
         kv_append_q4_kernel<false><<<grid, 32, 0, (cudaStream_t) stream>>>(
             k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
@@ -227,8 +228,8 @@ void kv_append_q4(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, int64
     const KvHostPools h = host ? *host : KvHostPools{}, st = stage ? *stage : KvHostPools{};
     for (int is_v = 0; is_v < 2; ++is_v) {
         if (fp4)
-            kv_append_q4_batch_kernel<true><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
-                                                                 (int) s.head_dim, (int) s.page_size, is_v, h, st);
+            { kv_append_q4_batch_kernel<true><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
+                                                                 (int) s.head_dim, (int) s.page_size, is_v, h, st); BASALT_GPU_CHECK_LAUNCH(); }
         else
             kv_append_q4_batch_kernel<false><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
                                                                   (int) s.head_dim, (int) s.page_size, is_v, h, st);
@@ -245,9 +246,9 @@ void kv_gather_q4_step(const uint8_t* k_q4, const uint8_t* v_q4, const int32_t* 
     const int rows_per_block = 4;
     const unsigned num_blocks = (unsigned) ((total_blocks + rows_per_block - 1) / rows_per_block);
     if (fp4)
-        kv_gather_q4_kernel<true><<<dim3(num_blocks), dim3(32, rows_per_block), 0, (cudaStream_t) stream>>>(
+        { kv_gather_q4_kernel<true><<<dim3(num_blocks), dim3(32, rows_per_block), 0, (cudaStream_t) stream>>>(
             k_q4, v_q4, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, k_scratch,
-            v_scratch);
+            v_scratch); BASALT_GPU_CHECK_LAUNCH(); }
     else
         kv_gather_q4_kernel<false><<<dim3(num_blocks), dim3(32, rows_per_block), 0, (cudaStream_t) stream>>>(
             k_q4, v_q4, page_table, ids, step, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, k_scratch,

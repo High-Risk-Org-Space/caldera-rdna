@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/cvec.cu - see include/basalt/models/qwen4exp/kernels/cvec.hpp.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -33,9 +34,9 @@ bool upload_here(std::string& err) {
         basalt::core::device_copy(t.dir, g_dir_host.data(), g_dir_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         basalt::core::device_copy(t.s, g_s_host.data(), g_s_host.size() * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess ||
         basalt::core::device_copy(t.on, &flag, sizeof(int), cudaMemcpyHostToDevice) != cudaSuccess) {
-        if (t.dir != nullptr) cudaFree(t.dir);
-        if (t.s != nullptr) cudaFree(t.s);
-        if (t.on != nullptr) cudaFree(t.on);
+        if (t.dir != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(t.dir));
+        if (t.s != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(t.s));
+        if (t.on != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(t.on));
         err = "control vector: device allocation failed";
         t = DevTables{};
         return false;
@@ -108,17 +109,17 @@ bool cvec_upload(const std::vector<float>& dir, const std::vector<float>& s, int
     if (n_embd < 1 || n_embd > (int64_t) THREADS * MAXK) { err = "control vector: unsupported n_embd"; return false; }
     if (s.empty() || dir.size() != s.size() * (size_t) n_embd) { err = "control vector: bad table sizes"; return false; }
     int prev = 0;   // a new vector replaces the old one on every device
-    cudaGetDevice(&prev);
+    BASALT_GPU_CHECK(cudaGetDevice(&prev));
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].dir == nullptr) continue;
-        cudaSetDevice(d);
-        cudaDeviceSynchronize();
-        cudaFree(g_dev[d].dir);
-        cudaFree(g_dev[d].s);
-        cudaFree(g_dev[d].on);
+        BASALT_GPU_CHECK(cudaSetDevice(d));
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
+        BASALT_GPU_CHECK_QUIET(cudaFree(g_dev[d].dir));
+        BASALT_GPU_CHECK_QUIET(cudaFree(g_dev[d].s));
+        BASALT_GPU_CHECK_QUIET(cudaFree(g_dev[d].on));
         g_dev[d] = DevTables{};
     }
-    cudaSetDevice(prev);
+    BASALT_GPU_CHECK(cudaSetDevice(prev));
     g_cvec = Cvec{};
     g_dir_host = dir;
     g_s_host = s;
@@ -148,15 +149,15 @@ bool cvec_replicate(std::string& err) { return !g_cvec.loaded() || upload_here(e
 void cvec_set_enabled(bool on) {
     if (!g_cvec.loaded() || on == g_on_host) return;
     int prev = 0;
-    cudaGetDevice(&prev);
+    BASALT_GPU_CHECK(cudaGetDevice(&prev));
     const int v = on ? 1 : 0;
     for (int d = 0; d < kDevices; ++d) {
         if (g_dev[d].on == nullptr) continue;
-        cudaSetDevice(d);
-        cudaDeviceSynchronize();   // nothing in flight may still read the flag
+        BASALT_GPU_CHECK(cudaSetDevice(d));
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());   // nothing in flight may still read the flag
         basalt::core::device_copy(g_dev[d].on, &v, sizeof(int), cudaMemcpyHostToDevice);
     }
-    cudaSetDevice(prev);
+    BASALT_GPU_CHECK(cudaSetDevice(prev));
     g_on_host = on;
 }
 
@@ -170,7 +171,7 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
     const dim3 grid((unsigned) T, (unsigned) g_cvec.hc);
     cvec_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(R, t.dir, t.s, t.on, g_cvec.mode, layer,
                                                             (int) g_cvec.n_embd, (int) g_cvec.hc, r_ld, bo, bo_ld,
-                                                            inj, inj_ld, write ? 1 : 0);
+                                                            inj, inj_ld, write ? 1 : 0); BASALT_GPU_CHECK_LAUNCH();
     if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("cvec_apply: launch failed");
 }
 

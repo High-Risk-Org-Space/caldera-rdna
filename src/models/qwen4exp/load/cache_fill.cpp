@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/program/image_loan.hpp"
@@ -77,7 +78,7 @@ int cache_fill(Context& context) {
         }
         for (int dev : o.peer_devices)   // (each card once: gpu names a card once)
             if (dev < count) room += card_room(dev, cur);
-        (void) cudaSetDevice(cur);
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(cur));
         (void) cudaGetLastError();
         return room;
     };
@@ -312,8 +313,8 @@ int cache_fill(Context& context) {
                 return 1;
             }
             if (attempt - failed >= 6) break;
-            cudaMemset(st.cache.device_slot(0), 0, (size_t) st.cache.bytes());
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaMemset(st.cache.device_slot(0), 0, (size_t) st.cache.bytes()));
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             size_t fb_after = 0, tb_after = 0;
             basalt::core::gpu_mem_info(&fb_after, &tb_after);
             for (int settle = 0; settle < 3 && (int64_t) fb_after < want_free - (64ll << 20); ++settle) {
@@ -330,7 +331,7 @@ int cache_fill(Context& context) {
                               st.dev, (long long) (fb_after >> 20), (long long) (want_free >> 20),
                               o.vram_reserve_mib, (long long) (post_b >> 20));
             st.cache.close();
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             if (!shrink_stage(keep_bytes)) {
                 basalt::log::error("basalt generate", "layer split, CUDA%d expert cache: no room after settling "

@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::core {
 
@@ -9,18 +10,18 @@ bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char*
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         return false;
     }
     if (ce != cudaSuccess || cudaGraphInstantiate(&exec, graph, 0) != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
         return false;
     }
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
-    cudaGraphUpload(exec, cs);
-    cudaStreamSynchronize(cs);
+    BASALT_GPU_CHECK(cudaGraphUpload(exec, cs));
+    BASALT_GPU_CHECK(cudaStreamSynchronize(cs));
     return true;
 }
 }  // namespace

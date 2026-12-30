@@ -595,7 +595,7 @@ int down_chunk(bool staged, int* tile_out) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!attr[dev].load(std::memory_order_relaxed)) {
             int optin = 0;
-            cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
             // the down kernel stages n_tok*TILEV floats of dynamic shared memory, 80 KB at the full 8 tokens.  A card
             // whose opt-in is below that (or that reports none) slices the tokens; the down kernel's outputs (lo,
             // inject_out) are strictly per-token, so the chunk boundaries are safe, and the up kernel below still sees
@@ -619,7 +619,7 @@ int down_chunk(bool staged, int* tile_out) {
             gr_opt_in(gr_down_staged_deep_kernel<6, 5>, want_staged, optin);
             cudaGetLastError();      // drop any error of a card that reports no opt-in
             int per_block = 0;
-            cudaDeviceGetAttribute(&per_block, cudaDevAttrMaxSharedMemoryPerBlock, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&per_block, cudaDevAttrMaxSharedMemoryPerBlock, dev));
             const int usable = optin > 0 ? optin : per_block;
             const int capacity = usable / (int) (tv * sizeof(float));
             chunk[dev] = capacity < 1 ? 1 : (capacity > kFusedGrMaxT ? kFusedGrMaxT : capacity);
@@ -724,7 +724,7 @@ void fused_gr_read(const FusedGrArgs& a, void* stream) {
     }
     if (hc8_gr_read_multi(&a, 1, N, HC, stream)) return;
     cudaStream_t st = (cudaStream_t) stream;
-    gr_down_kernel<<<DOWN_BLOCKS + 1, THREADS, 0, st>>>(a);
+    gr_down_kernel<<<DOWN_BLOCKS + 1, THREADS, 0, st>>>(a); BASALT_GPU_CHECK_LAUNCH();
     gr_up_kernel<<<UP_BLOCKS, THREADS, 0, st>>>(a);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -863,10 +863,10 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
         ok_variant[2] = ok_variant[3] = false;
     }
     if (st != nullptr) {
-        cudaStreamSynchronize(st);
-        cudaStreamDestroy(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     }
-    cudaFree(base);
+    BASALT_GPU_CHECK_QUIET(cudaFree(base));
     cudaGetLastError();
     if (!ok) ok_variant[2] = ok_variant[3] = false;
     return ok;
@@ -876,7 +876,7 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
 
 int fused_gr_variant() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
     if (v > 0) return v;
     return kHcPlain;   // not checked on this card
@@ -884,7 +884,7 @@ int fused_gr_variant() {
 
 void fused_gr_check() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64 || g_variant[dev].load() > 0) return;
     const int want = kHcStaged;
     bool okv[4];

@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q5_K x q8_1 dot this repeats.
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/packed_byte.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -368,10 +369,10 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, cud
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (smem > smem_set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, per_sm = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
             opt_in_check(cudaFuncSetAttribute(q5k_head_kernel<NC, BPR>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem),
                          "q5k_head");
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>, WPB * WARP, smem);
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_kernel<NC, BPR>, WPB * WARP, smem));
             grid_max[dev].store((sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1), std::memory_order_relaxed);
             smem_set[dev].store(smem, std::memory_order_release);
         }
@@ -379,7 +380,7 @@ void launch_bpr(const void* w, const void* x, float* y, int n_in, int n_out, cud
     const long long want = ((long long) n_out + WPB - 1) / WPB;
     const long long gm = grid_max[dev].load(std::memory_order_relaxed);
     const unsigned grid = (unsigned) (want < gm ? want : gm);
-    q5k_head_kernel<NC, BPR><<<grid, WPB * WARP, smem, s>>>((const Q5KBlock*) w, (const Q81Block*) x, y, n_in, n_out);
+    q5k_head_kernel<NC, BPR><<<grid, WPB * WARP, smem, s>>>((const Q5KBlock*) w, (const Q81Block*) x, y, n_in, n_out); BASALT_GPU_CHECK_LAUNCH();
 }
 template <int NC>
 void launch_nc(const void* w, const void* x, float* y, int n_in, int n_out, cudaStream_t s) {
@@ -405,8 +406,8 @@ bool q5k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     int gm = grid_max[dev].load(std::memory_order_acquire);
     if (gm == 0) {
         int sms = 0, per_sm = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_top1_kernel, WPB * WARP, 0);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+        BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q5k_head_top1_kernel, WPB * WARP, 0));
         gm = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
         if (gm > 4096) gm = 4096;
         grid_max[dev].store(gm, std::memory_order_release);
@@ -434,7 +435,7 @@ __global__ void mask_unmapped_kernel(float* __restrict__ y, const int32_t* __res
 
 void q5k_head_mask_unmapped(float* y, const int32_t* map, int n, void* stream) {
     if (n <= 0) return;
-    mask_unmapped_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(y, map, n);
+    mask_unmapped_kernel<<<(n + 255) / 256, 256, 0, (cudaStream_t) stream>>>(y, map, n); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void q5k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {

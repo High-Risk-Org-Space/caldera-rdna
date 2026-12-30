@@ -1720,7 +1720,7 @@ bool gr_up_mix_t(const uint16_t* lo16, const uint16_t* w_up, const RT* R, const 
     const dim3 grid(N / UM_BD, (unsigned) ((T + UM_BM - 1) / UM_BM));
     const size_t um_smem = []() -> size_t {
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-        int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p, dev);
+        int dev = 0; BASALT_GPU_CHECK(cudaGetDevice(&dev)); cudaDeviceProp p{}; BASALT_GPU_CHECK(cudaGetDeviceProperties(&p, dev));
         if (p.major == 11 || p.major == 12 || (p.major == 10 && p.minor >= 3)) return (size_t)(UM_BM + UM_BN) * (UM_BK + 8) * sizeof(uint16_t);
 #endif
         return UM_SMEM;
@@ -1748,7 +1748,7 @@ void gr_up_mix_q_t(const float* lo, int8_t* lq, float* ls, const int8_t* wq, con
     const dim3 grid(N / UM_BD, (unsigned) ((T + UM_BM - 1) / UM_BM));
     const size_t um_q_smem = []() -> size_t {
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-        int dev = 0; cudaGetDevice(&dev); cudaDeviceProp p{}; cudaGetDeviceProperties(&p, dev);
+        int dev = 0; BASALT_GPU_CHECK(cudaGetDevice(&dev)); cudaDeviceProp p{}; BASALT_GPU_CHECK(cudaGetDeviceProperties(&p, dev));
         if (p.major == 12 || ((p.major == 11 || (p.major == 10 && p.minor >= 3)) && !F8)) return (size_t) (UM_BM + UM_BN) * 72;
         if (p.major == 11 && F8) return (size_t) (UM_BM + UM_BN) * 40 * 2;
 #endif
@@ -1773,9 +1773,9 @@ void hc_read_t(uint16_t* R, const uint16_t* bo, float* inj, const float* w_norm,
     if (T <= 0) return;
     const cudaStream_t s = (cudaStream_t) stream;
     if (cb != nullptr)
-        hc_read_kernel<true, true, F8><<<(unsigned) T, 256 * HC, 0, s>>>(R, nullptr, inj, w_norm, w_inj, eps, rs, xn16, xq, xs, *cb);
+        { hc_read_kernel<true, true, F8><<<(unsigned) T, 256 * HC, 0, s>>>(R, nullptr, inj, w_norm, w_inj, eps, rs, xn16, xq, xs, *cb); BASALT_GPU_CHECK_LAUNCH(); }
     else if (bo != nullptr)
-        hc_read_kernel<true, false, F8><<<(unsigned) T, 256 * HC, 0, s>>>(R, bo, inj, w_norm, w_inj, eps, rs, xn16, xq, xs, HcCombine{});
+        { hc_read_kernel<true, false, F8><<<(unsigned) T, 256 * HC, 0, s>>>(R, bo, inj, w_norm, w_inj, eps, rs, xn16, xq, xs, HcCombine{}); BASALT_GPU_CHECK_LAUNCH(); }
     else
         hc_read_kernel<false, false, F8><<<(unsigned) T, 256 * HC, 0, s>>>(R, bo, inj, w_norm, w_inj, eps, rs, xn16, xq, xs, HcCombine{});
     check("hc_read");
@@ -1808,13 +1808,13 @@ void gr_broadcast(const float* e, uint16_t* R, int64_t T, void* stream) {
 void r_widen(uint16_t* R, int64_t n, void* stream) {
     if (n <= 0) return;
     int64_t b = n;
-    for (; b > 1; b = (b + 1) / 2) r_widen_kernel<<<blocks_for(b - (b + 1) / 2), 256, 0, (cudaStream_t) stream>>>(R, (b + 1) / 2, b);
+    for (; b > 1; b = (b + 1) / 2) r_widen_kernel<<<blocks_for(b - (b + 1) / 2), 256, 0, (cudaStream_t) stream>>>(R, (b + 1) / 2, b); BASALT_GPU_CHECK_LAUNCH();
     r_widen_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(R, 0, 1);
     check("r_widen");
 }
 void r_narrow(uint16_t* R, int64_t n, void* stream) {
     if (n <= 0) return;
-    r_narrow_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(R, 0, 1);
+    r_narrow_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(R, 0, 1); BASALT_GPU_CHECK_LAUNCH();
     for (int64_t a = 1; a < n; a *= 2) {
         const int64_t b = std::min(2 * a, n);
         r_narrow_kernel<<<blocks_for(b - a), 256, 0, (cudaStream_t) stream>>>(R, a, b);
@@ -1824,10 +1824,10 @@ void r_narrow(uint16_t* R, int64_t n, void* stream) {
 template <int KT>
 static bool route_k(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream, bool norm) {
     const unsigned blocks = (unsigned) ((T + 7) / 8);
-    if (n_expert == 512 && norm) route_kernel<16, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
-    else if (n_expert == 512) route_kernel<16, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
-    else if (n_expert == 256 && norm) route_kernel<8, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
-    else if (n_expert == 256) route_kernel<8, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T);
+    if (n_expert == 512 && norm) route_kernel<16, KT, { true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 512) route_kernel<16, KT, { false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 256 && norm) route_kernel<8, KT, { true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 256) route_kernel<8, KT, { false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
     else return false;
     return true;
 }
@@ -1900,7 +1900,7 @@ __global__ void copy_f4_kernel(float4* __restrict__ dst, const float4* __restric
 void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream) {
     if (n <= 0) return;
     const int64_t n4 = n / 4, b = std::min<int64_t>((n4 + 255) / 256, 4096);
-    if (n4 > 0) copy_f4_kernel<<<(unsigned) b, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const float4*) src, n4);
+    if (n4 > 0) { copy_f4_kernel<<<(unsigned) b, 256, 0, (cudaStream_t) stream>>>((float4*) dst, (const float4*) src, n4); BASALT_GPU_CHECK_LAUNCH(); }
     if (n % 4) copy_i32((int32_t*) dst + n4 * 4, (const int32_t*) src + n4 * 4, n % 4, stream);
     check("copy_f32_wide");
 }
@@ -1971,8 +1971,8 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uin
     const int64_t elems = T * N;
 #endif
     switch (k) {
-        case 10: moe_combine_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
-        case 8: moe_combine_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
+        case 10: moe_combine_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 8: moe_combine_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); BASALT_GPU_CHECK_LAUNCH(); break;
         default: moe_combine_dyn_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T, (int) k);
     }
     check("moe_combine");
@@ -1985,8 +1985,8 @@ void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, cons
     const int64_t elems = T * N;
 #endif
     switch (k) {
-        case 10: moe_combine16_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
-        case 8: moe_combine16_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
+        case 10: moe_combine16_kernel<10><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 8: moe_combine16_kernel<8><<<blocks_for(elems), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); BASALT_GPU_CHECK_LAUNCH(); break;
         default: basalt::log::error("basalt", "moe_combine16: %lld picks", (long long) k); std::exit(1);
     }
     check("moe_combine16");
@@ -2008,9 +2008,9 @@ void rope(float* x, int64_t T, int64_t heads, int64_t dim, int64_t ld, int64_t p
     const basalt::kernels::RopeKernelArgs k = scaling.kernel_args(64);   // none: the identity constants
     const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
     if (rt.cos != nullptr)
-        rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
+        { rope_kernel<true><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
-            basalt::kernels::mrope_table(), rt);
+            basalt::kernels::mrope_table(), rt); BASALT_GPU_CHECK_LAUNCH(); }
     else
         rope_kernel<false><<<(unsigned) (T * heads), 32, 0, (cudaStream_t) stream>>>(
             x, heads, dim, ld, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor,
@@ -2035,9 +2035,9 @@ void norm_rope_t(const ST* src, int64_t s_ld, int64_t s_hs, DT* dst, int64_t d_l
     const basalt::kernels::RopeTab rt = basalt::kernels::rope_table_for(scaling);
     const unsigned rows = (unsigned) (T * heads);
     if (rt.cos != nullptr)
-        norm_rope_kernel<true, ST, DT><<<1 + (rows - 1) / 4, 128, 0, (cudaStream_t) stream>>>(
+        { norm_rope_kernel<true, ST, DT><<<1 + (rows - 1) / 4, 128, 0, (cudaStream_t) stream>>>(
             src, s_ld, s_hs, dst, d_ld, d_hs, w, heads, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
-            k.ext_factor, k.attn_factor, basalt::kernels::mrope_table(), rt, (int) dim, rows);
+            k.ext_factor, k.attn_factor, basalt::kernels::mrope_table(), rt, (int) dim, rows); BASALT_GPU_CHECK_LAUNCH(); }
     else
         norm_rope_kernel<false, ST, DT><<<1 + (rows - 1) / 4, 128, 0, (cudaStream_t) stream>>>(
             src, s_ld, s_hs, dst, d_ld, d_hs, w, heads, eps, pos0, theta_scale, k.freq_scale, k.corr_low, k.corr_high,

@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::core {
 
@@ -25,7 +26,7 @@ void MtpDrafter::kv_restore(int64_t upto) {
     } else {
         restore(b0, b1);
     }
-    cudaStreamSynchronize(cs_);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(cs_));
 }
 
 bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err) {
@@ -51,7 +52,7 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
     const int64_t NHp = g_->n_head, per_row = 1 + 4 + NHp;
     if (n > 0) {
         if (pf_cap_ < n * per_row) {
-            if (pf_dev_) cudaFree(pf_dev_);
+            if (pf_dev_) BASALT_GPU_CHECK_QUIET(cudaFree(pf_dev_));
             pf_dev_ = nullptr;
             pf_cap_ = 0;
             if (cudaMalloc((void**) &pf_dev_, (size_t) (n * per_row) * sizeof(int32_t)) != cudaSuccess) {

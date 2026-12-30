@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::core {
 
@@ -34,7 +35,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
     if (exec) {
-        cudaGraphExecDestroy(exec);
+        BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
         exec = nullptr;
     }
     using namespace basalt::kernels;
@@ -63,7 +64,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         cudaGraph_t g0 = nullptr;
         const bool ended = cudaStreamEndCapture(cs_, &g0) == cudaSuccess;
         ok = rec && ended && g0 != nullptr && cudaGraphAddChildGraphNode(&prev, top, nullptr, 0, g0) == cudaSuccess;
-        if (g0) cudaGraphDestroy(g0);
+        if (g0) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g0));
     }
     for (int j = 1; ok && j < steps; ++j) {
         cudaGraphNodeParams np{};
@@ -92,9 +93,9 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         prev = node;
     }
     if (ok) ok = cudaGraphInstantiate(&exec, top, 0) == cudaSuccess;
-    if (top) cudaGraphDestroy(top);
+    if (top) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(top));
     if (ok) {
-        cudaGraphUpload(exec, cs_);
+        BASALT_GPU_CHECK(cudaGraphUpload(exec, cs_));
         ok = cudaStreamSynchronize(cs_) == cudaSuccess;
     }
     if (!ok) {
@@ -102,7 +103,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); one graph per "
                              "step from now on",
                      cudaGetErrorString(e), err.empty() ? "" : ", ", err.c_str());
-        if (exec) cudaGraphExecDestroy(exec);
+        if (exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
         exec = nullptr;
         cond_off_ = true;
         return false;

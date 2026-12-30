@@ -23,6 +23,7 @@
 // SOFTWARE.
 
 #include "basalt/models/qwen4exp/kernels/native_gr_postops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/gpu/runtime.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -99,7 +100,7 @@ void native_gr_pre_gated(const float* xn, float* gate, float* mixed,
     check_shape(n_embd, hc);
     check_pointer(xn); check_pointer(gate); check_pointer(mixed);
     if (fused_layer)
-        pre_gated<true><<<blocks(n_embd), THREADS, 0, static_cast<cudaStream_t>(stream)>>>(xn, gate, mixed, n_embd, hc, 1.0f / float(hc));
+        { pre_gated<true><<<blocks(n_embd), THREADS, 0, static_cast<cudaStream_t>(stream)>>>(xn, gate, mixed, n_embd, hc, 1.0f / float(hc)); BASALT_GPU_CHECK_LAUNCH(); }
     else
         pre_gated<false><<<blocks(n_embd), THREADS, 0, static_cast<cudaStream_t>(stream)>>>(xn, gate, mixed, n_embd, hc, 1.0f / float(hc));
     check_launch();

@@ -1,4 +1,5 @@
 #include <vector>
+#include "basalt/gpu/check.hpp"
 // src/models/qwen4exp/prefill/gemm.cu - see include/basalt/models/qwen4exp/prefill/gemm.hpp.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -423,7 +424,7 @@ void thin_launch(bool f16, const uint16_t* X, ThinSegs& sg, int64_t T, int64_t K
     for (int i = 0; i < sg.n; ++i) { sg.tile0[i] = tiles; tiles += (sg.N[i] + TH_BN - 1) / TH_BN; }
     sg.tile0[sg.n] = tiles;
     const dim3 grid((unsigned) tiles, (unsigned) ((T + TH_BM - 1) / TH_BM));
-    if (f16) thin_kernel<true><<<grid, 128, TH_SMEM, s>>>(X, sg, (int) T, (int) K, beta);
+    if (f16) { thin_kernel<true><<<grid, 128, TH_SMEM, s>>>(X, sg, (int) T, (int) K, beta); BASALT_GPU_CHECK_LAUNCH(); }
     else thin_kernel<false><<<grid, 128, TH_SMEM, s>>>(X, sg, (int) T, (int) K, beta);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -1165,52 +1166,52 @@ static void launch_wmma_gfx11(const uint16_t* X, const uint16_t* W, float* Y,
         const dim3 grid((unsigned) gx, (unsigned) gy, (unsigned) sk);
         float* part = static_cast<float*>(ws);
         if (bm == 16 && bn == 16)
-            f16_wmma_gfx11_splitk_kernel<16, 16, 1, 1, 32, IsBF16><<<grid, nth, 0, s>>>(X, W, part, (int) T, (int) N, (int) K, k_per_split);
+            { f16_wmma_gfx11_splitk_kernel<16, 16, 1, 1, 32, IsBF16><<<grid, nth, 0, s>>>(X, W, part, (int) T, (int) N, (int) K, k_per_split); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            f16_wmma_gfx11_splitk_kernel<16, 32, 1, 1, 32, IsBF16><<<grid, nth, 0, s>>>(X, W, part, (int) T, (int) N, (int) K, k_per_split);
+            { f16_wmma_gfx11_splitk_kernel<16, 32, 1, 1, 32, IsBF16><<<grid, nth, 0, s>>>(X, W, part, (int) T, (int) N, (int) K, k_per_split); BASALT_GPU_CHECK_LAUNCH(); }
         const size_t elems = ((N & 3) == 0 && (ldy & 3) == 0) ? ((size_t) T * (size_t) (N >> 2)) : ((size_t) T * (size_t) N);
         const unsigned rgrid = (unsigned) ((elems + 255) / 256);
         if (sk == 8)
-            wmma_splitk_reduce_kernel<8><<<rgrid, 256, 0, s>>>(part, Y, (int) T, (int) N, ldy, beta);
+            { wmma_splitk_reduce_kernel<8><<<rgrid, 256, 0, s>>>(part, Y, (int) T, (int) N, ldy, beta); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            wmma_splitk_reduce_kernel<4><<<rgrid, 256, 0, s>>>(part, Y, (int) T, (int) N, ldy, beta);
+            { wmma_splitk_reduce_kernel<4><<<rgrid, 256, 0, s>>>(part, Y, (int) T, (int) N, ldy, beta); BASALT_GPU_CHECK_LAUNCH(); }
         return true;
     };
     if (T <= 16) {
         const int gx = (int) ((N + 15) / 16);
         if (try_splitk(16, 16, 32, gx, 1)) return;
-        f16_wmma_gfx11_kernel<16, 16, 1, 1, 32, IsBF16><<<dim3((unsigned) gx, 1u), 32, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<16, 16, 1, 1, 32, IsBF16><<<dim3((unsigned) gx, 1u), 32, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (!is12 && T > 32 && T <= 64 && N >= 128 && (K % 64) == 0 && (((N + 63) / 64) * ((T + 31) / 32) >= 64)) {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 31) / 32));
-        f16_wmma_gfx11_kernel<32, 64, 1, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<32, 64, 1, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (T <= 64) {
         const int gx = (int) ((N + 31) / 32), gy = (int) ((T + 15) / 16);
         if (try_splitk(16, 32, 64, gx, gy)) return;
-        f16_wmma_gfx11_kernel<16, 32, 1, 1, 32, IsBF16><<<dim3((unsigned) gx, (unsigned) gy), 64, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<16, 32, 1, 1, 32, IsBF16><<<dim3((unsigned) gx, (unsigned) gy), 64, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (!is12 && T >= 96 && N >= 4096 && (K % 64) == 0 && (((N + 127) / 128) * ((T + 127) / 128) >= min_ctas_128)) {
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 127) / 128));
-        f16_wmma_gfx11_kernel<128, 128, 4, 2, 64, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<128, 128, 4, 2, 64, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (is12 && T >= 64 && N >= 128 && (K % 64) == 0) {
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 63) / 64));
-        f16_wmma_gfx11_kernel<64, 128, 2, 4, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<64, 128, 2, 4, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (T >= 128 && N >= 128 && (K % 64) == 0 && (((N + 127) / 128) * ((T + 127) / 128) >= min_ctas_128)) {
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 127) / 128));
-        f16_wmma_gfx11_kernel<128, 128, 4, 2, 64, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<128, 128, 4, 2, 64, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (!is12 && T >= 64 && N >= 128 && (K % 64) == 0) {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 63) / 64));
-        f16_wmma_gfx11_kernel<64, 64, 2, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<64, 64, 2, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (T <= 128) {
         const dim3 grid((unsigned) ((N + 31) / 32), (unsigned) ((T + 31) / 32));
-        f16_wmma_gfx11_kernel<32, 32, 1, 1, 32, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<32, 32, 1, 1, 32, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if (T >= 128 && N >= 128) {
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 127) / 128));
-        f16_wmma_gfx11_kernel<128, 128, 4, 2, 32, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<128, 128, 4, 2, 32, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else if ((K % 64) == 0) {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 63) / 64));
-        f16_wmma_gfx11_kernel<64, 64, 2, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<64, 64, 2, 2, 64, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 63) / 64));
-        f16_wmma_gfx11_kernel<64, 64, 2, 2, 32, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta);
+        f16_wmma_gfx11_kernel<64, 64, 2, 2, 32, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, (int) T, (int) N, (int) K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -1220,7 +1221,7 @@ bool hip_is_gfx11(int dev) {
     int v = cache[dev].load(std::memory_order_relaxed);
     if (v == 0) {
         int maj = 0;
-        (void) cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+        BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev));
         v = (maj == 11) ? 1 : -1;
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1233,7 +1234,7 @@ bool hip_is_gfx12(int dev) {
     int v = cache[dev].load(std::memory_order_relaxed);
     if (v == 0) {
         int maj = 0;
-        (void) cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
+        BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev));
         v = (maj == 12) ? 1 : -1;
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1246,8 +1247,8 @@ bool hip_is_gfx103(int dev) {
     int v = cache[dev].load(std::memory_order_relaxed);
     if (v == 0) {
         int maj = 0, min = 0;
-        (void) cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev);
-        (void) cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev);
+        BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev));
+        BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, dev));
         v = (maj == 10 && min >= 3) ? 1 : -1;
         cache[dev].store(v, std::memory_order_relaxed);
     }
@@ -1902,13 +1903,13 @@ void launch_f16_tiled_gfx103(const uint16_t* X, const uint16_t* W, float* Y,
         if (aligned16 && K > 0) {
             if (T <= 32) {
                 const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 31) / 32));
-                f16_vdot2_gfx103_kernel<32, 64><<<grid, 128, 0, s>>>(X, W, Y, T, N, K, ldy, beta);
+                f16_vdot2_gfx103_kernel<32, 64><<<grid, 128, 0, s>>>(X, W, Y, T, N, K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
             } else if (T <= 64) {
                 const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 63) / 64));
-                f16_vdot2_gfx103_kernel<64, 128><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta);
+                f16_vdot2_gfx103_kernel<64, 128><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
             } else {
                 const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ((T + 127) / 128));
-                f16_vdot2_gfx103_kernel<128, 128><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta);
+                f16_vdot2_gfx103_kernel<128, 128><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta); BASALT_GPU_CHECK_LAUNCH();
             }
             return;
         }
@@ -1916,10 +1917,10 @@ void launch_f16_tiled_gfx103(const uint16_t* X, const uint16_t* W, float* Y,
     const bool aligned8 = ((K & 3) == 0) && (((uintptr_t) X & 7) == 0) && (((uintptr_t) W & 7) == 0);
     if (T <= 32) {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 31) / 32));
-        f16_tiled_gfx103_kernel<32, 64, 16, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, T, N, K, ldy, beta, aligned8);
+        f16_tiled_gfx103_kernel<32, 64, 16, IsBF16><<<grid, 128, 0, s>>>(X, W, Y, T, N, K, ldy, beta, aligned8); BASALT_GPU_CHECK_LAUNCH();
     } else {
         const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ((T + 63) / 64));
-        f16_tiled_gfx103_kernel<64, 64, 16, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta, aligned8);
+        f16_tiled_gfx103_kernel<64, 64, 16, IsBF16><<<grid, 256, 0, s>>>(X, W, Y, T, N, K, ldy, beta, aligned8); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -1977,7 +1978,7 @@ void hip_lt_gemm(cublasLtHandle_t lt, cudaDataType_t dt, int64_t N, int64_t T, i
                  float* Y, int64_t ldy, float beta, void* ws, size_t ws_bytes, cudaStream_t stream, const char* what) {
     const float alpha = 1.0f;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     const auto key = std::make_tuple(dev, (int) dt, N, T, K, ldy);
     HipLtPlan plan{};
     bool reused_shape_algo = false;
@@ -2010,7 +2011,7 @@ void hip_lt_gemm(cublasLtHandle_t lt, cudaDataType_t dt, int64_t N, int64_t T, i
                 cublasLtMatmulHeuristicResult_t res{};
                 int got = 0;
                 ck(cublasLtMatmulAlgoGetHeuristic(lt, plan.op, plan.a, plan.b, plan.c, plan.c, pref, 1, &res, &got), what);
-                cublasLtMatmulPreferenceDestroy(pref);
+                BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor");
                 if (got == 0 || res.state != CUBLAS_STATUS_SUCCESS) {
                     basalt::log::error("basalt", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
                                        what, (long long) N, (long long) T, (long long) K);
@@ -2033,7 +2034,7 @@ void hip_lt_gemm(cublasLtHandle_t lt, cudaDataType_t dt, int64_t N, int64_t T, i
         cublasLtMatmulHeuristicResult_t res{};
         int got = 0;
         ck(cublasLtMatmulAlgoGetHeuristic(lt, plan.op, plan.a, plan.b, plan.c, plan.c, pref, 1, &res, &got), what);
-        cublasLtMatmulPreferenceDestroy(pref);
+        BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor");
         if (got == 0 || res.state != CUBLAS_STATUS_SUCCESS) {
             basalt::log::error("basalt", "prefill gemm (%s): hipblasLtMatmulAlgoGetHeuristic found no algo for %lldx%lldx%lld",
                                what, (long long) N, (long long) T, (long long) K);
@@ -2090,8 +2091,8 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
     if (p.tried) return p;
     p.tried = true;
     int cur = 0;
-    cudaGetDevice(&cur);
-    cudaSetDevice(0);                       // the heuristic of the card that must define the bits
+    BASALT_GPU_CHECK(cudaGetDevice(&cur));
+    BASALT_GPU_CHECK(cudaSetDevice(0));                       // the heuristic of the card that must define the bits
     if (g_pin_lt == nullptr && cublasLtCreate(&g_pin_lt) != CUBLAS_STATUS_SUCCESS) g_pin_lt = nullptr;
     const cudaDataType_t dt = (cudaDataType_t) type;
     const cublasOperation_t ta = CUBLAS_OP_T, tb = CUBLAS_OP_N;
@@ -2123,9 +2124,9 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
             found = true;
         }
     }
-    if (pref != nullptr) cublasLtMatmulPreferenceDestroy(pref);
-    if (b != nullptr) cublasLtMatrixLayoutDestroy(b);
-    if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
+    if (pref != nullptr) { BASALT_GPU_IGNORE(cublasLtMatmulPreferenceDestroy(pref), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+    if (b != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(b), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+    if (c != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(c), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     ok = ok && found;                       // no split-K 1 candidate: every width takes cublasGemmEx
     for (int64_t t : PIN_PROBE) {           // the same algorithm has to be valid at every width
         if (!ok) break;
@@ -2137,15 +2138,15 @@ Pinned& pinned(int type, int64_t N, int64_t K, int64_t ldy, size_t ws) {
             cublasLtMatmulHeuristicResult_t chk{};
             ok = cublasLtMatmulAlgoCheck(g_pin_lt, p.op, p.a, bt, ct, ct, &p.algo, &chk) == CUBLAS_STATUS_SUCCESS;
         }
-        if (bt != nullptr) cublasLtMatrixLayoutDestroy(bt);
-        if (ct != nullptr) cublasLtMatrixLayoutDestroy(ct);
+        if (bt != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(bt), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+        if (ct != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(ct), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     }
     p.ok = ok;
     if (!ok)
         basalt::log::warn("basalt", "prefill gemm: no one algorithm for a %lld x %lld product at every window width: "
                                     "cublasGemmEx runs every width (a chunk's bits may depend on its width)",
                            (long long) N, (long long) K);
-    cudaSetDevice(cur);
+    BASALT_GPU_CHECK(cudaSetDevice(cur));
     (void) cudaGetLastError();
     return p;
 }
@@ -2159,8 +2160,8 @@ PinnedWidth pinned_layouts(Pinned& p, cublasLtHandle_t lt, int device, int type,
     cublasLtMatrixLayout_t b = nullptr, c = nullptr;
     if (cublasLtMatrixLayoutCreate(&b, (cudaDataType_t) type, (uint64_t) K, (uint64_t) T, K) != CUBLAS_STATUS_SUCCESS ||
         cublasLtMatrixLayoutCreate(&c, CUDA_R_32F, (uint64_t) N, (uint64_t) T, ldy) != CUBLAS_STATUS_SUCCESS) {
-        if (b != nullptr) cublasLtMatrixLayoutDestroy(b);
-        if (c != nullptr) cublasLtMatrixLayoutDestroy(c);
+        if (b != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(b), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+        if (c != nullptr) { BASALT_GPU_IGNORE(cublasLtMatrixLayoutDestroy(c), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
         return {};
     }
     cublasLtMatmulHeuristicResult_t chk{};
@@ -2195,7 +2196,7 @@ bool Gemm::prepare_handle(std::string& err) {
     warm_prompt_kernels();
     {
         cudaFuncAttributes fa;
-        (void) cudaFuncGetAttributes(&fa, thin_kernel<false>);
+        BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&fa, thin_kernel<false>));
         (void) cudaGetLastError();
     }
     // Warm hipBLASLt Tensile library load during init instead of stalling the first prompt (~440 ms).
@@ -2205,21 +2206,21 @@ bool Gemm::prepare_handle(std::string& err) {
         uint8_t* tmp = nullptr;
         if (cublasLtCreate(&lt) == CUBLAS_STATUS_SUCCESS &&
             cudaMalloc((void**) &tmp, 128u << 10) == cudaSuccess) {
-            (void) cudaMemset(tmp, 0, 128u << 10);
+            BASALT_GPU_CHECK_QUIET(cudaMemset(tmp, 0, 128u << 10));
             const void* W = tmp;
             const void* X = tmp + (32u << 10);
             float* Y = (float*) (tmp + (64u << 10));
             hip_lt_gemm(lt, CUDA_R_16BF, 64, 64, 64, W, X, Y, 64, 0.0f, nullptr, 0, nullptr, "hip_lt warmup bf16");
             hip_lt_gemm(lt, CUDA_R_16F, 64, 64, 64, W, X, Y, 64, 0.0f, nullptr, 0, nullptr, "hip_lt warmup f16");
-            (void) cudaDeviceSynchronize();
+            BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
         }
-        if (tmp) (void) cudaFree(tmp);
-        if (lt) cublasLtDestroy(lt);
+        if (tmp) BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
+        if (lt) { BASALT_GPU_IGNORE(cublasLtDestroy(lt), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
         (void) cudaGetLastError();
     }
     return true;
 #else
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 16 || g_prepared[dev] != nullptr) return true;
     if (const cublasStatus_t s = cublasCreate(&g_prepared[dev]); s != CUBLAS_STATUS_SUCCESS) {
         g_prepared[dev] = nullptr;
@@ -2233,7 +2234,7 @@ bool Gemm::prepare_handle(std::string& err) {
     warm_prompt_kernels();
     {
         cudaFuncAttributes fa;
-        (void) cudaFuncGetAttributes(&fa, thin_kernel<false>);
+        BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&fa, thin_kernel<false>));
         (void) cudaGetLastError();
     }
     // The PLE products run over sub-batches of a long chunk (up to the whole chunk), and cuBLAS picks a different kernel
@@ -2264,7 +2265,7 @@ bool Gemm::prepare_handle(std::string& err) {
     void *W = tmp, *X = tmp + wb, *ws = tmp + wb + xb + yb;
     float* Y = (float*) (tmp + wb + xb);
     const float alpha = 1.0f, beta = 0.0f;
-    cudaMemset(tmp, 0, wb + xb);
+    BASALT_GPU_CHECK(cudaMemset(tmp, 0, wb + xb));
     note(cublasSetWorkspace(h, ws, wsb), "cublasSetWorkspace");
     note(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) N16, (int) T16, (int) K16, &alpha, W, CUDA_R_16F, (int) K16, X,
                       CUDA_R_16F, (int) K16, &beta, Y, CUDA_R_32F, (int) N16, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
@@ -2274,9 +2275,9 @@ bool Gemm::prepare_handle(std::string& err) {
             note(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) wt, (int) E, &alpha, W, CUDA_R_16BF, (int) E, X,
                               CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F, (int) n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
                  "cublasGemmEx bf16 warm-up");
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     note(cublasSetWorkspace(h, nullptr, 0), "cublasSetWorkspace");
-    cudaFree(tmp);
+    BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
     return true;
 #endif
 }
@@ -2320,18 +2321,18 @@ void Gemm::warm_ple_products(int64_t rows) {
             void *W = tmp, *X = tmp + plan.wb, *ws = tmp + plan.wb + plan.xb + plan.yb;
             float* Y = (float*) (tmp + plan.wb + plan.xb);
             const float alpha = 1.0f, beta = 0.0f;
-            cudaMemsetAsync(tmp, 0, plan.wb + plan.xb, st);
-            cublasSetStream(h, st);
-            cublasSetWorkspace(h, ws, plan.wsb);
+            BASALT_GPU_CHECK_QUIET(cudaMemsetAsync(tmp, 0, plan.wb + plan.xb, st));
+            BASALT_BLAS_CHECK_QUIET(cublasSetStream(h, st));
+            BASALT_BLAS_CHECK_QUIET(cublasSetWorkspace(h, ws, plan.wsb));
             for (const int64_t n : {HD, E})
-                cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) rows, (int) E, &alpha, W, CUDA_R_16BF,
+                BASALT_BLAS_CHECK_QUIET(cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) rows, (int) E, &alpha, W, CUDA_R_16BF,
                              (int) E, X, CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F, (int) n,
-                             CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-            cudaStreamSynchronize(st);
+                             CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(st));
         }
-        if (h != nullptr) cublasDestroy(h);
-        if (st != nullptr) cudaStreamDestroy(st);
-        if (tmp != nullptr) cudaFree(tmp);
+        if (h != nullptr) { BASALT_GPU_IGNORE(cublasDestroy(h), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+        if (st != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+        if (tmp != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
         (void) cudaGetLastError();
     });
 #endif
@@ -2340,19 +2341,19 @@ void Gemm::warm_ple_products(int64_t rows) {
 Gemm::~Gemm() {
     const core::OnDevice od(device_);
 #if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-    if (handle_) cublasDestroy((cublasHandle_t) handle_);
+    if (handle_) { BASALT_GPU_IGNORE(cublasDestroy((cublasHandle_t) handle_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
 #endif
-    if (lt_) cublasLtDestroy((cublasLtHandle_t) lt_);
+    if (lt_) { BASALT_GPU_IGNORE(cublasLtDestroy((cublasLtHandle_t) lt_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     if (!external_) {
-        if (scratch_) cudaFree(scratch_);
-        if (workspace_) cudaFree(workspace_);
+        if (scratch_) BASALT_GPU_CHECK_QUIET(cudaFree(scratch_));
+        if (workspace_) BASALT_GPU_CHECK_QUIET(cudaFree(workspace_));
     }
 }
 
 bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems, void* workspace, size_t ws_bytes,
                          std::string& err) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     device_ = dev;
     stream_ = stream;
     external_ = true;
@@ -2389,7 +2390,7 @@ void Gemm::rebind(uint16_t* scratch, int64_t scratch_elems, void* workspace, siz
     workspace_ = workspace;
     ws_bytes_ = ws_bytes;
 #if !defined(BASALT_BACKEND_HIP) && !defined(__HIPCC__)
-    cublasSetWorkspace((cublasHandle_t) handle_, workspace_, ws_bytes);
+    BASALT_BLAS_CHECK(cublasSetWorkspace((cublasHandle_t) handle_, workspace_, ws_bytes));
 #endif
 }
 
@@ -3276,7 +3277,7 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
     if (n <= 0 || N <= 0) return;
 #if defined(__HIPCC__)
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (n > 1 && n <= 16 && hip_is_gfx103(dev) && K > 0) {
         const cudaStream_t s = (cudaStream_t) stream_;
         bool aligned16 = (K & 7) == 0;
@@ -3313,11 +3314,11 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
                 }
                 const dim3 grid((unsigned) ((N + bn - 1) / bn), (unsigned) ty);
                 if (bm == 128)
-                    f16_vdot2_gfx103_grouped_kernel<128, 128><<<grid, 256, 0, s>>>(args, (int) N, (int) K);
+                    { f16_vdot2_gfx103_grouped_kernel<128, 128><<<grid, 256, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (bm == 64)
-                    f16_vdot2_gfx103_grouped_kernel<64, 128><<<grid, 256, 0, s>>>(args, (int) N, (int) K);
+                    { f16_vdot2_gfx103_grouped_kernel<64, 128><<<grid, 256, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else
-                    f16_vdot2_gfx103_grouped_kernel<32, 64><<<grid, 128, 0, s>>>(args, (int) N, (int) K);
+                    { f16_vdot2_gfx103_grouped_kernel<32, 64><<<grid, 128, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
             };
             dispatch_vdot2(b0, n0, 128, 128);
             dispatch_vdot2(b1, n1, 64, 128);
@@ -3356,9 +3357,9 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
             }
             const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ty);
             if (bm == 64)
-                f16_tiled_gfx103_grouped_kernel<64, 64, 16><<<grid, nth, 0, s>>>(args, (int) N, (int) K, aligned8);
+                { f16_tiled_gfx103_grouped_kernel<64, 64, 16><<<grid, nth, 0, s>>>(args, (int) N, (int) K, aligned8); BASALT_GPU_CHECK_LAUNCH(); }
             else
-                f16_tiled_gfx103_grouped_kernel<32, 64, 16><<<grid, nth, 0, s>>>(args, (int) N, (int) K, aligned8);
+                { f16_tiled_gfx103_grouped_kernel<32, 64, 16><<<grid, nth, 0, s>>>(args, (int) N, (int) K, aligned8); BASALT_GPU_CHECK_LAUNCH(); }
         };
         dispatch_gfx103(b0, n0, 64, 256);
         dispatch_gfx103(b1, n1, 32, 128);
@@ -3407,25 +3408,25 @@ void Gemm::f16_grouped(const F16GroupItem* items, int n, int64_t N, int64_t K) {
                 const int gx = (int) ((N + bn - 1) / bn);
                 const dim3 grid((unsigned) gx, (unsigned) ty);
                 if (mode == 0)
-                    f16_wmma_gfx11_grouped_kernel<128, 128, 4, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<128, 128, 4, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 4)
-                    f16_wmma_gfx11_grouped_kernel<64, 128, 2, 4, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<64, 128, 2, 4, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 5)
-                    f16_wmma_gfx11_grouped_kernel<16, 128, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<16, 128, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 6)
-                    f16_wmma_gfx11_grouped_kernel<16, 64, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<16, 64, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 7)
-                    f16_wmma_gfx11_grouped_kernel<32, 128, 1, 4, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<32, 128, 1, 4, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 8)
-                    f16_wmma_gfx11_grouped_kernel<32, 64, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<32, 64, 1, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 9)
-                    f16_wmma_gfx11_grouped_kernel<64, 64, 2, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<64, 64, 2, 2, 64><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 1)
-                    f16_wmma_gfx11_grouped_kernel<32, 32, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<32, 32, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else if (mode == 2)
-                    f16_wmma_gfx11_grouped_kernel<16, 32, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<16, 32, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
                 else
-                    f16_wmma_gfx11_grouped_kernel<16, 16, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K);
+                    { f16_wmma_gfx11_grouped_kernel<16, 16, 1, 1, 32><<<grid, nth, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
             };
             if (is12) {
                 dispatch_bucket(b0, n0, 64, 128, 128, 4);
@@ -3496,9 +3497,9 @@ void Gemm::fp8_w128_grouped(const Fp8W128GroupItem* items, int n, int64_t N, int
         }
         const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ty);
         if (bm == 64)
-            fp8_wmma_gfx12_grouped_kernel<64, 128, 2, 2><<<grid, 128, 0, s>>>(args, (int) N, (int) K);
+            { fp8_wmma_gfx12_grouped_kernel<64, 128, 2, 2><<<grid, 128, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            fp8_wmma_gfx12_grouped_kernel<16, 128, 1, 4><<<grid, 128, 0, s>>>(args, (int) N, (int) K);
+            { fp8_wmma_gfx12_grouped_kernel<16, 128, 1, 4><<<grid, 128, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH(); }
     };
     dispatch(b_big, n_big, 64);
     dispatch(b_sml, n_sml, 16);
@@ -3529,10 +3530,10 @@ void Gemm::fp8_q_w128_grouped(const Fp8Q128GroupItem* items, int n, int64_t N, i
         }
         if (bm == 64) {
             const dim3 grid((unsigned) ((N + 63) / 64), (unsigned) ty);
-            fp8_q_wmma_gfx12_grouped_kernel<64, 64, 2, 2, 3><<<grid, 128, 0, s>>>(args, (int) N, (int) K);
+            fp8_q_wmma_gfx12_grouped_kernel<64, 64, 2, 2, 3><<<grid, 128, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH();
         } else {
             const dim3 grid((unsigned) ((N + 127) / 128), (unsigned) ty);
-            fp8_q_wmma_gfx12_grouped_kernel<16, 128, 1, 4, 3><<<grid, 128, 0, s>>>(args, (int) N, (int) K);
+            fp8_q_wmma_gfx12_grouped_kernel<16, 128, 1, 4, 3><<<grid, 128, 0, s>>>(args, (int) N, (int) K); BASALT_GPU_CHECK_LAUNCH();
         }
     };
     dispatch(b_big, n_big, 64);
@@ -3691,15 +3692,15 @@ void Gemm::native_bf16(const uint16_t* X, int ggml_type, const void* W_blocks, u
             uint16_t* dst = Y + t0 * ldy + r0;
             // A slice may start inside a row. All its rows must keep the vector alignment.
             if (n % 4 == 0 && ldy % 4 == 0 && ((uintptr_t) nat_ & 15) == 0 && ((uintptr_t) dst & 7) == 0)
-                narrow_bf16_kernel<4><<<blocks_of(m * n / 4), 256, 0, (cudaStream_t) stream_>>>(nat_, dst, m, n, ldy);
+                { narrow_bf16_kernel<4><<<blocks_of(m * n / 4), 256, 0, (cudaStream_t) stream_>>>(nat_, dst, m, n, ldy); BASALT_GPU_CHECK_LAUNCH(); }
             else
-                narrow_bf16_kernel<1><<<blocks_of(m * n), 256, 0, (cudaStream_t) stream_>>>(nat_, dst, m, n, ldy);
+                { narrow_bf16_kernel<1><<<blocks_of(m * n), 256, 0, (cudaStream_t) stream_>>>(nat_, dst, m, n, ldy); BASALT_GPU_CHECK_LAUNCH(); }
         }
     }
 }
 
 void swiglu_pair_f16(const uint16_t* g, const uint16_t* u, uint16_t* out, int64_t rows, int64_t width, void* stream) {
-    if (rows > 0) swiglu_pair_f16_kernel<<<blocks_of(rows * width), 256, 0, (cudaStream_t) stream>>>(g, u, out, rows * width);
+    if (rows > 0) { swiglu_pair_f16_kernel<<<blocks_of(rows * width), 256, 0, (cudaStream_t) stream>>>(g, u, out, rows * width); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 }  // namespace basalt::prefill

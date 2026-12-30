@@ -25,6 +25,7 @@
 // the mscale magnitude correction into the same cos/sin values.  All of it float64, in the reference's
 // order, so `rope_parity` can hold every variant to a bit-exact float64 transcription of the same spec.
 #include "basalt/models/qwen4exp/kernels/rope.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -130,7 +131,7 @@ void rope_neox_apply(const float* x, float* out, int64_t rows, int head_dim, int
         basalt::log::error("basalt", "rope_neox_apply launch: %s", cudaGetErrorString(e));
         std::exit(1);
     }
-    if (stream == nullptr) cudaDeviceSynchronize();
+    if (stream == nullptr) BASALT_GPU_CHECK(cudaDeviceSynchronize());
 }
 
 }  // namespace basalt::kernels

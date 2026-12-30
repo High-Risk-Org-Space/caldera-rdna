@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/core/progress.hpp"
@@ -224,9 +225,9 @@ void slot_state_remap(SessionState& s) {
 
 void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream) {
     cudaStream_t cs = (cudaStream_t) stream;
-    cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs));
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_state_zero(s.qsa_states[s.qsa_ord0 + j], g, stream);
-    cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs));
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -315,13 +316,13 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // embedding broadcast to every stream, which is the reference's own initial condition.
     if (R_init != nullptr) {
         for (int64_t c = 0; c < g.hc; ++c)
-            cudaMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
-                            cudaMemcpyDeviceToDevice, cs);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(s.block.R + (size_t) c * g.n_embd, R_init, (size_t) g.n_embd * 4,
+                            cudaMemcpyDeviceToDevice, cs));
     } else {
-        cudaMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs);
+        BASALT_GPU_CHECK(cudaMemsetAsync(s.block.R, 0, (size_t) g.hc * g.n_embd * 4, cs));
     }
     // every owned GDN layer's recurrence and conv history
-    cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs));
     // and every owned QSA layer's cache and indexer
     if (s.kv_disk != nullptr) s.kv_disk->reset_state();
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_state_zero(s.qsa_states[s.qsa_ord0 + j], g, stream);
@@ -330,7 +331,7 @@ void session_zero(SessionState& s, const ModelGeometry& g, const float* R_init, 
     // so a stale one is a real contribution and not a zero.  The token window resets to `NG_HIST`-many nulls
     // for the same reason: `ngram_rows` treats a missing predecessor as the EOS cut, which is what a sequence
     // boundary IS.
-    cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs));
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -388,9 +389,9 @@ void prompt_session_carve(const ModelGeometry& g, int64_t max_cells, int64_t k, 
 
 void prompt_session_clear(SessionState& s, const ModelGeometry& g, void* stream) {
     cudaStream_t cs = (cudaStream_t) stream;
-    cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.gdn_state, 0, (size_t) s.gdn_alloc * gdn_state_floats(g) * 4, cs));
     for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_clear(s.qsa_states[s.qsa_ord0 + j], g, stream);
-    cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(s.ple_hist, 0, (size_t) ple_hist_bytes(), cs));
     s.ple_prev[0] = -1;
     s.ple_prev[1] = -1;
     s.ple_token = -1;
@@ -488,7 +489,7 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
                 return false;
             }
             if (cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-                cudaStreamDestroy(cs);
+                BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
                 err = "session_capture: begin failed at layer " + std::to_string(l);
                 return false;
             }
@@ -502,27 +503,27 @@ bool session_capture(const WeightTable& tables, const ModelGeometry& g, SessionS
                                                   half, stage_prefix);
             if (!ok) {
                 cudaGraph_t bad = nullptr;
-                cudaStreamEndCapture(cs, &bad);
-                if (bad != nullptr) cudaGraphDestroy(bad);
-                cudaStreamDestroy(cs);
+                BASALT_GPU_CHECK(cudaStreamEndCapture(cs, &bad));
+                if (bad != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(bad));
+                BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
                 err = "session_capture: " + std::string(what) + " layer " + std::to_string(l) + ": " + err;
                 return false;
             }
             cudaGraph_t graph = nullptr;
             const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
-            cudaStreamDestroy(cs);
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
             if (ce != cudaSuccess) {
-                if (graph != nullptr) cudaGraphDestroy(graph);
+                if (graph != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                 err = "session_capture: " + std::string(what) + " layer " + std::to_string(l) + ": " +
                       cudaGetErrorString(ce) + " (a synchronous call in the layer?)";
                 return false;
             }
             if (cudaGraphInstantiate(out, graph, 0) != cudaSuccess) {
-                cudaGraphDestroy(graph);
+                BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                 err = "session_capture: instantiate failed at layer " + std::to_string(l);
                 return false;
             }
-            cudaGraphDestroy(graph);
+            BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
             return true;
         };
         auto fail = [&]() {
@@ -609,17 +610,17 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     }
     struct Free {
         std::vector<cudaEvent_t>* v;
-        ~Free() { for (auto& e : *v) cudaEventDestroy(e); }
+        ~Free() { for (auto& e : *v) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e)); }
     } frees{&ev};
 
     for (int64_t l = 0; l < n; ++l) {
-        cudaEventRecord(ev[(size_t) (l * 4 + 0)], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 4 + 0)], cs));
         if (cudaGraphLaunch(gr.preA[l], cs) != cudaSuccess) { err = "stages: preA"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 1)], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 4 + 1)], cs));
         if (cudaGraphLaunch(gr.preB[l], cs) != cudaSuccess) { err = "stages: preB"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 2)], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 4 + 2)], cs));
         if (cudaGraphLaunch(gr.posts[l], cs) != cudaSuccess) { err = "stages: post"; return false; }
-        cudaEventRecord(ev[(size_t) (l * 4 + 3)], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 4 + 3)], cs));
     }
     if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "stages: final sync"; return false; }
 
@@ -627,9 +628,9 @@ bool session_replay_stages_per_layer(const ModelGeometry& g, int64_t pos, int32_
     ms_ffn = 0; ms_post = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0;
-        cudaEventElapsedTime(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]);
-        cudaEventElapsedTime(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]);
-        cudaEventElapsedTime(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&a, ev[(size_t) (l * 4 + 0)], ev[(size_t) (l * 4 + 1)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&b, ev[(size_t) (l * 4 + 1)], ev[(size_t) (l * 4 + 2)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&c, ev[(size_t) (l * 4 + 2)], ev[(size_t) (l * 4 + 3)]));
         mixer_per_layer[(size_t) l] = (double) a;
         ms_ffn += b; ms_post += c;
     }
@@ -661,27 +662,27 @@ bool session_replay_stage_sweep(const ModelGeometry& g, int64_t pos, int32_t pos
         err = "session_replay_stage_sweep: event create";
         return false;
     }
-    cudaEventRecord(a, cs);
+    BASALT_GPU_CHECK(cudaEventRecord(a, cs));
     for (int64_t l = 0; l < g.n_layers; ++l) {
         const cudaError_t e = cudaGraphLaunch(gr.preP[k - 1][l], cs);
         if (e != cudaSuccess) {
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
             err = std::string("session_replay_stage_sweep: launch: ") + cudaGetErrorString(e);
             return false;
         }
     }
-    cudaEventRecord(b, cs);
+    BASALT_GPU_CHECK(cudaEventRecord(b, cs));
     if (cudaStreamSynchronize(cs) != cudaSuccess) {
-        cudaEventDestroy(a);
-        cudaEventDestroy(b);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
         err = "session_replay_stage_sweep: sync";
         return false;
     }
     float v = 0;
-    cudaEventElapsedTime(&v, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&v, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     ms = (double) v;
     return true;
 }
@@ -707,25 +708,25 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
     bool ev_ok = true;
     for (auto& e : ev) if (cudaEventCreate(&e) != cudaSuccess) { ev_ok = false; break; }
     if (!ev_ok) {
-        for (auto& e : ev) cudaEventDestroy(e);
-        cudaFree(saved);
+        for (auto& e : ev) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        BASALT_GPU_CHECK_QUIET(cudaFree(saved));
         err = "session_replay_stage_prefixes: event create";
         return false;
     }
     struct Cleanup {
         std::vector<cudaEvent_t>* v;
         float* p;
-        ~Cleanup() { for (auto& e : *v) cudaEventDestroy(e); cudaFree(p); }
+        ~Cleanup() { for (auto& e : *v) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e)); BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     } cleanup{&ev, saved};
 
     double t[5] = {0, 0, 0, 0, 0};
     mixer_per_layer.assign((size_t) n, 0.0);
     for (int64_t l = 0; l < n; ++l) {
         // The residual as this layer receives it, before any prefix has advanced it.
-        cudaMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(saved, s.block.R, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs));
         for (int k = 1; k <= 5; ++k) {
-            if (k > 1) cudaMemcpyAsync(s.block.R, saved, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs);
-            cudaEventRecord(ev[(size_t) (l * 6 + k - 1)], cs);
+            if (k > 1) BASALT_GPU_CHECK(cudaMemcpyAsync(s.block.R, saved, r_floats * sizeof(float), cudaMemcpyDeviceToDevice, cs));
+            BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 6 + k - 1)], cs));
             const cudaGraphExec_t ge = (k == 5) ? gr.execs[l] : gr.preP[k - 1][l];
             const cudaError_t e = cudaGraphLaunch(ge, cs);
             if (e != cudaSuccess) {
@@ -734,18 +735,18 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
                 return false;
             }
         }
-        cudaEventRecord(ev[(size_t) (l * 6 + 5)], cs);
+        BASALT_GPU_CHECK(cudaEventRecord(ev[(size_t) (l * 6 + 5)], cs));
     }
     if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "prefixes: final sync"; return false; }
 
     float t1 = 0, t2 = 0, t3 = 0, t4 = 0, t5 = 0;
     for (int64_t l = 0; l < n; ++l) {
         float a = 0, b = 0, c = 0, d = 0, e = 0;
-        cudaEventElapsedTime(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]);
-        cudaEventElapsedTime(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]);
-        cudaEventElapsedTime(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]);
-        cudaEventElapsedTime(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]);
-        cudaEventElapsedTime(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&a, ev[(size_t) (l * 6 + 0)], ev[(size_t) (l * 6 + 1)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&b, ev[(size_t) (l * 6 + 1)], ev[(size_t) (l * 6 + 2)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&c, ev[(size_t) (l * 6 + 2)], ev[(size_t) (l * 6 + 3)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&d, ev[(size_t) (l * 6 + 3)], ev[(size_t) (l * 6 + 4)]));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&e, ev[(size_t) (l * 6 + 4)], ev[(size_t) (l * 6 + 5)]));
         t1 += a; t2 += b; t3 += c; t4 += d; t5 += e;
         mixer_per_layer[(size_t) l] = (double) c;   // prefix 3 IS the mixer: stages 0..2
     }
@@ -761,28 +762,28 @@ bool session_replay_stage_prefixes(const ModelGeometry& g, int64_t pos, int32_t 
 void session_graphs_free(SessionGraphs& gr) {
     if (gr.execs) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.execs[i] != nullptr) cudaGraphExecDestroy(gr.execs[i]);
+            if (gr.execs[i] != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gr.execs[i]));
         delete[] gr.execs;
     }
     if (gr.posts) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.posts[i] != nullptr) cudaGraphExecDestroy(gr.posts[i]);
+            if (gr.posts[i] != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gr.posts[i]));
         delete[] gr.posts;
     }
     if (gr.preA) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preA[i] != nullptr) cudaGraphExecDestroy(gr.preA[i]);
+            if (gr.preA[i] != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gr.preA[i]));
         delete[] gr.preA;
     }
     if (gr.preB) {
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preB[i] != nullptr) cudaGraphExecDestroy(gr.preB[i]);
+            if (gr.preB[i] != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gr.preB[i]));
         delete[] gr.preB;
     }
     for (int k = 0; k < 5; ++k) {
         if (gr.preP[k] == nullptr) continue;
         for (int64_t i = 0; i < gr.n; ++i)
-            if (gr.preP[k][i] != nullptr) cudaGraphExecDestroy(gr.preP[k][i]);
+            if (gr.preP[k][i] != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gr.preP[k][i]));
         delete[] gr.preP[k];
         gr.preP[k] = nullptr;
     }
@@ -817,8 +818,8 @@ bool SessionLoopScratch::init(size_t parts_bytes_in, std::string& err) {
 }
 
 void SessionLoopScratch::free() {
-    if (probe != nullptr) { cudaEventDestroy(probe); probe = nullptr; }
-    if (y_miss != nullptr) { cudaFreeHost(y_miss); y_miss = nullptr; }
+    if (probe != nullptr) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(probe)); probe = nullptr; }
+    if (y_miss != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(y_miss)); y_miss = nullptr; }
     parts_bytes = 0;
 }
 
@@ -881,7 +882,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
 
     // the first layer has no previous layer's experts: `y_miss` starts at zero, which is what "hits are empty in this
     // phase" means once every miss has been computed
-    cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs));
     doorbell_reset(*s.db);
     uint32_t expected = 0;
 
@@ -906,7 +907,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
             err = "session_loop: launch pre[0]: " + std::string(cudaGetErrorString(le));
             return false;
         }
-        cudaEventRecord(probe, cs);
+        BASALT_GPU_CHECK(cudaEventRecord(probe, cs));
         (void) t0;
     }
 
@@ -968,7 +969,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         // `sum_j w_{l+1}[j] * expert_{ids_l,j}(x_l)` - both the selection and the input one layer stale while
         // the weights were current.  That produces finite, fluent, deterministic tokens that are not the
         // model's, and no timing test can see it.
-        cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(gr.parts_dev, y_miss, parts_bytes, cudaMemcpyHostToDevice, cs));
         // ---- **AND THEN THE COMBINE.**  Stream-ordered after the copy above, so `hit_out` is added to misses
         // that are already in `parts`, and before `post[l]`, whose `moe_combine` reads the sum.  A no-op when
         // there is no VRAM tier or nothing is resident, which is every layer until the cache warms.
@@ -1010,7 +1011,7 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
                 err = "session_loop: launch pre[" + std::to_string(l + 1) + "]: " + cudaGetErrorString(ne);
                 return false;
             }
-            cudaEventRecord(probe, cs);
+            BASALT_GPU_CHECK(cudaEventRecord(probe, cs));
         }
         // ---- **THE SECOND HALF OF THE ROUND TRIP.**
         //
@@ -1095,7 +1096,7 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
     cudaStream_t cs = nullptr;
     if (cudaStreamCreate(&cs) != cudaSuccess) { err = "session_capture_token: stream create failed"; return false; }
     if (cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-        cudaStreamDestroy(cs);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
         err = "session_capture_token: begin capture failed";
         return false;
     }
@@ -1129,14 +1130,14 @@ bool session_capture_token(const WeightTable& tables, const ModelGeometry& g, Se
     }
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
-    cudaStreamDestroy(cs);
-    if (!ok) { if (graph) cudaGraphDestroy(graph); return false; }
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
+    if (!ok) { if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph)); return false; }
     if (ce != cudaSuccess) {
         err = std::string("session_capture_token: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
     const cudaError_t ie = cudaGraphInstantiate(&tg.exec, graph, 0);
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     if (ie != cudaSuccess) {
         err = std::string("session_capture_token: instantiate: ") + cudaGetErrorString(ie);
         return false;
@@ -1158,7 +1159,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     doorbell_reset(*s.db);
     const cudaError_t le = cudaGraphLaunch(tg.exec, cs);
     if (le != cudaSuccess) { err = std::string("session_run_token: launch: ") + cudaGetErrorString(le); return false; }
-    (void) cudaStreamQuery(cs);   // one flush, so the driver submits the graph now
+    BASALT_GPU_IGNORE(cudaStreamQuery(cs), "polling/flush probe; not-ready is an expected result, not a failure");   // one flush, so the driver submits the graph now
     constexpr int flush_us = 2000;   // only notices faults
     volatile uint32_t* const seq = s.db->h_seq;
     volatile uint32_t* const flag = s.db->h_flag;
@@ -1209,7 +1210,7 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
 }
 
 void token_graph_free(TokenGraph& tg) {
-    if (tg.exec) cudaGraphExecDestroy(tg.exec);
+    if (tg.exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(tg.exec));
     tg = TokenGraph{};
 }
 

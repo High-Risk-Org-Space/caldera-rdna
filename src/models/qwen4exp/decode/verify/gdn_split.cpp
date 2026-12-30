@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -313,22 +314,22 @@ void Verifier::gs_free() {
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv, L.wz, L.wo, (void*) L.conv_w, (void*) L.dt, (void*) L.ssm_a, (void*) L.gamma,
                             (void*) L.wa, (void*) L.wb})
-                if (p) cudaFree(p);
-        if (gs_state_) cudaFree(gs_state_);
-        if (gs_mix_) cudaFree(gs_mix_);
-        if (gs_pxq_) cudaFree(gs_pxq_);
-        if (gs_mixl_) cudaFree(gs_mixl_);
-        if (gs_pscr_) cudaFree(gs_pscr_);
-        if (gs_commit_done_) cudaEventDestroy(gs_commit_done_);
+                if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        if (gs_state_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_state_));
+        if (gs_mix_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_mix_));
+        if (gs_pxq_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_pxq_));
+        if (gs_mixl_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_mixl_));
+        if (gs_pscr_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_pscr_));
+        if (gs_commit_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(gs_commit_done_));
         const OnDevice on0(device_);
         for (GsLayer& L : gs_layers_)
             for (void* p : {L.wqkv0, L.wz0, L.wo0})
-                if (p) cudaFree(p);
-        if (gs_qkv0_) cudaFree(gs_qkv0_);
-        if (gs_z0_) cudaFree(gs_z0_);
+                if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        if (gs_qkv0_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_qkv0_));
+        if (gs_z0_) BASALT_GPU_CHECK_QUIET(cudaFree(gs_z0_));
     }
     for (void* h : {(void*) gs_h_xq_, (void*) gs_h_x_, (void*) gs_h_part_, (void*) gs_h_full_, (void*) gs_h_slice_})
-        if (h) cudaFreeHost(h);
+        if (h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     gs_h_full_ = gs_h_slice_ = nullptr;
     gs_h_x_ = gs_m_x_ = gs_h_part_ = gs_m_part_ = nullptr;
     gs_mixl_ = nullptr; gs_pscr_ = nullptr; gs_qkv0_ = gs_z0_ = nullptr;

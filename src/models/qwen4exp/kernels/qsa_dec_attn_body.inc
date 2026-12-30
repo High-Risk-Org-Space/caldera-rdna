@@ -1329,7 +1329,7 @@ template <int MODE> void opt_in(void (*kernel)(AttnArgs), size_t bytes) {
     if (!done[dev].load(std::memory_order_acquire)) {
 #if !defined(BASALT_BACKEND_HIP)
         opt_in_check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes), "qsa_dec_attn");
-        cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+        BASALT_GPU_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100));   // a hint
 #else
         (void) bytes; (void) kernel;
 #endif
@@ -1377,7 +1377,7 @@ template <bool SEG, bool FP4 = false> void verify_attn_launch(AttnArgs a, int n_
         opt_in_merge<(FP4 ? 10 : 6) + SEG>(k, bytes);
         launch_pdl(k, grid, dim3(32 * VNW_WIDE), bytes, st, a);
     }
-    if (merge_after != nullptr) cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0);
+    if (merge_after != nullptr) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0));
     const size_t mbytes = (size_t) 2 * a.n_chunks * sizeof(float);
     launch_pdl(verify_attn_merge, dim3((unsigned) (a.n_kv_heads * G), (unsigned) n_rows), dim3(THREADS), mbytes, st, a);
 }
@@ -1438,7 +1438,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
 #if !defined(BASALT_BACKEND_HIP)
             opt_in_check(cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) bytes),
                          "draft_attn");
-            cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributePreferredSharedMemoryCarveout, 100);   // a hint
+            BASALT_GPU_CHECK(cudaFuncSetAttribute(draft_attn_chunk, cudaFuncAttributePreferredSharedMemoryCarveout, 100));   // a hint
 #endif
             done[dev].store(true, std::memory_order_release);
         }
@@ -1462,7 +1462,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
         launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
     }
     const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS + HD) * sizeof(float);
-    if (merge_after != nullptr) cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0);
+    if (merge_after != nullptr) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0));
     if (a.chunk == 0) {
         opt_in_merge<0>(draft_merge, mbytes);
         launch_pdl(draft_merge, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);

@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -26,7 +27,7 @@ bool Prefill::Run::Chunk::publish_route(int64_t layer) {
         return false;
     }
     if (cudaEventRecord(route_snapshot.ready[(size_t) layer], cs) != cudaSuccess) {
-        cudaStreamSynchronize(cs);  // the copy still owns the host row until it finishes
+        BASALT_GPU_CHECK(cudaStreamSynchronize(cs));  // the copy still owns the host row until it finishes
         err = "prefill: could not record routing readiness";
         return false;
     }
@@ -61,7 +62,7 @@ bool Prefill::Run::Chunk::start_stream() {
             }
             // A missing hint leaves the original streaming path available.
             if (ready) route_snapshot.counts = counts;
-            else cudaFreeHost(counts);
+            else BASALT_GPU_CHECK_QUIET(cudaFreeHost(counts));
         }
     }
     if (stream_all) {
@@ -106,7 +107,7 @@ bool Prefill::Run::Chunk::start_stream() {
             PinnedCopyDecision pinned_copy;
             for (size_t idx = 0; idx < seq.size(); ++idx) {
                 if (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
-                    (void) cudaStreamQuery(m.copy);
+                    BASALT_GPU_IGNORE(cudaStreamQuery(m.copy), "polling/flush probe; not-ready is an expected result, not a failure");
                     while (idx >= a_consumed.load(std::memory_order_acquire) + (size_t) m.ring) {
                         if (a_stop.load(std::memory_order_acquire)) return;
                         std::this_thread::yield();
@@ -123,25 +124,25 @@ bool Prefill::Run::Chunk::start_stream() {
                         return route_snapshot.counts + (size_t) layer * g.n_expert;
                     });
                 const size_t bytes = (size_t) lay0.blob_size(en.l, en.e);
-                if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+                if (m.stage_live[sl]) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0));
                 if (!skip) {
                     if (en.pdev != nullptr) {
                         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], en.pdev, bytes, m.copy);
-                        else cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy);
+                        else BASALT_GPU_CHECK(cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, en.pdev, remote_device, bytes, m.copy));
                         ++iss_dma;
                     } else if (en.job < 0) {
-                        cudaMemcpyAsync(m.stage_dev[sl], en.blob, bytes, cudaMemcpyHostToDevice, m.copy);
+                        BASALT_GPU_CHECK(cudaMemcpyAsync(m.stage_dev[sl], en.blob, bytes, cudaMemcpyHostToDevice, m.copy));
                         ++iss_dma;
                     } else {
                         const uint8_t* hb = m.stager->wait(en.job);
-                        cudaMemcpyAsync(m.stage_dev[sl], hb, bytes, cudaMemcpyHostToDevice, m.copy);
+                        BASALT_GPU_CHECK(cudaMemcpyAsync(m.stage_dev[sl], hb, bytes, cudaMemcpyHostToDevice, m.copy));
                         m.stager->issued_one(en.job, m.copy);
                     }
                 }
                 // Preserve the ring dependency even when routing proves the copy is unnecessary.
-                cudaEventRecord(m.copied[sl], m.copy);
+                BASALT_GPU_CHECK(cudaEventRecord(m.copied[sl], m.copy));
                 // Flush the copy stream periodically so queued copies and their events reach the compute stream.
-                if ((idx & 15) == 15 || idx + 1 == seq.size() || en.job >= 0) (void) cudaStreamQuery(m.copy);
+                if ((idx & 15) == 15 || idx + 1 == seq.size() || en.job >= 0) { BASALT_GPU_IGNORE(cudaStreamQuery(m.copy), "polling/flush probe; not-ready is an expected result, not a failure"); }
                 m.stage_live[sl] = true;
                 iss_ms += ms_since(th);
                 if (!skip) ++iss_streamed;

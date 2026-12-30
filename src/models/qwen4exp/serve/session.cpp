@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
 // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
 #include "basalt/core/diag.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
@@ -307,7 +308,7 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
                     return {Status::Error, err};
                 rt.mtp.set_async(false);
                 s.since_draft_ = 0;
-                if (cudaEvent_t ev = rt.mtp.done_event()) cudaStreamWaitEvent(st, ev, 0);   // the block reads the MTP's outputs
+                if (cudaEvent_t ev = rt.mtp.done_event()) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, ev, 0));   // the block reads the MTP's outputs
                 if (!rt.dmtp.draft(s.b_, picks[s.kept_ - 1], pos[ord[ci]], st, err)) return {Status::Error, err};
                 s.n_dr_ = rt.dmtp.take(st, s.dr_, s.dp_, MR);   // T1 first, then the block's drafts
             } else {

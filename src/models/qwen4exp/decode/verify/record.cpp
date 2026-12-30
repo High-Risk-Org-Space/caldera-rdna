@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -41,7 +42,7 @@ bool Verifier::WindowRecorder::run() {
         if (!post(l)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
-    if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+    if (lz_open) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.lz_join_, 0));
     if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
@@ -54,7 +55,7 @@ bool Verifier::WindowRecorder::run() {
     // (df_taps_event; beside the layers it would slow their full-GPU kernels by as much as it saves)
     if (v_.df_taps_event() != nullptr && !v_.batch_rec_ && cs == v_.cs_ && !v_.df_layers_.empty() &&
         std::find(v_.df_layers_.begin(), v_.df_layers_.end(), (int) g.n_layers - 1) == v_.df_layers_.end())
-        cudaEventRecordWithFlags(v_.df_taps_ev_, cs, cudaEventRecordExternal);
+        BASALT_GPU_CHECK(cudaEventRecordWithFlags(v_.df_taps_ev_, cs, cudaEventRecordExternal));
     return head();
 }
 

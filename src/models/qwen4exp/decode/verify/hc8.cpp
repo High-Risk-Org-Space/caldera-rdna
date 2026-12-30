@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -30,7 +31,7 @@ const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows
     const void* key = basalt::kernels::hc8_register(w, rows, cols, &q, &s);
     if (key == nullptr || q == nullptr) return key;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const uint64_t nq = (uint64_t) rows * cols, ns = (uint64_t) rows * c->srow * 2;
     for (const auto& [from, to, n] : {std::make_tuple((const uint8_t*) c->q(), (void*) q, nq),
                                       std::make_tuple((const uint8_t*) c->s(), (void*) s, ns)}) {
@@ -58,7 +59,7 @@ bool fp8_held(const std::string& name, int64_t lb, int64_t le) {
 // queue the copy's reads into `at` and register it with hc_fp8 (keyed by its codes)
 void fp8_read_into(const HcFp8Copy& c, uint8_t* at, LoadPlan& reads) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     LoadItem it;
     it.file = reads.file(c.path);
     it.off = c.codes;

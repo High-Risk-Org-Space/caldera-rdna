@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/models/qwen4exp/kernels/native_moe.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/diag.hpp"
@@ -290,17 +291,17 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         unsigned* nseen = nullptr;
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         if (cpu_done != nullptr)
-            dm_combine4_kernel<10, false, true, true><<<grid, block, 0, st>>>(
-                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate);
+            { dm_combine4_kernel<10, false, true, true><<<grid, block, 0, st>>>(
+                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate); BASALT_GPU_CHECK_LAUNCH(); }
         else if (dep && tag_done != nullptr)
-            dm_combine4_kernel<10, true, true><<<grid, block, 0, st>>>(
-                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate);
+            { dm_combine4_kernel<10, true, true><<<grid, block, 0, st>>>(
+                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate); BASALT_GPU_CHECK_LAUNCH(); }
         else if (dep)
-            dm_combine4_kernel<10, true><<<grid, block, 0, st>>>(
-                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+            { dm_combine4_kernel<10, true><<<grid, block, 0, st>>>(
+                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            dm_combine4_kernel<10, false><<<grid, block, 0, st>>>(
-                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+            { dm_combine4_kernel<10, false><<<grid, block, 0, st>>>(
+                parts, peer_rows_m, cpu_rows_m, plan, weights, shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate); BASALT_GPU_CHECK_LAUNCH(); }
 #else
         cudaLaunchAttribute at[1];
         at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
@@ -312,17 +313,17 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
         cfg.attrs = at;
         cfg.numAttrs = dep ? 1 : 0;
         if (cpu_done != nullptr)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, parts, peer_rows_m, cpu_rows_m, plan,
-                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate);
+            BASALT_GPU_CHECK_QUIET(cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false, true, true>, parts, peer_rows_m, cpu_rows_m, plan,
+                                      weights, shared, output, n_embd, ki, tag_done, ring, cpu_done, cpu_seen, shared_gate));
         else if (dep && tag_done != nullptr)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate);
+            BASALT_GPU_CHECK_QUIET(cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
+                                      shared, output, n_embd, ki, tag_done, ring, none, nseen, shared_gate));
         else if (dep)
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+            BASALT_GPU_CHECK_QUIET(cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, true>, parts, peer_rows_m, cpu_rows_m, plan, weights,
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate));
         else
-            (void) cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,
-                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate);
+            BASALT_GPU_CHECK_QUIET(cudaLaunchKernelEx(&cfg, dm_combine4_kernel<10, false>, parts, peer_rows_m, cpu_rows_m, plan, weights,
+                                      shared, output, n_embd, ki, none, 0u, none, nseen, shared_gate));
 #endif
         const auto error = cudaGetLastError();
         if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));

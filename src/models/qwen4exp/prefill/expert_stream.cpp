@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -83,23 +84,23 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
     if (pinned && !b) { err = "prefill: expert source has no blob"; return false; }
     const size_t ebytes = (size_t) lay.blob_size(l, e);
     if (via != nullptr) {
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
+        if (m.stage_live[sl]) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0));
         if (peer_async) m.peer_stage.copy(m.stage_dev[sl], via, ebytes, m.copy);
-        else cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device, ebytes, m.copy);
+        else BASALT_GPU_CHECK(cudaMemcpyPeerAsync(m.stage_dev[sl], m.device, via, remote_device, ebytes, m.copy));
         ++owner.stats_.experts_dma;
     } else if (pinned) {
         // DMA straight from the page-locked arena: the copy stream only waits for the slot
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        cudaMemcpyAsync(m.stage_dev[sl], b, ebytes, cudaMemcpyHostToDevice, m.copy);
+        if (m.stage_live[sl]) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.stage_dev[sl], b, ebytes, cudaMemcpyHostToDevice, m.copy));
         ++owner.stats_.experts_dma;
     } else {
         // copied to a pinned buffer by the stager (waits only if it is behind), then DMA
         const uint8_t* hb = m.stager->wait(job_of[j]);
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        cudaMemcpyAsync(m.stage_dev[sl], hb, ebytes, cudaMemcpyHostToDevice, m.copy);
+        if (m.stage_live[sl]) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.stage_dev[sl], hb, ebytes, cudaMemcpyHostToDevice, m.copy));
         m.stager->issued_one(job_of[j], m.copy);
     }
-    cudaEventRecord(m.copied[sl], m.copy);
+    BASALT_GPU_CHECK(cudaEventRecord(m.copied[sl], m.copy));
     m.stage_live[sl] = true;
     stage_of[j] = sl;
     owner.stats_.ms_experts_host += ms_since(th);
@@ -108,7 +109,7 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
 }
 
 bool Prefill::Run::Chunk::Experts::Group::walk() {
-    if (cpu_maybe) cudaEventRecord(m.cpu_gev[0], m.cs);
+    if (cpu_maybe) BASALT_GPU_CHECK(cudaEventRecord(m.cpu_gev[0], m.cs));
     for (int i = 0; i < m.dq_slots; ++i) m.dq_of[i] = -1;   // the ring's contents are this layer's
     if (!stream_all) {
         size_t staged = 0;
@@ -129,7 +130,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 if (!compute(j, bd, -1)) return false;
             } else {
                 const int q = (int) (j % (size_t) m.dq_slots);
-                if (m.dq_of[q] != -(int) j - 2) cudaStreamWaitEvent(m.cs, m.copied[stage_of[j]], 0);
+                if (m.dq_of[q] != -(int) j - 2) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.cs, m.copied[stage_of[j]], 0));
                 if (!compute(j, m.stage_dev[stage_of[j]], stage_of[j])) return false;
                 ++streamed_done;
             }
@@ -143,7 +144,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
             while (k < kend && seq[k].e < e_stop) {
                 if (gg_nslots > 0) flush();   // the open group's slots get their event first
                 const int sl = (int) (k % (size_t) m.ring);
-                cudaEventRecord(m.used[sl], m.cs);
+                BASALT_GPU_CHECK_QUIET(cudaEventRecord(m.used[sl], m.cs));
                 m.used_of[sl] = sl;
                 consumed = ++k;
                 give_back(consumed);
@@ -156,7 +157,7 @@ bool Prefill::Run::Chunk::Experts::Group::walk() {
                 const int sl = (int) (k % (size_t) m.ring);
                 wait_issued(k);
                 if (!group_gather) {
-                    cudaStreamWaitEvent(m.cs, m.copied[sl], 0);
+                    BASALT_GPU_CHECK(cudaStreamWaitEvent(m.cs, m.copied[sl], 0));
                 }
                 if (!compute(j, m.stage_dev[sl], sl)) return false;
                 consumed = ++k;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/gpu/check.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -147,7 +148,7 @@ struct SlotDelete {
         basalt::core::session_release(*p);
         delete[] p->qsa_states;
         p->qsa_states = nullptr;
-        if (buf != nullptr) cudaFree(buf);
+        if (buf != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(buf));
         delete arena;
         delete p;
     }

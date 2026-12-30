@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/gpu/check.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -100,8 +101,8 @@ int decode(Context& context) {
         if (!drive.d.usage.empty()) {
             if (cudaStreamCreateWithFlags(&adapt_stream, cudaStreamNonBlocking) != cudaSuccess ||
                 cudaEventCreateWithFlags(&adapt_ev, cudaEventDisableTiming) != cudaSuccess) {
-                if (adapt_ev != nullptr) cudaEventDestroy(adapt_ev);
-                if (adapt_stream != nullptr) cudaStreamDestroy(adapt_stream);
+                if (adapt_ev != nullptr) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(adapt_ev));
+                if (adapt_stream != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(adapt_stream));
                 basalt::log::error("basalt generate", "cannot create the refill stream");
                 return 1;
             }
@@ -112,7 +113,7 @@ int decode(Context& context) {
         int64_t adapt_rounds = 0;   // counted here: `rounds` is declared below the adapt lambda
         auto apply_pending = [&](bool wait) {
             if (pending.empty()) return;
-            if (wait) cudaEventSynchronize(adapt_ev);
+            if (wait) BASALT_GPU_CHECK(cudaEventSynchronize(adapt_ev));
             else if (cudaEventQuery(adapt_ev) != cudaSuccess) {
                 return;
             }
@@ -131,10 +132,10 @@ int decode(Context& context) {
                 apply_pending(true);
                 adapt_ev_live = false;
             } else if (adapt_stream != nullptr) {
-                (void) cudaStreamSynchronize(adapt_stream);
+                BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(adapt_stream));
             }
-            if (adapt_ev != nullptr) { cudaEventDestroy(adapt_ev); adapt_ev = nullptr; }
-            if (adapt_stream != nullptr) { cudaStreamDestroy(adapt_stream); adapt_stream = nullptr; }
+            if (adapt_ev != nullptr) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(adapt_ev)); adapt_ev = nullptr; }
+            if (adapt_stream != nullptr) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(adapt_stream)); adapt_stream = nullptr; }
         };
         struct AdaptScopeExit {
             decltype(cleanup_adapt)& fn;
@@ -203,7 +204,7 @@ int decode(Context& context) {
                     cudaMemcpyAsync(xcache.device_slot(slot), b, (size_t) basalt::kernels::cpu::expert_layout().blob_size(s.layer, s.in),
                                     cudaMemcpyHostToDevice, adapt_stream) != cudaSuccess) {
                     if (!pending.empty()) {
-                        cudaEventRecord(adapt_ev, adapt_stream);
+                        BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
                         adapt_ev_live = true;
                     }
                     basalt::log::error("basalt generate", "an adaptive refill failed");
@@ -214,7 +215,7 @@ int decode(Context& context) {
                 pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
             }
             if (!swaps.empty()) {
-                cudaEventRecord(adapt_ev, adapt_stream);
+                BASALT_GPU_CHECK(cudaEventRecord(adapt_ev, adapt_stream));
                 adapt_ev_live = true;
             }
             for (float& v : drive.d.usage) v *= o.adapt_decay;
@@ -386,12 +387,12 @@ int decode(Context& context) {
 
     basalt::core::session_graphs_free(gr);
     basalt::core::doorbell_free(db);
-    cudaFree(d_next);
-    cudaFree(d_logits);
-    cudaFree(d_emb);
-    cudaFree(d_parts);
-    cudaFree(sbuf);
-    cudaFree(arena);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_next));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_logits));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_emb));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_parts));
+    BASALT_GPU_CHECK_QUIET(cudaFree(sbuf));
+    BASALT_GPU_CHECK_QUIET(cudaFree(arena));
     return 0;
 }
 

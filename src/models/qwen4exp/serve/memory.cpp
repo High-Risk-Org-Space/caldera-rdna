@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/memory.cpp - memory operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 
@@ -75,7 +76,7 @@ bool Engine::home_given_up(int64_t live, std::string& e) {
         const size_t bytes = (size_t) basalt::kernels::cpu::expert_layout().blob_size(give[k].first, give[k].second);
         if (cudaMemcpyAsync(dst[k], xcache.device_slot(slots[k]), bytes, cudaMemcpyDeviceToHost, 0) != cudaSuccess) {
             e = std::string("copying an expert to RAM failed: ") + cudaGetErrorString(cudaGetLastError());
-            (void) cudaDeviceSynchronize();   // queued copies stop writing before their regions are freed
+            BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());   // queued copies stop writing before their regions are freed
             (void) cudaGetLastError();
             src.homes_abort();
             return false;
@@ -83,7 +84,7 @@ bool Engine::home_given_up(int64_t live, std::string& e) {
     }
     if (cudaDeviceSynchronize() != cudaSuccess) {
         e = std::string("copying the experts to RAM failed: ") + cudaGetErrorString(cudaGetLastError());
-        (void) cudaDeviceSynchronize();
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
         (void) cudaGetLastError();
         src.homes_abort();
         return false;

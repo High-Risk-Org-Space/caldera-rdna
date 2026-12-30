@@ -9,6 +9,7 @@
 // NInfer's hash table. A tile whose union passes the cap (ULIMIT blocks, or less) takes NInfer's split-D kernel instead,
 // per query.
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/log.hpp"
 #include "basalt/prefill/i8_rows.cuh"
@@ -2589,7 +2590,7 @@ template <bool Q8, bool GATE, bool BF>
 bool split_d_ready() {
     static std::atomic<bool> attr[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(split_d_kernel<Q8, GATE, BF>, cudaFuncAttributeMaxDynamicSharedMemorySize,
@@ -2605,7 +2606,7 @@ static int qsa_union_arch() {
     static int cached = -1;
     if (cached >= 0) return cached;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12)) ? prop.major : 0;
     return cached;
@@ -2616,7 +2617,7 @@ static bool qsa_union_is_gfx103() {
     static int cached = -1;
     if (cached >= 0) return cached != 0;
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     cudaDeviceProp prop{};
     cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 10 && prop.minor == 3) ? 1 : 0;
     return cached != 0;
@@ -2637,7 +2638,7 @@ template <bool Q8, bool GATE, bool BF>
 bool union_attn_ready() {
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
         if (qsa_union_is_gfx12()) {
@@ -2675,7 +2676,7 @@ bool launch_split_d(const void* q, const QsaAttnPools& pools, const int32_t* ids
     const int bytes = (int) sizeof(SplitSmem<Q8>);
     // one KV head's pages stay resident across neighboring query CTAs (z is the head)
     split_d_kernel<Q8, GATE, BF><<<dim3((unsigned) n_q, 1, (unsigned) s.n_head_kv), 256, bytes, st>>>(
-        q, pools, ids, steps, (int) cap, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
+        q, pools, ids, steps, (int) cap, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq); BASALT_GPU_CHECK_LAUNCH();
     return true;
 }
 
@@ -2686,17 +2687,17 @@ bool launch_attn(const void* q, const QsaAttnPools& pools, const UnionTile* tile
     if (qsa_union_is_gfx12()) {
         const int bytes = union_smem_gfx12_bytes<Q8>();
         union_attn_gfx12_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), UTHREADS_GFX12, bytes, st>>>(
-            q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
+            q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq); BASALT_GPU_CHECK_LAUNCH();
     } else {
         const int bytes = (int) sizeof(UnionSmem<Q8>);
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
         if (qsa_union_is_gfx103() && n_q > 64) {
             union_attn_gfx103_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), 256, bytes, st>>>(
-                q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
+                q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq); BASALT_GPU_CHECK_LAUNCH();
         } else
 #endif
-        union_attn_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), 256, bytes, st>>>(
-            q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq);
+        { union_attn_kernel<Q8, GATE, BF><<<dim3((unsigned) groups, (unsigned) s.n_head_kv), 256, bytes, st>>>(
+            q, pools, tiles, (int) n_q, (int) s.n_head_kv, (int) s.page_size, attn, qf, o16, rq); BASALT_GPU_CHECK_LAUNCH(); }
     }
     return true;
 }
@@ -2719,14 +2720,14 @@ bool union_impl(const void* q, const QsaAttnPools& pools, const int32_t* ids, co
     const int groups = (int) ((n_q + UQ - 1) / UQ);
     RowQ rq{q_codes, q_scales, reinterpret_cast<int*>(tiles + groups), nullptr};
     rq.pamax = reinterpret_cast<float*>(rq.count + n_q);
-    if (q_codes) cudaMemsetAsync(rq.count, 0, (size_t) n_q * sizeof(int), st);
+    if (q_codes) BASALT_GPU_CHECK(cudaMemsetAsync(rq.count, 0, (size_t) n_q * sizeof(int), st));
     // the cap: BASALT_QSA_UNION_CAP (blocks, 1 .. ULIMIT) for a sweep, else ULIMIT; the output is deterministic for a cap
     static const int limit = [] {
         const char* e = std::getenv("BASALT_QSA_UNION_CAP");
         const int v = e ? std::atoi(e) : ULIMIT;
         return v < 1 ? 1 : v > ULIMIT ? ULIMIT : v;
     }();
-    union_kernel<<<groups, 256, 0, st>>>(ids, steps, (int) n_q, (int) cap, limit, tiles);
+    union_kernel<<<groups, 256, 0, st>>>(ids, steps, (int) n_q, (int) cap, limit, tiles); BASALT_GPU_CHECK_LAUNCH();
     const bool gate = q_full != nullptr;
     bool ok;
     // the tiles within the cap walk their union; the wider ones take split-D, per query
@@ -2750,7 +2751,7 @@ bool union_impl(const void* q, const QsaAttnPools& pools, const int32_t* ids, co
 
 void qsa_prompt_union_warm() {
     cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, union_kernel);
+    BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&a, union_kernel));
     (void) cudaGetLastError();
     // the int8 KV's gated kernels (the prompt's default): their first call otherwise loads them inside the first prompt
     (void) union_attn_ready<true, true, true>();

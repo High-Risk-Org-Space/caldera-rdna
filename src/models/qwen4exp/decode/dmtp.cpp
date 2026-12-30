@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/dmtp.cpp - see the header.
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/loader.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -223,20 +224,20 @@ bool DmtpConfig::from_meta(const Json& meta, const ModelGeometry& g, uint64_t se
 
 DmtpDrafter::~DmtpDrafter() {
     for (cudaGraphExec_t e : gexec_)
-        if (e) cudaGraphExecDestroy(e);
-    for (void* p : allocs_) cudaFree(p);
-    if (h_meta_) cudaFreeHost(h_meta_);
-    if (h_ids_) cudaFreeHost(h_ids_);
-    if (h_conf_) cudaFreeHost(h_conf_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (h_meta_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_meta_));
+    if (h_ids_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_));
+    if (h_conf_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_conf_));
     for (Lane& ln : lane_)
-        if (ln.h_pos) cudaFreeHost(ln.h_pos);
-    if (case_hist_) cudaFreeHost(case_hist_);
-    if (case_emb_) cudaFreeHost(case_emb_);
-    if (case_h_) cudaFreeHost(case_h_);
-    if (case_tok_) cudaFreeHost(case_tok_);
-    if (own_) cudaStreamDestroy(own_);
-    if (early_) cudaStreamDestroy(early_);
-    if (early_done_) cudaEventDestroy(early_done_);
+        if (ln.h_pos) BASALT_GPU_CHECK_QUIET(cudaFreeHost(ln.h_pos));
+    if (case_hist_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(case_hist_));
+    if (case_emb_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(case_emb_));
+    if (case_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(case_h_));
+    if (case_tok_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(case_tok_));
+    if (own_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(own_));
+    if (early_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(early_));
+    if (early_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(early_done_));
 }
 
 void* DmtpDrafter::dev(size_t bytes, bool& ok) {
@@ -416,7 +417,7 @@ bool DmtpDrafter::load(const FileRange& section, const FileRange& vocab, const J
     void* q8d = nullptr;   // the Q8_0 blocks on the device while they convert
     struct Free {
         void*& p;
-        ~Free() { if (p) cudaFree(p); }
+        ~Free() { if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     } free_q8d{q8d};
     auto rounded = [&](wg::Format f, const uint16_t* src, int64_t rows, int64_t K, const std::string& what) -> Mat {
         Mat m;
@@ -549,7 +550,7 @@ bool DmtpDrafter::load(const FileRange& section, const FileRange& vocab, const J
     host.clear();
     host.shrink_to_fit();
     if (q8d != nullptr) {
-        cudaFree(q8d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q8d));
         q8d = nullptr;
     }
     // the rings: sliding layers a window and a block past it, so a block's own cells never cover a position the window
@@ -570,7 +571,7 @@ bool DmtpDrafter::load(const FileRange& section, const FileRange& vocab, const J
         ln.vb = (float*) dev((size_t) R * KV * 4, ok);
         ln.pos3 = (int32_t*) dev((size_t) R * 3 * 4, ok);
         if (ok && cudaHostAlloc((void**) &ln.h_pos, (size_t) kStages * R * 3 * 4, cudaHostAllocDefault) != cudaSuccess) ok = false;
-        if (ok) cudaMemset(ln.taps, 0, (size_t) R * NT * N * 4);
+        if (ok) BASALT_GPU_CHECK(cudaMemset(ln.taps, 0, (size_t) R * NT * N * 4));
     }
     act_ = lane_[0].act;
     if (big_ == wg::Format::Nvfp4) act_h_ = dev(wg::act_bytes(c_.ff), ok);
@@ -633,7 +634,7 @@ bool DmtpDrafter::load(const FileRange& section, const FileRange& vocab, const J
         ln.ws.tickets = (int32_t*) dev(need_t * 4, ok);
         ln.ws.partial_floats = need_p;
         ln.ws.tickets_n = need_t;
-        if (ok) cudaMemset(ln.ws.tickets, 0, need_t * 4);
+        if (ok) BASALT_GPU_CHECK(cudaMemset(ln.ws.tickets, 0, need_t * 4));
     }
     if (!ok) { err = "dmtp: out of device memory for its workspace"; return false; }
     kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture
@@ -755,7 +756,7 @@ bool DmtpDrafter::commit(int lane, int sess, int row0, int n, int64_t pos, cudaS
     int32_t* hp = ln.h_pos + (size_t) ln.at * 3;
     ln.at += n;
     for (int t = 0; t < n; ++t) hp[t * 3] = hp[t * 3 + 1] = hp[t * 3 + 2] = (int32_t) (pos + t);
-    cudaMemcpyAsync(ln.pos3, hp, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ln.pos3, hp, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s));
     const kernels::PdlScope pdl(true, true);
     wg::pack(ln.taps + (size_t) row0 * K, K, K, n, ln.act, s);
     {
@@ -816,7 +817,7 @@ bool DmtpDrafter::commit_window(const int* sess, const int* row0, const int* n, 
             int32_t* h = hp + (size_t) (row0[i] + t) * 3;
             h[0] = h[1] = h[2] = (int32_t) (pos[i] + t);
         }
-    cudaMemcpyAsync(ln.pos3, hp, (size_t) T * 3 * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ln.pos3, hp, (size_t) T * 3 * 4, cudaMemcpyHostToDevice, s));
     const kernels::PdlScope pdl(true, true);
     wg::pack(ln.taps, K, K, T, ln.act, s);
     {
@@ -1025,9 +1026,9 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
     if (staged && !mask_x_set_) {
         std::vector<int32_t> mk((size_t) (B - 2));
         for (int j = 2; j < B; ++j) mk[(size_t) (j - 2)] = c_.mask_id + j - 1;
-        cudaMemcpyAsync(tok_ + 2, mk.data(), (size_t) (B - 2) * 4, cudaMemcpyHostToDevice, own_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(tok_ + 2, mk.data(), (size_t) (B - 2) * 4, cudaMemcpyHostToDevice, own_));
         native_embed()->gather_dev(tok_ + 2, B - 2, mask_x_, own_);
-        cudaStreamSynchronize(own_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(own_));
         mask_x_set_ = true;
     }
     bool ok = cudaStreamBeginCapture(own_, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
@@ -1039,7 +1040,7 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
             dk::copy_i32_from_mapped(tok_ + c_.t1_slot, t1_tok_, 1, own_);   // T1 from the MTP's round
             dk::copy_i32_from_mapped((int32_t*) t1p_, (const int32_t*) t1_prob_, 1, own_);   // its chance
             native_embed()->gather_dev(tok_, 2, emb_, own_);
-            cudaMemcpyAsync(emb_ + 2 * n_embd_, mask_x_, (size_t) (B - 2) * (size_t) n_embd_ * 4, cudaMemcpyDeviceToDevice, own_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(emb_ + 2 * n_embd_, mask_x_, (size_t) (B - 2) * (size_t) n_embd_ * 4, cudaMemcpyDeviceToDevice, own_));
         }
         block_seq(sess, staged ? emb_ : emb, h_mtp, own_);
         if (staged && head_ != nullptr) {   // the round's outputs: T1 and its chance first, then the drafts'
@@ -1052,19 +1053,19 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(own_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = "dmtp: begin capture";
         return false;
     }
     if (ce != cudaSuccess || cudaGraphInstantiate(&gexec_[(size_t) sess], graph, 0) != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = std::string("dmtp: draft capture: ") + cudaGetErrorString(ce);
         return false;
     }
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     // an explicit upload: the first launch's implicit one would run mid-round
-    cudaGraphUpload(gexec_[(size_t) sess], own_);
-    cudaStreamSynchronize(own_);
+    BASALT_GPU_CHECK(cudaGraphUpload(gexec_[(size_t) sess], own_));
+    BASALT_GPU_CHECK(cudaStreamSynchronize(own_));
     return true;
 }
 
@@ -1098,7 +1099,7 @@ bool DmtpDrafter::draft_core(int sess, const float* emb, const float* h_mtp, int
 }
 
 int DmtpDrafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
-    cudaStreamSynchronize(s);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
     if (case_dumped_) {   // the stream is synced: the case's rows are on the host
         case_write(case_at_pos_);
         case_dumped_ = false;

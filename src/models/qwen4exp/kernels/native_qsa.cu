@@ -23,6 +23,7 @@
 // SOFTWARE.
 
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/gpu/runtime.hpp"
 #include <cmath>
 #include <cstddef>
@@ -108,7 +109,7 @@ void native_qsa_rms_norm_weighted(const float* input, const float* gamma, float*
         throw std::invalid_argument("native QSA requires finite nonnegative epsilon");
     buffers(input, count * 4, gamma, std::size_t(n_cols) * 4, output, stream);
     if (n_cols < 1024)
-        norm<256><<<unsigned(n_rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
+        { norm<256><<<unsigned(n_rows), 256, 0, static_cast<cudaStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon); BASALT_GPU_CHECK_LAUNCH(); }
     else
         norm<1024><<<unsigned(n_rows), 1024, 0, static_cast<cudaStream_t>(stream)>>>(input, gamma, output, n_cols, epsilon);
     check_launch();

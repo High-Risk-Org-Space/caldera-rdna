@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "cpu_warm.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -195,8 +196,8 @@ bool warm_router(const std::vector<int8_t>& q, const std::vector<float>& sc, int
         basalt::core::device_copy(*rq, q.data(), q.size(), cudaMemcpyHostToDevice) != cudaSuccess ||
         basalt::core::device_copy(*rs, sc.data(), sc.size() * 4, cudaMemcpyHostToDevice) != cudaSuccess) {
         cudaGetLastError();
-        if (*rq) cudaFree(*rq);
-        if (*rs) cudaFree(*rs);
+        if (*rq) BASALT_GPU_CHECK_QUIET(cudaFree(*rq));
+        if (*rs) BASALT_GPU_CHECK_QUIET(cudaFree(*rs));
         *rq = nullptr;
         *rs = nullptr;
         return false;

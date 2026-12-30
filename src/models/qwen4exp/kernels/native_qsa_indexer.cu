@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "basalt/gpu/check.hpp"  // for the checked calls in the .inc body below
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/gpu/runtime.hpp"

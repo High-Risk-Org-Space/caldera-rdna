@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose one-column Q8_0 x q8_1 dot the exact rows repeat.
 #include "basalt/models/qwen4exp/kernels/q80_proxy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/head_proxy.cuh"
@@ -238,7 +239,7 @@ __global__ void q80_to_q40_kernel(const uint8_t* __restrict__ src, uint8_t* __re
 void q80_to_q40(const void* q80, void* q40, int64_t n_blocks, void* stream) {
     if (n_blocks <= 0) return;
     q80_to_q40_kernel<<<(unsigned) ((n_blocks + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
-        (const uint8_t*) q80, (uint8_t*) q40, (long long) n_blocks);
+        (const uint8_t*) q80, (uint8_t*) q40, (long long) n_blocks); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::kernels

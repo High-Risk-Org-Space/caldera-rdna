@@ -4,6 +4,7 @@
 // attn_chain_kernel.cuh's phase code) without their host sides.  Built WITHOUT fast math, like them.
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 #include <cstdlib>
 #ifdef MID_VARIANT
@@ -622,7 +623,7 @@ struct MidDev {
 MidDev g_mid[16];
 MidDev& mid_dev() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     static MidDev none;
     if (dev < 0 || dev >= 16) return none;
     return g_mid[dev];
@@ -676,9 +677,9 @@ void MID_FN(mid_chain_init)() {
     if (d.checked) return;
     d.checked = true;
     int dev = 0, optin = 0, sms = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     if (!hc_fused_supported() || sms < kMidMinCtas || optin < SMEM_MAX) {
         basalt::log::warn("basalt", "mid_chain: device not covered (%d SMs, %d B optin smem; need %d, %d): the unfused kernels run", sms, optin, kMidMinCtas, SMEM_MAX);
         return;
@@ -699,7 +700,7 @@ void MID_FN(mid_chain_init)() {
         MID_TRIPLES
 #undef X
     }
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     d.ok = ok && cudaGetLastError() == cudaSuccess;
     if (!d.ok) {
         basalt::log::error("basalt", "mid_chain: FATAL: kernel initialisation failed on a covered device (%s)", cudaGetErrorString(cudaGetLastError()));
@@ -768,7 +769,7 @@ void MID_FN(mid_chain)(const MidChainArgs& a, void* stream) {
     // consecutive launches of a graph alternate between two counter sets; the first zeroes both, the others clear the
     // set the next one uses once their predecessor has completed (see the kernel)
     p.par = (unsigned) (a.ord & 1);
-    if (a.ord == 0) cudaMemsetAsync(d.cnt, 0, (FLG0 + 2 * NFLG) * 4, (cudaStream_t) stream);
+    if (a.ord == 0) BASALT_GPU_CHECK(cudaMemsetAsync(d.cnt, 0, (FLG0 + 2 * NFLG) * 4, (cudaStream_t) stream));
     launch_pdl(mid_pick(a.T, a.type_q, a.type_z, a.type_o, a.stamps != nullptr), dim3(a.ctas > 0 ? a.ctas : d.ctas), dim3(CT), (size_t) SMEM_MAX, (cudaStream_t) stream, p);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {

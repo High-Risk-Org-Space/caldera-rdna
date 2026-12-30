@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/commands.cpp - the protocol commands that reach Flash-Next's tiers.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/qwen_forms.hpp"
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -142,43 +143,43 @@ Engine::~Engine() {
     ba_join();
     {
         const basalt::core::OnDevice on0(0);
-        if (adapt_stream != nullptr) (void) cudaStreamSynchronize(adapt_stream);
-        (void) cudaDeviceSynchronize();
-        for (cudaEvent_t event : loan_return_.events) cudaEventDestroy(event);
-        if (loan_return_.stream != nullptr) cudaStreamDestroy(loan_return_.stream);
-        if (adapt_ev != nullptr) { cudaEventDestroy(adapt_ev); adapt_ev = nullptr; }
-        if (p2p_ev != nullptr) { cudaEventDestroy(p2p_ev); p2p_ev = nullptr; }
-        if (adapt_stream != nullptr) { cudaStreamDestroy(adapt_stream); adapt_stream = nullptr; }
-        if (xq_pin != nullptr) { cudaFreeHost(xq_pin); xq_pin = nullptr; }
+        if (adapt_stream != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(adapt_stream));
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
+        for (cudaEvent_t event : loan_return_.events) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(event));
+        if (loan_return_.stream != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(loan_return_.stream));
+        if (adapt_ev != nullptr) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(adapt_ev)); adapt_ev = nullptr; }
+        if (p2p_ev != nullptr) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(p2p_ev)); p2p_ev = nullptr; }
+        if (adapt_stream != nullptr) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(adapt_stream)); adapt_stream = nullptr; }
+        if (xq_pin != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(xq_pin)); xq_pin = nullptr; }
     }
     for (auto& st : stages) {
         const basalt::core::OnDevice on(st->dev);
-        (void) cudaDeviceSynchronize();
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
     }
-    if (rows_host_ != nullptr) cudaFreeHost(rows_host_);   // after the streams: the copy into it is synchronous, but no stream may still read it
+    if (rows_host_ != nullptr) BASALT_GPU_CHECK_QUIET(cudaFreeHost(rows_host_));   // after the streams: the copy into it is synchronous, but no stream may still read it
     for (PfPart& p : pf_parts) {   // a read beside the decoding slots that ended with its own memory still held
         if (p.own == nullptr) continue;
         const basalt::core::OnDevice on(p.dev);
-        (void) cudaDeviceSynchronize();
-        cudaFree(p.own);
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
+        BASALT_GPU_CHECK_QUIET(cudaFree(p.own));
         p.own = nullptr;
         p.own_bytes = 0;
     }
     for (float* hh : hand_hosts)
-        if (hh != nullptr) cudaFreeHost(hh);
+        if (hh != nullptr) BASALT_GPU_CHECK_QUIET(cudaFreeHost(hh));
     hand_hosts.clear();
-    if (hb_host != nullptr) { cudaFreeHost(hb_host); hb_host = nullptr; }
+    if (hb_host != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(hb_host)); hb_host = nullptr; }
     if (d_hist != nullptr) {
         const basalt::core::OnDevice on_h(hist_dev >= 0 ? hist_dev : 0);
-        cudaFree(d_hist);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_hist));
         d_hist = nullptr;
-        if (d_hist_b != nullptr) cudaFree(d_hist_b);
+        if (d_hist_b != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(d_hist_b));
         d_hist_b = nullptr;
     }
     for (auto& [d, p] : fixed_res_d) {
         if (p == nullptr) continue;
         const basalt::core::OnDevice on(d);
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     fixed_res_d.clear();
 }

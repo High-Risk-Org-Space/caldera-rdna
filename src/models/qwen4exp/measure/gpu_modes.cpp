@@ -3,6 +3,7 @@
 // The three replay modes and the per-stage event names; the aliases at the top of each function stand for the values
 // the surrounding function provides.
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/gpu/check.hpp"
 #include "gpu_modes.hpp"
 
 #include "basalt/models/qwen4exp/decode/layer.hpp"      // Doorbell, stage_timing_*, is_qsa_layer
@@ -219,7 +220,7 @@ int run_gpu_modes(const GpuModeContext& c) {
         std::printf("  three sum slightly above it because each launch carries the driver's gap.\n");
         basalt::core::session_graphs_free(gr);
         basalt::core::doorbell_free(db);
-        cudaFree(d_next);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_next));
         return 0;
     }
 

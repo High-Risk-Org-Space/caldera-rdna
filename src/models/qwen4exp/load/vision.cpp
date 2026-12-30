@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "basalt/platform/memory.hpp"
@@ -208,7 +209,7 @@ int vision(Context& context) {
         basalt::vision::patchify(planar, sz, geo, patches);
         const bool warm = vis_enc.encode(patches, sz, out);
         vis_enc.detach();
-        cudaFree(tmp);
+        BASALT_GPU_CHECK_QUIET(cudaFree(tmp));
         if (!warm) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;

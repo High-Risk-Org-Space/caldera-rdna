@@ -1,4 +1,5 @@
 #include "basalt/core/prompt_stage.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../serve/admission.hpp"   // kSplitMinChunk
 #include "context.hpp"
@@ -361,7 +362,7 @@ int prompt_split(Context& context) {
                                                                    (err.empty() ? std::string("no memory") : err), true);
         err.clear();
         for (auto& x : pstages)
-            if (x->image != nullptr) { cudaFreeHost(x->image); x->image = nullptr; }
+            if (x->image != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(x->image)); x->image = nullptr; }
         stage_after.clear();
         pstages.clear();
         split_stages = 0;

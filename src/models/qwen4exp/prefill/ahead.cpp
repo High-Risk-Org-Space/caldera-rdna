@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -44,17 +45,17 @@ void Prefill::Run::Chunk::copy_ahead(int64_t L) {
     std::vector<int32_t>& slot_of = m.ahead_slot[b];
     std::fill(slot_of.begin(), slot_of.end(), -1);
     m.ahead_layer[b] = L;
-    cudaEventRecord(m.ahead_ev, m.cs);
-    cudaStreamWaitEvent(m.copy, m.ahead_ev, 0);
+    BASALT_GPU_CHECK(cudaEventRecord(m.ahead_ev, m.cs));
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.ahead_ev, 0));
     int k = 0;
     for (size_t i = 0; i < want.size() && k < ahead_n; ++i) {
         const int32_t e = want[i].second;
         const uint8_t* bl = m.src->blob(L, e);
         if (bl == nullptr) continue;
         const int sl = STAGE + b * ahead_n + k++;
-        if (m.stage_live[sl]) cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0);
-        cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy);
-        cudaEventRecord(m.copied[sl], m.copy);
+        if (m.stage_live[sl]) BASALT_GPU_CHECK(cudaStreamWaitEvent(m.copy, m.used[m.used_of[sl]], 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(m.stage_dev[sl], bl, (size_t) lay0.blob_size(L, e), cudaMemcpyHostToDevice, m.copy));
+        BASALT_GPU_CHECK(cudaEventRecord(m.copied[sl], m.copy));
         m.stage_live[sl] = true;
         slot_of[(size_t) e] = sl;
         ++owner.stats_.experts_streamed;

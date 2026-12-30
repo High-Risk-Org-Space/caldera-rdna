@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/diag.hpp"
@@ -101,7 +102,7 @@ void Verifier::apply_lazy() {
     lz_pending_ = false;
     const basalt::kernels::GdnCommitLayers la = commit_gdn_lazy_args();
     basalt::kernels::gdn_commit_lazy(la, commit_ctl_, la.n_layers, nullptr, 0, cm_, fin_blocks_);
-    cudaEventRecord(commit_done_, cm_);
+    BASALT_GPU_CHECK(cudaEventRecord(commit_done_, cm_));
     commit_pending_ = true;
 }
 
@@ -115,7 +116,7 @@ bool Verifier::commit_begun() const {
 
 void Verifier::order_after_commit(bool solo) {
     if (!solo) apply_lazy();
-    if (commit_pending_) cudaStreamWaitEvent(cs_, commit_done_, 0);
+    if (commit_pending_) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs_, commit_done_, 0));
 }
 
 // The commit on its own stream: the epoch's counters, the indexer and PLE commits, then the GDN items from `kCommitBlocks`
@@ -174,15 +175,15 @@ bool Verifier::capture_commit(std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cm_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         return false;
     }
     if (ce != cudaSuccess || !place_graph(exec_c, stale_c, graph, 0)) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = std::string("verify: commit capture: ") + cudaGetErrorString(ce);
         return false;
     }
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     return true;
 }
 
@@ -276,8 +277,8 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         }
         stage_commit(n_keep);
         // after the window that produced the rows, on the commit's own stream
-        if (!go_recorded) cudaEventRecord(ev_commit_go_, cs_);
-        cudaStreamWaitEvent(cm_, ev_commit_go_, 0);
+        if (!go_recorded) BASALT_GPU_CHECK(cudaEventRecord(ev_commit_go_, cs_));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cm_, ev_commit_go_, 0));
         decode_events().record(DecodeEvents::kCommitPre, cm_);
         const cudaError_t le = cudaGraphLaunch(commit_exec_[lazy_on() ? 1 : 0], cm_);
         decode_events().record(DecodeEvents::kCommitPost, cm_);
@@ -302,7 +303,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
         } else {
             const cudaError_t re = cudaEventRecord(commit_done_, cm_);
             if (re != cudaSuccess) { err = std::string("verify: commit event: ") + cudaGetErrorString(re); return false; }
-            (void) cudaStreamQuery(cm_);
+            BASALT_GPU_IGNORE(cudaStreamQuery(cm_), "polling/flush probe; not-ready is an expected result, not a failure");
             commit_pending_ = true;
             lz_pending_ = lazy_on();   // its later GDN layers: the next window, or apply_lazy
             if (gs_split_ && gs_live_) {
@@ -315,7 +316,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
                     err = std::string("verify: peer commit event: ") + cudaGetErrorString(cudaGetLastError());
                     return false;
                 } else {
-                    (void) cudaStreamQuery(dm_->ps);
+                    BASALT_GPU_IGNORE(cudaStreamQuery(dm_->ps), "polling/flush probe; not-ready is an expected result, not a failure");
                     gs_commit_pending_ = true;
                 }
             }

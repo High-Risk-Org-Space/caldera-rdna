@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/gdn_dec_hip.cu - single-CTA-per-value-head fused GDN decode recurrence for HIP.
 #include "basalt/models/qwen4exp/kernels/gdn_dec_hip.hpp"
+#include "basalt/gpu/check.hpp"
 
 #if defined(BASALT_BACKEND_HIP)
 #include "basalt/gpu/runtime.hpp"
@@ -297,10 +298,10 @@ void launch_nj(const DecRecArgs& a, int T, hipStream_t st) {
     const dim3 grid((unsigned) a.h_v);
     const dim3 block(512);
     switch (a.n_embd) {
-        case 2048: rec_fused_hip_kernel<MAXT, 8><<<grid, block, 0, st>>>(a, T); break;
-        case 2560: rec_fused_hip_kernel<MAXT, 10><<<grid, block, 0, st>>>(a, T); break;
-        case 3584: rec_fused_hip_kernel<MAXT, 14><<<grid, block, 0, st>>>(a, T); break;
-        case 4096: rec_fused_hip_kernel<MAXT, 16><<<grid, block, 0, st>>>(a, T); break;
+        case 2048: rec_fused_hip_kernel<MAXT, 8><<<grid, block, 0, st>>>(a, T); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 2560: rec_fused_hip_kernel<MAXT, 10><<<grid, block, 0, st>>>(a, T); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 3584: rec_fused_hip_kernel<MAXT, 14><<<grid, block, 0, st>>>(a, T); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 4096: rec_fused_hip_kernel<MAXT, 16><<<grid, block, 0, st>>>(a, T); BASALT_GPU_CHECK_LAUNCH(); break;
         default: break;
     }
 }
