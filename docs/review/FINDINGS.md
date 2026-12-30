@@ -126,6 +126,18 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    `elements()` returns 0 on a wrapping shape; llama_qwen3/qwen3_moe meta counts capped like qwen35.
 4. qwen4exp HIP cooperative-launch silent fallback → deadlock
    (`dec_moe_vram.cu:13`); MTP sentinel draft token; dflash2 negative-pos OOB.
+   Status 2026-12-31 (phase 3 stage 1): all three fixed in PR #20
+   (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/20) — checked
+   cooperative-launch query with loud refusal instead of the ordinary-launch
+   fallback, MTP step 0 / launched steps fail instead of returning the -1
+   sentinel (conditional skipped steps still truncate), dflash2
+   anchor/position refused before any device work in solo and batch drafts
+   (behind-committed-window stays eager-only). Proof: cpu-labelled
+   `qwen4exp_draft_step_checks_test` (19 checks) executing in HIP CI run
+   52849971088, cpu run 24/24 passed; registration 378 total 205 cpu/173 gpu
+   before, 379 total 206 cpu/173 gpu after. No AMD GPU in CI: gpu-labelled
+   tests compile/skip only, runtime-unproven; exact RX 9060 XT commands in
+   `docs/testing-amd.md`.
 5. PLE size-check integer wrap + modulo by unvalidated vocab (qwen4exp B). Status 2026-12-29
    (pack-bounds step 2): `PleTable::open`'s need/offset arithmetic is checked, pack-stated hash constants
    are validated (`ple_consts_error`: zero head vocab and offset+vocab wrapping uint32 refused at meta

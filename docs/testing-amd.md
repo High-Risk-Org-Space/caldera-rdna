@@ -255,3 +255,26 @@ on the peer device): with a peer GPU fitted, run a peer-mode session
 the peer stream drains (no hang) and no rows are written for the aborted
 share; there is no single-card runtime proof for that path. Until then
 #4/#6 are fixed-but-runtime-unproven, like groups A/B.
+
+## qwen4exp HIP trio (FINDINGS top-10 #4): runtime-unproven parts
+
+The cooperative-launch refusal, MTP sentinel and dflash2 anchor/position
+fixes are cpu/compile-proven in CI only (`qwen4exp_draft_step_checks_test`
+pins the host decisions; no device kernel, graph or draft ran). On the
+RX 9060 XT, after the configure/build above, the exact runtime checks are:
+
+```bash
+# host decisions rebuilt on this machine, plus the gpu-labelled suites that
+# exercise the cooperative VRAM-expert launch and the draft paths on device
+cmake --build build-hip --parallel --target qwen4exp_draft_step_checks_test \
+  qwen4exp_dflash2_vocab_test qwen4exp_dmtp_ops_test
+ctest --test-dir build-hip --output-on-failure -R '^(qwen4exp_draft_step_checks_test|qwen4exp_dflash2_vocab_test|qwen4exp_dmtp_ops_test)$'
+# then serve/generate one qwen4exp session with MTP and dflash2 drafting on
+# and confirm drafts arrive (no hang, no -1 draft token, no draft error);
+# a device/driver reporting cooperativeLaunch=0 must now refuse loudly with
+# "dec_moe_vram: cooperative launch unsupported or unproven" instead of hanging
+```
+
+Until that runs on the card, the trio is fixed-but-runtime-unproven: CI
+proves the refusal/failure decisions and HIP compilation, not that a real
+cooperative grid, MTP graph or dflash2 draft completes on AMD hardware.
