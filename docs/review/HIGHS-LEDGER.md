@@ -3,7 +3,7 @@
 Every High finding from the batch files (`docs/review/batch*/`), enumerated
 2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
 update the Status column and the counts; the total must always reconcile:
-open = theme 1 + 2 + 3 + 4 + 5 + 6 (41 = 10 + 4 + 4 + 23 after theme 2).
+open = theme 1 + 2 + 3 + 4 + 5 + 6 (31 = 4 + 4 + 23 after theme 3).
 
 Denominator note: the batch files contain **89** Highs. The FINDINGS.md
 batch table sums to 88 because it records batch 5c (models A) as 3 Highs;
@@ -19,9 +19,10 @@ the enumerated count, not the table sum.
 | Open at phase 4 start | 60 |
 | Open after theme 1 | 47 |
 | Open after theme 2 | 41 |
+| Open after theme 3 | 31 |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
-| Theme 3 — async lifetime | 10 |
+| Theme 3 — async lifetime | 10 (closed) |
 | Theme 4 — request-surface DoS leftovers | 4 |
 | Theme 5 — F-03 / named leftovers | 4 |
 | Theme 6 — fits no theme (listed individually below) | 23 (22 open; kernels-a F3 closed with theme 1) |
@@ -65,20 +66,20 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 | kernels-b F01 | architecture dispatch cached once for all devices (mixed gfx11+gfx12 silent no-op) | closed (phase 4 theme 2) |
 | kernels-b F02 | unguarded device index into fixed [64] static arrays | closed (phase 4 theme 2) |
 
-## Theme 3 — async lifetime (10)
+## Theme 3 — async lifetime (10, closed)
 
 | ID | Finding | Status |
 |---|---|---|
-| engine-core 16 | Host alias re-registration leaks reservations, corrupts accounting | open |
-| engine-core 17 | ConversationCache pooled allocator can terminate/corrupt on allocation failure | open |
-| engine-core 18 | PooledKv arithmetic and partial backing can desynchronize state | open |
-| engine-core 21 | POSIX DirectFile io_uring submit/wait/close not internally synchronized | open |
-| engine-core 24 | Stop-child global is racy; signal handler copies Child | open |
-| engine-core 26 | Windows overlapped fd registry has fd-reuse races | open |
-| engine-core 30 | Graph capture exception leaves stream capturing; shared done event races launches | open |
-| engine-core 31 | StagedCopy before init can loop forever or sync default stream | open |
-| native-parsing F-14 | Batch serve: stale tree_accepted pointer after SlotWin move; RoundArms key -1; decode_batch n<=0 | open |
-| models-b glm5next | async pageable-host copy from a local vector destroyed on return | open |
+| engine-core 16 | Host alias re-registration leaks reservations, corrupts accounting | closed (phase 4 theme 3) |
+| engine-core 17 | ConversationCache pooled allocator can terminate/corrupt on allocation failure | closed (phase 4 theme 3) |
+| engine-core 18 | PooledKv arithmetic and partial backing can desynchronize state | closed (phase 4 theme 3) |
+| engine-core 21 | POSIX DirectFile io_uring submit/wait/close not internally synchronized | closed (phase 4 theme 3) |
+| engine-core 24 | Stop-child global is racy; signal handler copies Child | closed (phase 4 theme 3) |
+| engine-core 26 | Windows overlapped fd registry has fd-reuse races | closed (phase 4 theme 3) |
+| engine-core 30 | Graph capture exception leaves stream capturing; shared done event races launches | closed (phase 4 theme 3) |
+| engine-core 31 | StagedCopy before init can loop forever or sync default stream | closed (phase 4 theme 3) |
+| native-parsing F-14 | Batch serve: stale tree_accepted pointer after SlotWin move; RoundArms key -1; decode_batch n<=0 | closed (phase 4 theme 3) |
+| models-b glm5next | async pageable-host copy from a local vector destroyed on return | closed (phase 4 theme 3) |
 
 ## Theme 4 — request-surface DoS leftovers (4)
 

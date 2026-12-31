@@ -46,10 +46,18 @@ using direct_file_detail::valid_workers;
 // Linux submits reads through io_uring in batches (no worker threads); other POSIX hosts and restricted Linux
 // environments where io_uring_setup is unavailable fall back to a pool of threads issuing blocking preads.
 struct DirectFile::Impl {
-    int fd = -1;
-    bool no_buffering = false;
-    bool writable = false;
+    // Lifecycle (theme 3): open/create/close are serialized by lifecycle_mu; submit/wait/wake
+    // check `state` under ring_mu (io_uring) or mu (thread pool) so a concurrent close quiesces
+    // the ring/pool before the fd is released and possibly reused. fd/flags are atomic because
+    // is_open()/bypasses_cache() read them from any thread.
+    enum class State { closed, opening, open, closing };
+    std::atomic<int> fd{-1};
+    std::atomic<bool> no_buffering{false};
+    std::atomic<bool> writable{false};
+    std::atomic<State> state{State::closed};
     std::atomic<uint64_t> size{0};
+    std::recursive_mutex lifecycle_mu;
+    std::mutex ring_mu;   // every io_uring ring operation (submit/wait/close) under this
     std::mutex mu;
     std::condition_variable cv_work, cv_done;
     std::deque<Pending> queue;
@@ -355,12 +363,18 @@ struct DirectFile::Impl {
     }
 
     void stop_pool() {
-        if (pool.empty()) return;
+        if (pool.empty()) {
+            std::lock_guard<std::mutex> lk(mu);
+            stop = true;
+            cv_done.notify_all();   // a waiter must not sleep through close
+            return;
+        }
         {
             std::lock_guard<std::mutex> lk(mu);
             stop = true;
         }
         cv_work.notify_all();
+        cv_done.notify_all();
         for (std::thread& t : pool) t.join();
         pool.clear();
         stop = false;
@@ -371,8 +385,10 @@ DirectFile::DirectFile() : impl_(new Impl) {}
 DirectFile::~DirectFile() { close(); delete impl_; }
 
 bool DirectFile::open(const std::string& path, std::string& err, int workers, bool mapped_elsewhere) {
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
     close();
-    if (!valid_workers(workers, err)) return false;
+    impl_->state.store(Impl::State::opening, std::memory_order_release);
+    if (!valid_workers(workers, err)) { impl_->state.store(Impl::State::closed); return false; }
     (void) mapped_elsewhere;   // a mapping of the file does not hold up O_DIRECT reads of it here
     impl_->no_buffering = true;
     impl_->writable = false;
@@ -386,6 +402,7 @@ bool DirectFile::open(const std::string& path, std::string& err, int workers, bo
     if (impl_->fd < 0) {
         impl_->no_buffering = false;
         err = "DirectFile: cannot open " + path + " (" + os_error_text((uint32_t) errno) + ")";
+        impl_->state.store(Impl::State::closed);
         return false;
     }
     return finish_open(path, err, workers);
@@ -402,8 +419,10 @@ bool DirectFile::create_rw_exclusive(const std::string& path, std::string& err, 
 // exclusive: O_EXCL instead of O_TRUNC, so a name collision fails instead of truncating a file this engine did
 // not create, and the file is unlinked at open so a killed engine leaves no scratch KV behind.
 bool DirectFile::create_rw_body(const std::string& path, std::string& err, int workers, bool exclusive) {
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
     close();
-    if (!valid_workers(workers, err)) return false;
+    impl_->state.store(Impl::State::opening, std::memory_order_release);
+    if (!valid_workers(workers, err)) { impl_->state.store(Impl::State::closed); return false; }
     impl_->no_buffering = true;
     const int flags = O_RDWR | O_CREAT | (exclusive ? O_EXCL : O_TRUNC) | O_CLOEXEC | O_DIRECT;
     impl_->fd = ::open(path.c_str(), flags, 0600);
@@ -414,6 +433,7 @@ bool DirectFile::create_rw_body(const std::string& path, std::string& err, int w
     if (impl_->fd < 0) {
         impl_->no_buffering = false;
         err = "DirectFile: cannot create " + path + " (" + os_error_text((uint32_t) errno) + ")";
+        impl_->state.store(Impl::State::closed);
         return false;
     }
     if (exclusive && ::unlink(path.c_str()) != 0) {
@@ -422,6 +442,7 @@ bool DirectFile::create_rw_body(const std::string& path, std::string& err, int w
         impl_->fd = -1;
         impl_->no_buffering = false;
         err = "DirectFile: cannot unlink " + path + " (" + os_error_text((uint32_t) e) + ")";
+        impl_->state.store(Impl::State::closed);
         return false;
     }
     impl_->writable = true;
@@ -433,7 +454,10 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
     if (fstat(impl_->fd, &st) != 0) { err = "DirectFile: cannot size " + path; close(); return false; }
     impl_->size.store((uint64_t) st.st_size, std::memory_order_release);
 #if defined(BASALT_HAS_IO_URING)
-    if (impl_->uring.init(512)) return true;
+    if (impl_->uring.init(512)) {
+        impl_->state.store(Impl::State::open, std::memory_order_release);
+        return true;
+    }
 #endif
     // one blocking read per thread: a drive serves random pages at its full rate only with a deep queue
     const int n = workers == 0 ? 256 : workers;
@@ -445,21 +469,47 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
         err = "DirectFile: cannot start issuing threads: " + std::string(e.what());
         return false;
     }
+    impl_->state.store(Impl::State::open, std::memory_order_release);
     return true;
 }
 
 void DirectFile::close() {
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
+    impl_->state.store(Impl::State::closing, std::memory_order_release);
 #if defined(BASALT_HAS_IO_URING)
-    impl_->uring.close_ring(impl_->no_buffering);
+    {   // wake a waiter polling outside ring_mu, or it sleeps on fds close is about to release
+        std::lock_guard<std::mutex> lk(impl_->uring.wake_mu);
+        if (impl_->uring.evfd >= 0) {
+            const uint64_t one = 1;
+            ssize_t r;
+            do { r = ::write(impl_->uring.evfd, &one, sizeof one); } while (r < 0 && errno == EINTR);
+            (void) r;
+        }
+    }
 #endif
+    {
+        // Quiesce the ring before the fd goes: a waiter polling outside ring_mu re-acquires it,
+        // sees the ring inactive, and returns; a submitter blocks, then is refused. Buffers of
+        // in-flight reads are only the caller's again once close_ring has drained the kernel.
+        std::lock_guard<std::mutex> ring(impl_->ring_mu);
+#if defined(BASALT_HAS_IO_URING)
+        impl_->uring.close_ring(impl_->no_buffering.load());
+#endif
+    }
     impl_->stop_pool();
-    if (impl_->fd >= 0) ::close(impl_->fd);
+    if (impl_->fd.load() >= 0) ::close(impl_->fd.load());
     impl_->fd = -1;
     impl_->no_buffering = false;
     impl_->writable = false;
     impl_->size.store(0, std::memory_order_release);
-    impl_->done.clear();
-    impl_->queue.clear();
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->done.clear();
+        impl_->queue.clear();
+        impl_->stop = false;
+    }
+    impl_->cv_done.notify_all();
+    impl_->state.store(Impl::State::closed, std::memory_order_release);
 }
 
 bool DirectFile::is_open() const { return impl_->fd >= 0; }
@@ -473,14 +523,23 @@ bool DirectFile::submit(uint64_t offset, void* buffer, uint32_t length, uint64_t
 
 size_t DirectFile::submit_batch(const ReadRequest* reqs, size_t count, std::string& err) {
     if (count == 0) return 0;
-    if (!is_open()) { err = "DirectFile: not open"; return 0; }
+    if (impl_->state.load(std::memory_order_acquire) != Impl::State::open) {
+        err = "DirectFile: not open";
+        return 0;
+    }
     if (reqs == nullptr) { err = "DirectFile: unaligned request"; return 0; }
     size_t accepted = 0;
     while (accepted < count && valid_request(reqs[accepted])) ++accepted;
     if (accepted < count) err = "DirectFile: unaligned request";
     if (accepted == 0) return 0;
 #if defined(BASALT_HAS_IO_URING)
-    if (impl_->uring.active) {
+    {
+        std::lock_guard<std::mutex> ring(impl_->ring_mu);
+        if (impl_->state.load(std::memory_order_acquire) != Impl::State::open) {
+            err = "DirectFile: not open";
+            return 0;
+        }
+        if (impl_->uring.active) {
         auto& u = impl_->uring;
         if (u.submit_error != 0) {
             err = "DirectFile: io_uring submission failed (" + os_error_text((uint32_t) u.submit_error) + ")";
@@ -498,13 +557,18 @@ size_t DirectFile::submit_batch(const ReadRequest* reqs, size_t count, std::stri
             u.reqs[id] = Impl::Uring::Req{reqs[i].offset, reqs[i].buffer, reqs[i].length, 0, reqs[i].tag};
             u.overflow.push_back(id);
         }
-        u.pump_overflow(impl_->fd);
+        u.pump_overflow(impl_->fd.load());
         u.submit_pending();
         return accepted;
+        }
     }
 #endif
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (impl_->state.load(std::memory_order_acquire) != Impl::State::open || impl_->stop) {
+            err = "DirectFile: not open";
+            return 0;
+        }
         for (size_t i = 0; i < accepted; ++i)
             impl_->queue.push_back(Pending{reqs[i].offset, reqs[i].buffer, reqs[i].length, reqs[i].tag});
     }
@@ -514,7 +578,8 @@ size_t DirectFile::submit_batch(const ReadRequest* reqs, size_t count, std::stri
 }
 
 bool DirectFile::write_all(uint64_t offset, const void* buffer, uint64_t length, std::string& err) {
-    if (!is_open()) { err = "DirectFile: not open"; return false; }
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
+    if (!is_open() || impl_->state.load() != Impl::State::open) { err = "DirectFile: not open"; return false; }
     if (!impl_->writable) { err = "DirectFile: not writable"; return false; }
     if (!valid_aligned_io(offset, buffer, length)) { err = "DirectFile: unaligned request"; return false; }
     errno = 0;
@@ -528,7 +593,8 @@ bool DirectFile::write_all(uint64_t offset, const void* buffer, uint64_t length,
 }
 
 bool DirectFile::read_all(uint64_t offset, void* buffer, uint64_t length, std::string& err) {
-    if (!is_open()) { err = "DirectFile: not open"; return false; }
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
+    if (!is_open() || impl_->state.load() != Impl::State::open) { err = "DirectFile: not open"; return false; }
     if (!valid_aligned_io(offset, buffer, length)) { err = "DirectFile: unaligned request"; return false; }
     errno = 0;
     if (!pread_all(impl_->fd, buffer, length, offset)) {
@@ -540,7 +606,8 @@ bool DirectFile::read_all(uint64_t offset, void* buffer, uint64_t length, std::s
 }
 
 bool DirectFile::truncate(uint64_t bytes, std::string& err) {
-    if (!is_open()) { err = "DirectFile: not open"; return false; }
+    std::lock_guard<std::recursive_mutex> life(impl_->lifecycle_mu);
+    if (!is_open() || impl_->state.load() != Impl::State::open) { err = "DirectFile: not open"; return false; }
     if (!impl_->writable) { err = "DirectFile: not writable"; return false; }
     if (::ftruncate(impl_->fd, (off_t) bytes) != 0) {
         err = "DirectFile: truncate failed (" + os_error_text((uint32_t) errno) + ")";
@@ -563,48 +630,62 @@ void DirectFile::wake() {
     }
 #endif
     std::lock_guard<std::mutex> lk(impl_->mu);
+    if (impl_->state.load(std::memory_order_acquire) != Impl::State::open) return;
     impl_->done.push_back(Completion{WAKE_TAG, 0, true});
     impl_->cv_done.notify_all();
 }
 
 int DirectFile::wait(Completion* out, int max, int timeout_ms) {
-    if (max <= 0 || !is_open()) return 0;
+    if (max <= 0 || out == nullptr) return 0;
 #if defined(BASALT_HAS_IO_URING)
-    if (impl_->uring.active) {
-        auto& u = impl_->uring;
-        using clock = std::chrono::steady_clock;
-        const auto deadline = clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
-        for (;;) {
-            u.reap_cqes(impl_->no_buffering, false);
-            u.pump_overflow(impl_->fd);
-            u.submit_pending();
-            if (u.ready.empty()) u.drain_evfd();
-            if (!u.ready.empty()) {
-                int n = 0;
-                while (n < max && !u.ready.empty()) {
-                    out[n++] = u.ready.front();
-                    u.ready.pop_front();
+    {
+        // Ring state is touched only under ring_mu; the blocking poll happens outside it so
+        // submitters and close are not held behind a wait (theme 3). After the poll the loop
+        // re-checks state: a close in between drained the ring and this returns 0.
+        std::unique_lock<std::mutex> ring(impl_->ring_mu);
+        if (impl_->uring.active) {
+            auto& u = impl_->uring;
+            using clock = std::chrono::steady_clock;
+            const auto deadline = clock::now() + std::chrono::milliseconds(std::max(0, timeout_ms));
+            for (;;) {
+                if (!u.active || impl_->state.load(std::memory_order_acquire) != Impl::State::open) return 0;
+                u.reap_cqes(impl_->no_buffering.load(), false);
+                u.pump_overflow(impl_->fd.load());
+                u.submit_pending();
+                if (u.ready.empty()) u.drain_evfd();
+                if (!u.ready.empty()) {
+                    int n = 0;
+                    while (n < max && !u.ready.empty()) {
+                        out[n++] = u.ready.front();
+                        u.ready.pop_front();
+                    }
+                    return n;
                 }
-                return n;
+                if (*u.cq_head != __atomic_load_n(u.cq_tail, __ATOMIC_ACQUIRE)) continue;
+                if (timeout_ms == 0) return 0;
+                int timeout = -1;
+                if (timeout_ms > 0) {
+                    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()).count();
+                    if (left <= 0) return 0;
+                    timeout = (int) std::min<int64_t>(left, INT_MAX);
+                }
+                struct pollfd pfds[2]{{u.ring_fd, POLLIN, 0}, {u.evfd, POLLIN, 0}};
+                ring.unlock();
+                const int r = ::poll(pfds, 2, timeout);
+                ring.lock();
+                if (r < 0 && errno != EINTR && errno != ENOMEM) return 0;
+                if (r == 0) return 0;
             }
-            if (*u.cq_head != __atomic_load_n(u.cq_tail, __ATOMIC_ACQUIRE)) continue;
-            if (timeout_ms == 0) return 0;
-            int timeout = -1;
-            if (timeout_ms > 0) {
-                const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()).count();
-                if (left <= 0) return 0;
-                timeout = (int) std::min<int64_t>(left, INT_MAX);
-            }
-            struct pollfd pfds[2]{{u.ring_fd, POLLIN, 0}, {u.evfd, POLLIN, 0}};
-            const int r = ::poll(pfds, 2, timeout);
-            if (r < 0 && errno != EINTR && errno != ENOMEM) return 0;
-            if (r == 0) return 0;
         }
     }
 #endif
     std::unique_lock<std::mutex> lk(impl_->mu);
+    if (impl_->state.load(std::memory_order_acquire) != Impl::State::open) return 0;
     if (impl_->done.empty() && timeout_ms != 0) {
-        auto ready = [&] { return !impl_->done.empty(); };
+        auto ready = [&] {
+            return !impl_->done.empty() || impl_->stop ||
+                   impl_->state.load(std::memory_order_acquire) != Impl::State::open;
+        };
         if (timeout_ms < 0) impl_->cv_done.wait(lk, ready);
         else impl_->cv_done.wait_for(lk, std::chrono::milliseconds(timeout_ms), ready);
     }

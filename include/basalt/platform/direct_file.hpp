@@ -8,6 +8,11 @@
 //
 // Contract of every read: offset, length and buffer address are multiples of `alignment()` (4096 here).
 // Reads past end of file return the bytes that exist; `Completion::bytes` says how many.
+//
+// Threading: `submit`/`submit_batch`/`wait`/`wake` may run concurrently with each other and with
+// `close` (POSIX backend): close quiesces in-flight reads before returning, so their buffers are
+// the caller's again only after close returns; a submit racing close is refused, a wait racing
+// close returns 0. `open`/`create_rw*`/`close` are serialized against each other.
 #pragma once
 
 #include <cstdint>

@@ -37,13 +37,15 @@ CapturedGraph& CapturedGraph::operator=(CapturedGraph&& o) noexcept {
 }
 
 void CapturedGraph::reset() {
+    // Destroy results are checked quietly: a failed destroy leaks the graph/event, and saying
+    // so beats discarding it (theme 3).
     // ORDER MATTERS: destroying a graph exec BLOCKS until the launch it is destroying has completed, so
     // destroying it before the event is harmless but destroying it after a spin that was supposed to observe
     // completion would silently become the thing that caused it.  A test that destroys the exec first can
     // wrongly conclude that captured graphs make a doorbell visible and direct launches do not.
-    if (exec_) { cudaGraphExecDestroy(exec_); exec_ = nullptr; }
-    if (graph_) { cudaGraphDestroy(graph_); graph_ = nullptr; }
-    if (done_) { cudaEventDestroy(done_); done_ = nullptr; }
+    if (exec_) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec_)); exec_ = nullptr; }
+    if (graph_) { BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph_)); graph_ = nullptr; }
+    if (done_) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(done_)); done_ = nullptr; }
     nodes_ = 0;
 }
 
@@ -76,6 +78,21 @@ bool CapturedGraph::end(void* stream, std::string& err) {
 }
 
 bool CapturedGraph::launch(void* stream, std::string& err) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return launch_locked(stream, err);
+}
+
+bool CapturedGraph::launch_and_wait(void* stream, int timeout_ms, std::string& err) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!launch_locked(stream, err)) return false;
+    if (!wait_locked(timeout_ms)) {
+        err = "launch: timed out waiting for the graph to complete";
+        return false;
+    }
+    return true;
+}
+
+bool CapturedGraph::launch_locked(void* stream, std::string& err) const {
     if (!exec_) { err = "launch: not recorded"; return false; }
     // replay only: a capture goes through begin/end with the launches of its body, never through here
     window_clock::Timer t(window_clock::Part::launch);
@@ -87,6 +104,11 @@ bool CapturedGraph::launch(void* stream, std::string& err) const {
 }
 
 bool CapturedGraph::wait_ms(int timeout_ms) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return wait_locked(timeout_ms);
+}
+
+bool CapturedGraph::wait_locked(int timeout_ms) const {
     if (!done_) return false;
     // A BOUNDED wait, and the bound is the point: an unbounded spin turns a protocol bug into a hung run, and
     // a hung run says nothing about which side is stuck.  `cudaEventQuery` is a QUERY - it does not block and
@@ -114,15 +136,33 @@ bool GraphRegistry::record(LayerType type, int n_tokens, const std::function<voi
 
     CapturedGraph g;
     if (!g.begin(stream_, err)) return false;
-    body();                                        // the caller launches into the captured stream
+    try {
+        body();                                    // the caller launches into the captured stream
+    } catch (const std::exception& e) {
+        // A throwing body must not leave the stream capturing (theme 3): abandon the capture,
+        // then report the failure through err like every other record failure.
+        cudaGraph_t junk = nullptr;
+        BASALT_GPU_CHECK_QUIET(cudaStreamEndCapture((cudaStream_t) stream_, &junk));
+        if (junk) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(junk));
+        (void) cudaGetLastError();
+        err = std::string("the capture body threw: ") + e.what();
+        return false;
+    } catch (...) {
+        cudaGraph_t junk = nullptr;
+        BASALT_GPU_CHECK_QUIET(cudaStreamEndCapture((cudaStream_t) stream_, &junk));
+        if (junk) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(junk));
+        (void) cudaGetLastError();
+        err = "the capture body threw";
+        return false;
+    }
     // The body must not have failed silently.  An error state left on the stream would make EndCapture
     // succeed with a broken graph, so it is checked and cleared first.
     const cudaError_t body_err = cudaGetLastError();
     if (body_err != cudaSuccess) {
         // Abandon the capture without instantiating anything.
         cudaGraph_t junk = nullptr;
-        BASALT_GPU_CHECK(cudaStreamEndCapture((cudaStream_t) stream_, &junk));
-        if (junk) cudaGraphDestroy(junk);
+        BASALT_GPU_CHECK_QUIET(cudaStreamEndCapture((cudaStream_t) stream_, &junk));
+        if (junk) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(junk));
         return fail(err, "the capture body left a CUDA error", body_err);
     }
     if (!g.end(stream_, err)) return false;
@@ -145,9 +185,7 @@ bool GraphRegistry::launch(LayerType type, int n_tokens, int timeout_ms, std::st
         err = buf;
         return false;
     }
-    if (!g->launch(stream_, err)) return false;
-    if (!g->wait_ms(timeout_ms)) { err = "launch: timed out waiting for the graph to complete"; return false; }
-    return true;
+    return g->launch_and_wait(stream_, timeout_ms, err);
 }
 
 }  // namespace basalt::core

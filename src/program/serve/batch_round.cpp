@@ -54,6 +54,46 @@ struct SlotWin {
     double win_ms = 0;
     bool have_parts = false;
     basalt::core::WindowParts parts{};
+    // d points into this SlotWin (win/out/history/tree_acc) and at the slot's sampling params.
+    // Any move must rebind the self-pointers or the split-pipeline worker writes the accepted
+    // count through a pointer into the moved-from window (theme 3, native-parsing F-14).
+    void rebind_self(const basalt::kernels::SamplerParams* sampling = nullptr) {
+        d.tokens = win.data();
+        if (reading || T <= 1) {
+            d.row_tokens = nullptr;
+            d.next_token = out.data();
+        } else {
+            d.row_tokens = out.data();
+            d.next_token = nullptr;
+        }
+        d.history = history.empty() ? nullptr : history.data();
+        if (d.tree_accepted != nullptr) d.tree_accepted = &tree_acc;
+        if (sampling != nullptr) d.sampling = sampling;
+    }
+    SlotWin() = default;
+    SlotWin(SlotWin&& o) noexcept
+        : T(o.T), from_sfx(o.from_sfx), from_grammar(o.from_grammar), n_neural(o.n_neural), match(o.match),
+          win(std::move(o.win)), out(std::move(o.out)), history(std::move(o.history)), round0(o.round0),
+          tw0(o.tw0), tw1(o.tw1), d(o.d), a(o.a), kept(o.kept), tree_acc(o.tree_acc), line(std::move(o.line)),
+          fin(o.fin), want(o.want), drafting(o.drafting), solo(o.solo), reading(o.reading), emitted(o.emitted),
+          confident(o.confident), win_ms(o.win_ms), have_parts(o.have_parts), parts(o.parts) {
+        for (size_t i = 0; i < std::size(chance); ++i) chance[i] = o.chance[i];
+        rebind_self();
+    }
+    SlotWin& operator=(SlotWin&& o) noexcept {
+        if (this == &o) return *this;
+        T = o.T; from_sfx = o.from_sfx; from_grammar = o.from_grammar; n_neural = o.n_neural; match = o.match;
+        win = std::move(o.win); out = std::move(o.out); history = std::move(o.history);
+        for (size_t i = 0; i < std::size(chance); ++i) chance[i] = o.chance[i];
+        round0 = o.round0; tw0 = o.tw0; tw1 = o.tw1; d = o.d; a = o.a; kept = o.kept; tree_acc = o.tree_acc;
+        line = std::move(o.line); fin = o.fin; want = o.want; drafting = o.drafting; solo = o.solo;
+        reading = o.reading; emitted = o.emitted; confident = o.confident; win_ms = o.win_ms;
+        have_parts = o.have_parts; parts = o.parts;
+        rebind_self();
+        return *this;
+    }
+    SlotWin(const SlotWin&) = delete;
+    SlotWin& operator=(const SlotWin&) = delete;
 };
 
 // The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
@@ -554,19 +594,8 @@ struct SplitPipeJob {
     basalt::model::Result res{};
 };
 
-void rebind_win_ptrs(SlotWin& w) {
-    w.d.tokens = w.win.data();
-    if (w.reading) {
-        w.d.row_tokens = nullptr;
-        w.d.next_token = &w.out[(size_t) w.T - 1];
-    } else if (w.T > 1) {
-        w.d.row_tokens = w.out.data();
-        w.d.next_token = nullptr;
-    } else {
-        w.d.row_tokens = nullptr;
-        w.d.next_token = w.out.data();
-    }
-    w.d.history = w.history.empty() ? nullptr : w.history.data();
+void rebind_win_ptrs(SlotWin& w, const basalt::kernels::SamplerParams* sampling = nullptr) {
+    w.rebind_self(sampling);
 }
 
 }  // namespace
@@ -843,7 +872,7 @@ bool Runtime::batch_round() {
             job->ss.push_back(&slot_session(slots_in[i]));
         }
         for (size_t k = 0; k < job->wins.size(); ++k) {
-            rebind_win_ptrs(job->wins[k]);
+            rebind_win_ptrs(job->wins[k], &slot_sampling[(size_t) job->slots[k]]);
             job->rq.push_back(job->wins[k].d);
         }
         return job;

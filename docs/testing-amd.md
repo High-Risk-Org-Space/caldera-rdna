@@ -29,6 +29,9 @@ cmake --build build-hip --parallel
 ctest --test-dir build-hip -N            # what is registered (total)
 ctest --test-dir build-hip -L cpu --output-on-failure
 ctest --test-dir build-hip -L gpu --output-on-failure
+# Phase 4 theme 3 runtime proof (async lifetime): graph capture/launch,
+# staged copies and glm5next pageable uploads need a real card.
+ctest --test-dir build-hip -R '^(async_lifetime_test|glm5next_forward|glm5next_model_load)$' --output-on-failure
 ```
 
 For another card, replace `gfx1200` with its target (`gfx1201` RX 9070 XT,
@@ -52,6 +55,9 @@ cmake -S . -B build-hip -G Ninja `
 cmake --build build-hip --parallel
 ctest --test-dir build-hip -L cpu --output-on-failure
 ctest --test-dir build-hip -L gpu --output-on-failure
+# Phase 4 theme 3 Windows halves: host-alias re-registration and the
+# overlapped-fd registry only compile/run here.
+ctest --test-dir build-hip -R '^(async_lifetime_test|direct_file_async_test)$' --output-on-failure
 ```
 
 ## Skip semantics (one convention)

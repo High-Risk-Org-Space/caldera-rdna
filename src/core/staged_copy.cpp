@@ -22,16 +22,16 @@ void StagedCopy::release() {
     }
     if (src_dev_ >= 0) {
         const OnDevice on(src_dev_);
-        if (src_stream_ != nullptr) cudaStreamDestroy(src_stream_);
-        for (cudaEvent_t& e : d2h_) { if (e != nullptr) cudaEventDestroy(e); e = nullptr; }
+        if (src_stream_ != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(src_stream_));
+        for (cudaEvent_t& e : d2h_) { if (e != nullptr) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e)); e = nullptr; }
     }
     if (dst_dev_ >= 0) {
         const OnDevice on(dst_dev_);
-        if (dst_stream_ != nullptr) cudaStreamDestroy(dst_stream_);
-        for (cudaEvent_t& e : h2d_) { if (e != nullptr) cudaEventDestroy(e); e = nullptr; }
+        if (dst_stream_ != nullptr) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(dst_stream_));
+        for (cudaEvent_t& e : h2d_) { if (e != nullptr) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e)); e = nullptr; }
     }
     for (int b = 0; b < kBufs; ++b) {
-        if (buf_[b] != nullptr) cudaFreeHost(buf_[b]);
+        if (buf_[b] != nullptr) BASALT_GPU_CHECK_QUIET(cudaFreeHost(buf_[b]));
         buf_[b] = nullptr;
         live_[b] = false;
     }
@@ -43,10 +43,14 @@ void StagedCopy::release() {
 
 bool StagedCopy::init(int src_dev, int dst_dev, size_t piece_bytes, std::string& err) {
     release();
+    if (src_dev < 0 || dst_dev < 0 || piece_bytes == 0) {
+        err = "a staged copy between two cards: it needs two devices and a positive piece size";
+        return false;
+    }
     src_dev_ = src_dev;
     dst_dev_ = dst_dev;
     piece_ = piece_bytes;
-    bool ok = piece_ > 0;
+    bool ok = true;
     for (int b = 0; ok && b < kBufs; ++b) ok = host_alloc((void**) &buf_[b], piece_, cudaHostAllocPortable) == cudaSuccess;
     {
         const OnDevice on(src_dev_);
@@ -78,7 +82,23 @@ bool is_host(const void* p) {
 }
 }  // namespace
 
+namespace {
+// Before init (or after a failed init) piece_ is 0 and the streams are null: copy would loop
+// forever on zero-length pieces and wait would synchronize the default stream (theme 3).
+bool staged_ready(const StagedCopy& sc, std::string& err) {
+    if (sc.ready()) return true;
+    err = "a staged copy between two cards: it was never initialized";
+    return false;
+}
+}  // namespace
+
 bool StagedCopy::copy(void* dst, const void* src, uint64_t bytes, std::string& err) {
+    if (bytes == 0) return true;
+    if (!staged_ready(*this, err)) return false;
+    if (dst == nullptr || src == nullptr) {
+        err = "a staged copy between two cards: a null endpoint";
+        return false;
+    }
     // pinned host memory on one side: one copy over that card's link, ordered on the destination stream
     if (bytes > 0 && (is_host(src) || is_host(dst))) {
         bool ok = true;
@@ -135,6 +155,12 @@ bool StagedCopy::copy_rows(void* dst, const void* src, size_t width, size_t rows
 bool StagedCopy::copy_2d(void* dst, size_t dst_pitch, const void* src, size_t src_pitch, size_t width, size_t rows,
                          std::string& err) {
     if (rows == 0 || width == 0) return true;
+    if (!staged_ready(*this, err)) return false;
+    if (dst == nullptr || src == nullptr || dst_pitch < width || src_pitch < width ||
+        rows > ~size_t(0) / dst_pitch || rows > ~size_t(0) / src_pitch || width > ~size_t(0) / rows) {
+        err = "a staged copy between two cards: a null endpoint or a pitch smaller than its rows";
+        return false;
+    }
     if (dst_pitch == width && src_pitch == width) return copy(dst, src, (uint64_t) width * rows, err);
     if (is_host(src) || is_host(dst)) {
         bool ok = true;
@@ -200,6 +226,7 @@ bool StagedCopy::copy_2d(void* dst, size_t dst_pitch, const void* src, size_t sr
 }
 
 bool StagedCopy::wait(std::string& err) {
+    if (!staged_ready(*this, err)) return false;
     const OnDevice on(dst_dev_);
     if (cudaStreamSynchronize(dst_stream_) != cudaSuccess) {
         err = std::string("a staged copy between two cards: ") + cudaGetErrorString(cudaGetLastError());

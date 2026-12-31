@@ -31,6 +31,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -61,8 +62,14 @@ public:
     /// to be replayed happily forever.
     bool end(void* stream, std::string& err);
 
-    /// Replay.  Does not synchronise.
+    /// Replay.  Does not synchronise. Serialized against other launches/waits of this graph:
+    /// the shared completion event is re-recorded by each launch, so concurrent launches
+    /// would otherwise let one wait observe another launch's event (theme 3).
     bool launch(void* stream, std::string& err) const;
+
+    /// Launch and wait for that launch as one serialized unit, so the wait cannot be
+    /// satisfied (or timed out) by another thread's launch of the same graph.
+    bool launch_and_wait(void* stream, int timeout_ms, std::string& err) const;
 
     /// The host loop's wait: poll `done_` until it completes or `timeout_ms` elapses.  Returns false on
     /// timeout, which the caller must treat as a hang and not as "probably fine".  See NOTE 1 above for why
@@ -77,6 +84,9 @@ public:
 
 private:
     void reset();
+    bool launch_locked(void* stream, std::string& err) const;
+    bool wait_locked(int timeout_ms) const;
+    mutable std::mutex mu_;   // serializes launch/wait over the shared done_ event
     cudaGraph_t graph_ = nullptr;
     cudaGraphExec_t exec_ = nullptr;
     cudaEvent_t done_ = nullptr;

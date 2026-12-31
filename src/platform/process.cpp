@@ -246,6 +246,7 @@ bool spawn_piped(const std::vector<std::string>& argv, const std::string& stderr
         return false;
     }
     if (pid == 0) {
+        (void) setpgid(0, 0);   // its own process group: child_terminate reaches its children too
         auto wire = [](int src, int dst) {
             if (src == dst) (void) fcntl(dst, F_SETFD, 0);
             else (void) dup2(src, dst);
@@ -257,6 +258,7 @@ bool spawn_piped(const std::vector<std::string>& argv, const std::string& stderr
         execv(store[0].c_str(), av.data());
         _exit(127);
     }
+    (void) setpgid(pid, pid);   // race with the child's own setpgid: either one wins, both mean the same group
     close(in[0]);
     close(outp[1]);
     close(lf);
@@ -382,7 +384,13 @@ void child_terminate(Child& c) {
 #if defined(_WIN32)
     if (c.handle != nullptr) (void) TerminateProcess((HANDLE) c.handle, 1);
 #else
-    if (c.id > 0) (void) kill((pid_t) c.id, SIGTERM);
+    if (c.id > 0) {
+        // Children this process spawns lead their own process group, so the group signal reaches
+        // grandchildren a lone pid signal would leave running. A child that is not a group
+        // leader (not spawned here) gets the plain pid signal.
+        if (getpgid((pid_t) c.id) == (pid_t) c.id) (void) kill(-(pid_t) c.id, SIGTERM);
+        else (void) kill((pid_t) c.id, SIGTERM);
+    }
 #endif
 }
 
@@ -404,17 +412,38 @@ void child_close(Child& c) {
 }
 
 namespace {
-Child g_stop_child;   // the child a stop signal ends: the run's engine, while it is running
+// The child a stop signal ends: the run's engine, while it is running. Atomics only (theme 3):
+// the handler must never copy a Child another thread is halfway through assigning, and it may
+// only use async-signal-safe operations (atomic loads, getpgid, kill, _exit).
+std::atomic<int64_t> g_stop_id{-1};
+std::atomic<void*> g_stop_handle{nullptr};
+static_assert(std::atomic<int64_t>::is_always_lock_free && std::atomic<void*>::is_always_lock_free,
+              "the stop-child state must be lock-free for the signal handler");
 
 void on_stop_signal(int) noexcept {
-    if (g_stop_child.id > 0 || g_stop_child.handle != nullptr) child_terminate(g_stop_child);
+    const int64_t id = g_stop_id.load(std::memory_order_acquire);
+#if defined(_WIN32)
+    if (void* h = g_stop_handle.load(std::memory_order_acquire); id > 0 && h != nullptr)
+        (void) TerminateProcess((HANDLE) h, 1);
+#else
+    if (id > 0) {
+        if (getpgid((pid_t) id) == (pid_t) id) (void) kill(-(pid_t) id, SIGTERM);
+        else (void) kill((pid_t) id, SIGTERM);
+    }
+#endif
     // The child has been told; this process does not wait for it to finish writing.
     hard_exit(130);
 }
 }  // namespace
 
-void set_stop_child(const Child& c) { g_stop_child = c; }
-void clear_stop_child() { g_stop_child = Child{}; }
+void set_stop_child(const Child& c) {
+    g_stop_handle.store(c.handle, std::memory_order_relaxed);
+    g_stop_id.store(c.id, std::memory_order_release);   // id last: the handler keys off it
+}
+void clear_stop_child() {
+    g_stop_id.store(-1, std::memory_order_release);   // id first: no signal finds a stale child
+    g_stop_handle.store(nullptr, std::memory_order_relaxed);
+}
 
 void install_child_stop_signals() {
     (void) std::signal(SIGINT, on_stop_signal);
@@ -683,7 +712,12 @@ int spawn_and_wait(const std::vector<std::string>& argv) {
     std::vector<std::string> args = argv;
     std::vector<char*> av = c_argv(args);
     pid_t pid = -1;
-    const int e = posix_spawnp(&pid, args[0].c_str(), nullptr, nullptr, av.data(), environ);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);   // own group, as spawn_piped: terminate reaches grandchildren
+    const int e = posix_spawnp(&pid, args[0].c_str(), nullptr, &attr, av.data(), environ);
+    posix_spawnattr_destroy(&attr);
     if (e != 0) { errno = e; return -1; }
     Child c;
     c.id = (int64_t) pid;
