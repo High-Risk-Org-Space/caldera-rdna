@@ -6,6 +6,7 @@
 //   5. latent_combine at width = 1536, k = 10
 
 #include "basalt/kernels/router.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "kernel_test.hpp"
 
@@ -77,7 +78,7 @@ void test_sdsa_32_heads() {
     sdsa_attend(d_q, heads * kSdsaHeadDim, d_pos, d_sel, rows, heads, top_k, scale, cache, max_keys, d_scr,
                 d_out_attend, nullptr);
     sdsa_attend_rows(d_q, heads * kSdsaHeadDim, d_pos, d_sel, rows, heads, top_k, scale, cache, d_out_rows, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
     auto out_a = host(d_out_attend, (size_t) rows * heads * kSdsaHeadDim);
     auto out_r = host(d_out_rows, (size_t) rows * heads * kSdsaHeadDim);
@@ -145,7 +146,7 @@ void test_sdsa_32_heads() {
     uint8_t* d_q8 = zeros<uint8_t>(q8_bytes);
     sdsa_attend_q8_1(d_q, heads * kSdsaHeadDim, d_pos, d_sel, rows, heads, top_k, scale, cache, max_keys, d_scr,
                      d_q8, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     auto q8_h = host(d_q8, q8_bytes);
     bool nonzero = false;
     for (uint8_t b : q8_h) {
@@ -153,16 +154,16 @@ void test_sdsa_32_heads() {
     }
     expect(nonzero, "sdsa_attend_q8_1 32 heads nonzero");
 
-    cudaFree(d_kv_in);
-    cudaFree(d_wpos);
-    cudaFree(d_kv);
-    cudaFree(d_q);
-    cudaFree(d_pos);
-    cudaFree(d_sel);
-    cudaFree(d_out_attend);
-    cudaFree(d_out_rows);
-    cudaFree(d_scr);
-    cudaFree(d_q8);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kv_in));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_wpos));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kv));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_q));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_sel));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out_attend));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out_rows));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scr));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_q8));
 }
 
 void test_stream_step_5632() {
@@ -186,7 +187,7 @@ void test_stream_step_5632() {
             rd.norm = d_nw;
             rd.out = d_out;
             stream_step(d_st, d_up, d_up2, d_wl, d_rl, mf, &rd, 1, eps, R, W, nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
             auto out_gpu = host(d_out, (size_t) R * W);
             double max_err = 0.0;
@@ -214,14 +215,14 @@ void test_stream_step_5632() {
             std::printf("stream_step W=%d R=%d max_err=%.6e\n", W, R, max_err);
             expect(max_err < 1e-4, W == 5632 ? "stream_step W=5632 parity" : "stream_step W=3072 parity");
 
-            cudaFree(d_st);
-            cudaFree(d_up);
-            cudaFree(d_up2);
-            cudaFree(d_wl);
-            cudaFree(d_rl);
-            cudaFree(d_lg);
-            cudaFree(d_nw);
-            cudaFree(d_out);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_st));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_up));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_up2));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_wl));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_rl));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_lg));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_nw));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
         }
     }
 }
@@ -255,7 +256,7 @@ void test_gdp_decay_lower_bound() {
         float* d_alog = dev(a_log);
         float* d_dt = dev(dt_bias);
         gdp_prep(d_conv, d_ab, ab_cols, d_alog, d_dt, rows, s, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         auto ab_out = host(d_ab, (size_t) rows * ab_cols);
 
         for (int r = 0; r < rows; ++r) {
@@ -269,10 +270,10 @@ void test_gdp_decay_lower_bound() {
                        bound < -1e10f ? "gdp_prep unbounded decay" : "gdp_prep clamped decay");
             }
         }
-        cudaFree(d_conv);
-        cudaFree(d_ab);
-        cudaFree(d_alog);
-        cudaFree(d_dt);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_conv));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ab));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_alog));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_dt));
     }
 }
 
@@ -308,7 +309,7 @@ void test_router_bias_space() {
         // 1. Score-space (default): expert 0 MUST be selected
         ra.bias_in_logit_space = false;
         basalt::kernels::router_select(d_logits, d_bias, n_tokens, ra, d_ids, d_w, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         auto ids_score = host(d_ids, (size_t) n_tokens * k);
         bool has_0_score = std::find(ids_score.begin(), ids_score.begin() + k, 0) != ids_score.begin() + k;
         expect(has_0_score, "router score-space selects expert 0");
@@ -316,7 +317,7 @@ void test_router_bias_space() {
         // 2. Logit-space: expert 0 MUST NOT be selected; experts 1..10 selected
         ra.bias_in_logit_space = true;
         basalt::kernels::router_select(d_logits, d_bias, n_tokens, ra, d_ids, d_w, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         auto ids_logit = host(d_ids, (size_t) n_tokens * k);
         auto w_logit = host(d_w, (size_t) n_tokens * k);
         bool has_0_logit = std::find(ids_logit.begin(), ids_logit.begin() + k, 0) != ids_logit.begin() + k;
@@ -330,10 +331,10 @@ void test_router_bias_space() {
             expect(std::abs(w_logit[i] - expected_w) < 1e-5f, "router logit-space weight uses unbiased score");
         }
 
-        cudaFree(d_logits);
-        cudaFree(d_bias);
-        cudaFree(d_ids);
-        cudaFree(d_w);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_logits));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_bias));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ids));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
     }
 }
 
@@ -347,7 +348,7 @@ void test_latent_combine_1536() {
     float *d_e = dev(e), *d_w = dev(w), *d_norm = dev(norm);
     float* d_out = zeros<float>((size_t) rows * width);
     latent_combine(d_e, d_w, rows, k, width, d_norm, eps, d_out, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
     auto out_gpu = host(d_out, (size_t) rows * width);
     double max_err = 0.0;
@@ -371,10 +372,10 @@ void test_latent_combine_1536() {
     std::printf("latent_combine width=1536 max_err=%.6e\n", max_err);
     expect(max_err < 1e-5, "latent_combine width=1536 parity");
 
-    cudaFree(d_e);
-    cudaFree(d_w);
-    cudaFree(d_norm);
-    cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_e));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_norm));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
 }
 
 }  // namespace

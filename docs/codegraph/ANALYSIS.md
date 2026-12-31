@@ -4,7 +4,7 @@ Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25412 function definitions in 2071 source
 files; 37064 call edges resolved to a single definition,
-52036 ambiguous, 56537 external or
+52036 ambiguous, 56612 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8015 are test functions.
 
@@ -29,7 +29,7 @@ can appear twice.
 | `engine/kernels` | 2267 | 127 | 1560 | 5419 | 0 |
 | `tools/convert` | 1459 | 76 | 1552 | 6231 | 750 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
-| `tests/models` | 1148 | 150 | 55 | 3871 | 1148 |
+| `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
 | `engine/core` | 1114 | 81 | 1020 | 983 | 0 |
 | `engine/program` | 961 | 73 | 1550 | 1312 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1795 | 167 |
@@ -208,8 +208,8 @@ Non-test functions per risk tag, with examples:
 | subprocess | 44 | `scripts/ci_serve_tests.py:60`; `serve/config.py:33`; `serve/engine/lifeline.py:88`; `serve/engine/lifeline.py:130`; `serve/engine/lifeline.py:137` |
 | network | 99 | `serve/api/documents.py:99`; `serve/api/documents.py:180`; `serve/engine/image_source.py:163`; `serve/engine/image_source.py:190`; `serve/engine/image_source.py:335` |
 | auth | 29 | `serve/config.py:196`; `serve/config.py:633`; `serve/handler.py:305`; `serve/handler.py:381`; `serve/handler.py:482` |
-| parser | 338 | `include/basalt/artifact/gguf_reader.hpp:542`; `include/basalt/model/adapter.hpp:257`; `include/basalt/model/batch_driver.hpp:68`; `scripts/check_gpu_calls.py:173`; `serve/api/audio.py:72` |
-| filesystem | 420 | `include/basalt/artifact/gguf_reader.hpp:501`; `include/basalt/artifact/gguf_split.hpp:21`; `include/basalt/core/conversation_prefault.hpp:38`; `include/basalt/core/conversation_prefault.hpp:90`; `scripts/check_gpu_calls.py:139` |
+| parser | 338 | `include/basalt/artifact/gguf_reader.hpp:542`; `include/basalt/model/adapter.hpp:257`; `include/basalt/model/batch_driver.hpp:68`; `scripts/check_gpu_calls.py:172`; `serve/api/audio.py:72` |
+| filesystem | 420 | `include/basalt/artifact/gguf_reader.hpp:501`; `include/basalt/artifact/gguf_split.hpp:21`; `include/basalt/core/conversation_prefault.hpp:38`; `include/basalt/core/conversation_prefault.hpp:90`; `scripts/check_gpu_calls.py:138` |
 
 The shell-execution and auth findings in `SECURITY-REVIEW.md` live in the
 `subprocess`/`auth` sets above (`serve/service.py` `before_load` hook;
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56537) are dominated by
+External/unresolved edges (56612) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

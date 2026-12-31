@@ -4,6 +4,7 @@
 // shared products q*g / k*g, the ascending dot(q,k), the fmaf update), so agreement is exact up to fmaf contraction.
 // Two steps in sequence, so a carry of the state into a second step is checked too. Random inputs from a fixed seed.
 #include "models/glm5next/kernels/kda.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -115,17 +116,17 @@ int main() {
             for (size_t i = 0; i < n_q; ++i) { sq[i] = q[step * n_q + i]; sk[i] = k[step * n_q + i]; sg[i] = g[step * n_q + i]; }
             for (size_t i = 0; i < n_v; ++i) sv[i] = v[step * n_v + i];
             for (int h = 0; h < kHeads; ++h) sb[h] = beta[step * kHeads + h];
-            cudaMemcpy(d_state, state.data(), n_state * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(d_q, sq.data(), n_q * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(d_k, sk.data(), n_q * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(d_v, sv.data(), n_v * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(d_g, sg.data(), n_q * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(d_beta, sb.data(), kHeads * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(d_state, state.data(), n_state * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(d_q, sq.data(), n_q * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(d_k, sk.data(), n_q * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(d_v, sv.data(), n_v * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(d_g, sg.data(), n_q * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(d_beta, sb.data(), kHeads * 4, cudaMemcpyHostToDevice));
             basalt::models::glm5next::kda_step(d_state, d_q, d_k, d_v, d_g, d_beta, d_out, kHeads, kDk, kDv, 0);
             check(cudaGetLastError() == cudaSuccess, "kernel launches");
             check(cudaDeviceSynchronize() == cudaSuccess, "kernel runs");
-            cudaMemcpy(out_gpu.data(), d_out, n_v * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(state.data(), d_state, n_state * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(out_gpu.data(), d_out, n_v * 4, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(state.data(), d_state, n_state * 4, cudaMemcpyDeviceToHost));
             oracle_step(state_cpu, sq, sk, sv, sg, sb, out_cpu, kHeads, kDk, kDv);
             for (size_t i = 0; i < n_v; ++i) worst = std::fmax(worst, std::fabs(out_gpu[i] - out_cpu[i]));
             for (size_t i = 0; i < n_state; ++i) worst = std::fmax(worst, std::fabs(state[i] - state_cpu[i]));
@@ -140,7 +141,7 @@ int main() {
         check(worst < 1e-4f, what);
         check(std::isfinite(worst), "no NaN/Inf");
 
-        cudaFree(d_state); cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_g); cudaFree(d_beta); cudaFree(d_out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_state)); BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_k)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v)); BASALT_GPU_CHECK_QUIET(cudaFree(d_g)); BASALT_GPU_CHECK_QUIET(cudaFree(d_beta)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     }
     if (g_failures != 0) {
         std::printf("KDA PARITY: %d FAILURES\n", g_failures);

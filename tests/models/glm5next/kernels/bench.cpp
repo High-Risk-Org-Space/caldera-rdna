@@ -6,6 +6,7 @@
 // Not a correctness test - the *_parity binaries are that - but the two run from the same fixtures, so a kernel that
 // gets slower between two builds shows up next to the number that says it still answers the same.
 #include "models/glm5next/kernels/cell_expand.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/glm5next/kernels/expert_sum.hpp"
 #include "models/glm5next/kernels/head_transpose.hpp"
 #include "models/glm5next/kernels/idx_score.hpp"
@@ -53,14 +54,14 @@ double microseconds_per_call(const std::function<void()>& f, int iters) {
         std::printf("FAIL: events: %s\n", cudaGetErrorString(ev));
         std::exit(1);
     }
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < iters; ++i) f();
-    cudaEventRecord(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
     const cudaError_t done = cudaEventSynchronize(b);
     float ms = 0.f;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     if (done != cudaSuccess) {
         std::printf("FAIL: the timed calls run: %s\n", cudaGetErrorString(done));
         std::exit(1);
@@ -117,7 +118,7 @@ int main() {
             [&] { g::kda_step(s, q, k, v, gg, b, o, kHeads, kHd, kHd, 0); }, kIters);
         report("kda_step", "64x128x128, 1 tok", us,
                (2.0 * state + 4.0 * kC + kHeads) * 4.0);
-        cudaFree(s); cudaFree(q); cudaFree(k); cudaFree(v); cudaFree(gg); cudaFree(b); cudaFree(o);
+        BASALT_GPU_CHECK_QUIET(cudaFree(s)); BASALT_GPU_CHECK_QUIET(cudaFree(q)); BASALT_GPU_CHECK_QUIET(cudaFree(k)); BASALT_GPU_CHECK_QUIET(cudaFree(v)); BASALT_GPU_CHECK_QUIET(cudaFree(gg)); BASALT_GPU_CHECK_QUIET(cudaFree(b)); BASALT_GPU_CHECK_QUIET(cudaFree(o));
     }
 
     // --- kda_scan: a prompt window's 256 tokens of the recurrence in one launch
@@ -125,12 +126,12 @@ int main() {
         constexpr int kRows = 256;
         const size_t state = (size_t) kHeads * kHd * kHd, front = 4 * (size_t) kC + 2 * kHeads;
         float *s = d_alloc(state * 4), *fr = d_alloc(kRows * front * 4), *o = d_alloc((size_t) kRows * kC * 4);
-        cudaMemset(s, 0, state * 4);
-        cudaMemset(fr, 0, kRows * front * 4);
+        BASALT_GPU_CHECK(cudaMemset(s, 0, state * 4));
+        BASALT_GPU_CHECK(cudaMemset(fr, 0, kRows * front * 4));
         const double us = microseconds_per_call(
             [&] { g::kda_scan(s, fr, o, kRows, kHeads, kHd, kHd, 0); }, kItersBig);
         report("kda_scan", "64x128x128, 256 tok", us, (2.0 * state + kRows * (front + kC)) * 4.0);
-        cudaFree(s); cudaFree(fr); cudaFree(o);
+        BASALT_GPU_CHECK_QUIET(cudaFree(s)); BASALT_GPU_CHECK_QUIET(cudaFree(fr)); BASALT_GPU_CHECK_QUIET(cudaFree(o));
     }
 
     // --- kda_front: the conv, the norms and the gates in front of the recurrence
@@ -142,8 +143,8 @@ int main() {
         const double us = microseconds_per_call(
             [&] { g::kda_front(x, kC, hist, conv, a, dt, aneg, braw, qn, kn, vo, gg, be, kHeads, kHd, 0); }, kIters);
         report("kda_front", "64x128, 1 tok", us, (3.0 * kC + 9.0 * kC + 12.0 * kC + 2.0 * kC + 4.0 * kC + 4 * kHeads) * 4.0);
-        cudaFree(x); cudaFree(hist); cudaFree(conv); cudaFree(a); cudaFree(dt); cudaFree(aneg); cudaFree(braw);
-        cudaFree(qn); cudaFree(kn); cudaFree(vo); cudaFree(gg); cudaFree(be);
+        BASALT_GPU_CHECK_QUIET(cudaFree(x)); BASALT_GPU_CHECK_QUIET(cudaFree(hist)); BASALT_GPU_CHECK_QUIET(cudaFree(conv)); BASALT_GPU_CHECK_QUIET(cudaFree(a)); BASALT_GPU_CHECK_QUIET(cudaFree(dt)); BASALT_GPU_CHECK_QUIET(cudaFree(aneg)); BASALT_GPU_CHECK_QUIET(cudaFree(braw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(qn)); BASALT_GPU_CHECK_QUIET(cudaFree(kn)); BASALT_GPU_CHECK_QUIET(cudaFree(vo)); BASALT_GPU_CHECK_QUIET(cudaFree(gg)); BASALT_GPU_CHECK_QUIET(cudaFree(be));
     }
 
     // --- kda_norm: the gated output norm over the recurrence's rows
@@ -154,7 +155,7 @@ int main() {
         const double us = microseconds_per_call(
             [&] { g::kda_norm(o, z, w, out, rows, kHd, 1e-5f, 0); }, kIters);
         report("kda_norm", "64 rows x 128", us, (3.0 * rows * kHd + kHd) * 4.0);
-        cudaFree(o); cudaFree(z); cudaFree(w); cudaFree(out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(o)); BASALT_GPU_CHECK_QUIET(cudaFree(z)); BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
     }
 
     // --- kpool_compress: one pool of the indexer's key history
@@ -168,7 +169,7 @@ int main() {
             [&] { g::kpool_compress(key, gate, ape, out, n_pools, kKpool, kIdxDim, 0); }, kItersBig);
         report("kpool_compress", "8192 pools x 4 x 128", us,
                (2.0 * n_pools * kKpool * kIdxDim + (double) kKpool * kIdxDim + (double) n_pools * kIdxDim) * 4.0);
-        cudaFree(key); cudaFree(gate); cudaFree(ape); cudaFree(out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(key)); BASALT_GPU_CHECK_QUIET(cudaFree(gate)); BASALT_GPU_CHECK_QUIET(cudaFree(ape)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
     }
 
     // --- idx_score: every pool scored against one token, and against a prompt window's 256
@@ -177,27 +178,27 @@ int main() {
               *pooled = d_alloc((size_t) kPools * kIdxDim * 4), *out = d_alloc((size_t) n_tokens * kPools * 4);
         int32_t *pos = (int32_t*) d_alloc(n_tokens * 4);
         const std::vector<int32_t> at((size_t) n_tokens, kCells);
-        cudaMemcpy(pos, at.data(), n_tokens * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(pos, at.data(), n_tokens * 4, cudaMemcpyHostToDevice));
         const float w_scale = 1.0f / std::sqrt((float) (kIdxDim * kIdxHeads));
         const double us = microseconds_per_call(
             [&] { g::idx_score(iq, w, pooled, pos, out, n_tokens, kPools, kIdxHeads, kIdxDim, kKpool, w_scale, 0); },
             kItersBig);
         report("idx_score", n_tokens == 1 ? "1 tok x 8192 pools" : "256 tok x 8192 pools", us,
                ((double) n_tokens * kIdxHeads * kIdxDim + (double) kPools * kIdxDim + (double) n_tokens * kPools) * 4.0);
-        cudaFree(iq); cudaFree(w); cudaFree(pooled); cudaFree(out); cudaFree(pos);
+        BASALT_GPU_CHECK_QUIET(cudaFree(iq)); BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(pooled)); BASALT_GPU_CHECK_QUIET(cudaFree(out)); BASALT_GPU_CHECK_QUIET(cudaFree(pos));
     }
 
     // --- idx_select: the top-K over those pools
     {
         const int n_tokens = 1;
         float* scores = d_alloc((size_t) n_tokens * kPools * 4);
-        cudaMemset(scores, 0x3f, (size_t) n_tokens * kPools * 4);
+        BASALT_GPU_CHECK(cudaMemset(scores, 0x3f, (size_t) n_tokens * kPools * 4));
         int32_t* ids = (int32_t*) d_alloc((size_t) n_tokens * kTopK * 4);
         int32_t* out_n = (int32_t*) d_alloc(n_tokens * 4);
         const double us = microseconds_per_call(
             [&] { g::idx_select(scores, ids, out_n, n_tokens, kPools, kTopK, 0); }, kIters);
         report("idx_select", "top-2048 of 8192", us, ((double) n_tokens * kPools + (double) n_tokens * kTopK) * 4.0);
-        cudaFree(scores); cudaFree(ids); cudaFree(out_n);
+        BASALT_GPU_CHECK_QUIET(cudaFree(scores)); BASALT_GPU_CHECK_QUIET(cudaFree(ids)); BASALT_GPU_CHECK_QUIET(cudaFree(out_n));
     }
 
     // --- cell_expand: the selected pools into the cell ids the read gathers
@@ -208,13 +209,13 @@ int main() {
         int32_t* pi = (int32_t*) d_alloc((size_t) kKpool * kPools * 4);
         int32_t* ti = (int32_t*) d_alloc((size_t) (kKpool - 1) * n_tokens * 4);
         int32_t* ids = (int32_t*) d_alloc((size_t) n_tokens * n_sel * 4);
-        cudaMemset(pi, 0, (size_t) kKpool * kPools * 4);
-        cudaMemset(tp, 0, (size_t) n_tokens * kTopPools * 4);
+        BASALT_GPU_CHECK(cudaMemset(pi, 0, (size_t) kKpool * kPools * 4));
+        BASALT_GPU_CHECK(cudaMemset(tp, 0, (size_t) n_tokens * kTopPools * 4));
         const double us = microseconds_per_call(
             [&] { g::cell_expand(tp, pi, ti, kCells, ids, n_tokens, kPools, kKpool, kTopPools, true, 0); }, kIters);
         report("cell_expand", "512 pools -> cells", us,
                ((double) n_tokens * kTopPools + (double) kKpool * kPools + (double) n_tokens * n_sel) * 4.0);
-        cudaFree(tp); cudaFree(pi); cudaFree(ti); cudaFree(ids);
+        BASALT_GPU_CHECK_QUIET(cudaFree(tp)); BASALT_GPU_CHECK_QUIET(cudaFree(pi)); BASALT_GPU_CHECK_QUIET(cudaFree(ti)); BASALT_GPU_CHECK_QUIET(cudaFree(ids));
     }
 
     // --- mla_sparse: the sparse read itself, decode and a prompt window
@@ -224,8 +225,8 @@ int main() {
         float* out = d_alloc((size_t) n_tokens * kHeads * kKv * 4);
         int32_t* ids = (int32_t*) d_alloc((size_t) n_tokens * kTopK * 4);
         int32_t* cl = (int32_t*) d_alloc(n_tokens * 4);
-        cudaMemset(ids, 0, (size_t) n_tokens * kTopK * 4);
-        cudaMemset(cl, 0x0f, n_tokens * 4);
+        BASALT_GPU_CHECK(cudaMemset(ids, 0, (size_t) n_tokens * kTopK * 4));
+        BASALT_GPU_CHECK(cudaMemset(cl, 0x0f, n_tokens * 4));
         const size_t ws_n = g::mla_sparse_workspace_floats(n_tokens, kHeads, kTopK);
         float* ws = d_alloc(ws_n * 4);
         const double us = microseconds_per_call(
@@ -236,7 +237,7 @@ int main() {
         report("mla_sparse", n_tokens == 1 ? "1 tok x 64 heads" : "256 tok x 64 heads", us,
                ((double) n_tokens * kHeads * kKv + (double) n_tokens * kTopK * kKv +
                 (double) n_tokens * kHeads * kKv) * 4.0);
-        cudaFree(q_abs); cudaFree(latent); cudaFree(out); cudaFree(ids); cudaFree(cl); cudaFree(ws);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q_abs)); BASALT_GPU_CHECK_QUIET(cudaFree(latent)); BASALT_GPU_CHECK_QUIET(cudaFree(out)); BASALT_GPU_CHECK_QUIET(cudaFree(ids)); BASALT_GPU_CHECK_QUIET(cudaFree(cl)); BASALT_GPU_CHECK_QUIET(cudaFree(ws));
     }
 
     // --- head_major / head_store: the layout the per-head products read
@@ -250,7 +251,7 @@ int main() {
         const double us2 = microseconds_per_call(
             [&] { g::head_store(x, xt, n_tok, kHeads, 1, width, 0); }, kItersBig);
         report("head_store", "256 tok, 1 head x 512", us2, 2.0 * (double) n_tok * width * 4.0);
-        cudaFree(x); cudaFree(xt);
+        BASALT_GPU_CHECK_QUIET(cudaFree(x)); BASALT_GPU_CHECK_QUIET(cudaFree(xt));
     }
 
     // --- weighted_sum_block: the last launch of an expert block, over the rows the tier placed
@@ -260,7 +261,7 @@ int main() {
         std::vector<float*> hs((size_t) n_tokens * K);
         for (auto& p : hs) {
             p = d_alloc((size_t) kE * 4);
-            cudaMemset(p, 0, (size_t) kE * 4);
+            BASALT_GPU_CHECK(cudaMemset(p, 0, (size_t) kE * 4));
         }
         for (size_t e = 0; e < hs.size(); ++e) rows.p[e] = hs[e];
         float* w = d_alloc((size_t) n_tokens * K * 4);
@@ -269,8 +270,8 @@ int main() {
             [&] { g::weighted_sum_block(rows, w, n_tokens, K, kE, out, 0); }, kIters);
         report("weighted_sum", "8 tok x 8 experts x 4096", us,
                ((double) n_tokens * K * kE + (double) n_tokens * K + (double) n_tokens * kE) * 4.0);
-        for (float* p : hs) cudaFree(p);
-        cudaFree(w); cudaFree(out);
+        for (float* p : hs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
     }
     return 0;
 }

@@ -3,6 +3,7 @@
 // visible count), cache-padded members and missing tail cells all become -1. Model kpool=4 plus a kpool=3 canary, tail
 // both on and off.
 #include "models/glm5next/kernels/cell_expand.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -50,17 +51,17 @@ void run_case(const char* name, int n_tokens, int n_pool, int kpool, int n_top_p
     int32_t* d_pi = (int32_t*) d_alloc(pool_idxs.size() * 4);
     int32_t* d_ti = (int32_t*) d_alloc(tail_idxs.size() * 4);
     int32_t* d_out = (int32_t*) d_alloc(gpu.size() * 4);
-    cudaMemcpy(d_tp, top_pools.data(), top_pools.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_pi, pool_idxs.data(), pool_idxs.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_ti, tail_idxs.data(), tail_idxs.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(d_tp, top_pools.data(), top_pools.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_pi, pool_idxs.data(), pool_idxs.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_ti, tail_idxs.data(), tail_idxs.size() * 4, cudaMemcpyHostToDevice));
     // A slot the pass never writes is a bug, not a zero: poison the output so an early return cannot read as a match.
-    cudaMemset(d_out, 0x5a, gpu.size() * 4);
+    BASALT_GPU_CHECK(cudaMemset(d_out, 0x5a, gpu.size() * 4));
 
     basalt::models::glm5next::cell_expand(d_tp, d_pi, d_ti, sentinel, d_out, n_tokens, n_pool, kpool, n_top_pool,
                                           use_tail, 0);
     check(cudaGetLastError() == cudaSuccess, "cell_expand launches");
     check(cudaDeviceSynchronize() == cudaSuccess, "cell_expand runs");
-    cudaMemcpy(gpu.data(), d_out, gpu.size() * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(gpu.data(), d_out, gpu.size() * 4, cudaMemcpyDeviceToHost));
 
     for (int t = 0; t < n_tokens; ++t) {
         for (int j = 0; j < n_sel; ++j) {
@@ -109,14 +110,14 @@ void run_case(const char* name, int n_tokens, int n_pool, int kpool, int n_top_p
         int32_t* d_tp_w = (int32_t*) d_alloc(tp_w.size() * 4);
         int32_t* d_ti_w = (int32_t*) d_alloc(ti_w.size() * 4);
         int32_t* d_out_w = (int32_t*) d_alloc(out_w.size() * 4);
-        cudaMemcpy(d_tp_w, tp_w.data(), tp_w.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_ti_w, ti_w.data(), ti_w.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemset(d_out_w, 0x5a, out_w.size() * 4);
+        BASALT_GPU_CHECK(cudaMemcpy(d_tp_w, tp_w.data(), tp_w.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_ti_w, ti_w.data(), ti_w.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemset(d_out_w, 0x5a, out_w.size() * 4));
         basalt::models::glm5next::cell_expand(d_tp_w, d_pi, d_ti_w, sentinel, d_out_w, wide, n_pool, kpool,
                                               n_top_pool, use_tail, 0);
         check(cudaGetLastError() == cudaSuccess, "cell_expand launches in the wider window");
         check(cudaDeviceSynchronize() == cudaSuccess, "cell_expand runs in the wider window");
-        cudaMemcpy(out_w.data(), d_out_w, out_w.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(out_w.data(), d_out_w, out_w.size() * 4, cudaMemcpyDeviceToHost));
         bool same_rows = true;
         for (int t = 0; t < n_tokens && same_rows; ++t)
             for (int j = 0; j < n_sel; ++j)
@@ -124,10 +125,10 @@ void run_case(const char* name, int n_tokens, int n_pool, int kpool, int n_top_p
         for (int j = 0; j < n_sel && same_rows; ++j)
             same_rows = out_w[(size_t) n_tokens * n_sel + j] == gpu[j];
         check(same_rows, "a token's cells do not depend on the width of the window it ran in");
-        cudaFree(d_tp_w); cudaFree(d_ti_w); cudaFree(d_out_w);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_tp_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ti_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out_w));
     }
 
-    cudaFree(d_tp); cudaFree(d_pi); cudaFree(d_ti); cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tp)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pi)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ti)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
 }
 
 }  // namespace
@@ -147,19 +148,19 @@ void run_overlap_case(const char* name, const std::vector<int32_t>& top, const s
     int32_t* d_pi = (int32_t*) d_alloc(pool_idxs.size() * 4);
     int32_t* d_ti = (int32_t*) d_alloc(tail.size() * 4);
     int32_t* d_out = (int32_t*) d_alloc(ids.size() * 4);
-    cudaMemcpy(d_tp, top.data(), top.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_pi, pool_idxs.data(), pool_idxs.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_ti, tail.data(), tail.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(d_tp, top.data(), top.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_pi, pool_idxs.data(), pool_idxs.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_ti, tail.data(), tail.size() * 4, cudaMemcpyHostToDevice));
     basalt::models::glm5next::cell_expand(d_tp, d_pi, d_ti, sentinel, d_out, n_tokens, n_pool, kpool, n_top_pool, true, 0);
     check(cudaGetLastError() == cudaSuccess, "cell_expand launches (overlap)");
     check(cudaDeviceSynchronize() == cudaSuccess, "cell_expand runs (overlap)");
-    cudaMemcpy(ids.data(), d_out, ids.size() * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(ids.data(), d_out, ids.size() * 4, cudaMemcpyDeviceToHost));
     bool same = ids == want;
     std::printf("%-24s top=%2d n_sel=%2d  ids:", name, n_top_pool, n_sel);
     for (int32_t v : ids) std::printf(" %d", v);
     std::printf("  %s\n", same ? "ok" : "MISMATCH");
     check(same, name);
-    cudaFree(d_tp); cudaFree(d_pi); cudaFree(d_ti); cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tp)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pi)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ti)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
 }
 
 int main() {

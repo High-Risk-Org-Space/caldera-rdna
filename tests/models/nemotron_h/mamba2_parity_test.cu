@@ -1,6 +1,7 @@
 // tests/models/nemotron_h/mamba2_parity_test.cu - CPU-vs-GPU parity for Mamba-2 + ReLU^2 kernels and
 // hybrid_override_pattern parsing for Nemotron-H / Nemotron-3 models.
 #include "basalt/models/nemotron_h/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/nemotron_h/pack.hpp"
 
 #include <cuda_runtime.h>
@@ -33,7 +34,7 @@ T* dev_alloc(const std::vector<T>& h) {
     T* d = nullptr;
     if (cudaMalloc(&d, h.size() * sizeof(T)) != cudaSuccess) return nullptr;
     if (cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice) != cudaSuccess) {
-        cudaFree(d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
         return nullptr;
     }
     return d;
@@ -42,7 +43,7 @@ T* dev_alloc(const std::vector<T>& h) {
 template <typename T>
 std::vector<T> dev_read(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
     return h;
 }
 
@@ -160,7 +161,7 @@ bool test_conv_prep_and_scan() {
     mamba2_scan(d_xbc_out + (size_t) rows_prefill * conv_dim, d_dt_out + (size_t) rows_prefill * H_m,
                 d_da_out + (size_t) rows_prefill * H_m, d_D, d_S, d_y + (size_t) rows_prefill * d_inner, rows_decode,
                 H_m, D_m, n_groups, N_ssm, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
     const float err_xbc = max_abs_err(cpu_xbc_out, dev_read(d_xbc_out, cpu_xbc_out.size()));
     const float err_dt = max_abs_err(cpu_dt_out, dev_read(d_dt_out, cpu_dt_out.size()));
@@ -172,19 +173,19 @@ bool test_conv_prep_and_scan() {
     std::printf("conv_prep+scan max_err: xbc=%.3e dt=%.3e dA=%.3e conv_state=%.3e S=%.3e y=%.3e\n", err_xbc, err_dt,
                 err_da, err_cs, err_S, err_y);
 
-    cudaFree(d_xbc_in);
-    cudaFree(d_xbc_out);
-    cudaFree(d_conv_state);
-    cudaFree(d_conv_w);
-    cudaFree(d_conv_b);
-    cudaFree(d_dt_in);
-    cudaFree(d_dt_bias);
-    cudaFree(d_a_log);
-    cudaFree(d_dt_out);
-    cudaFree(d_da_out);
-    cudaFree(d_D);
-    cudaFree(d_S);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_xbc_in));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_xbc_out));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_conv_state));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_conv_w));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_conv_b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_dt_in));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_dt_bias));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_a_log));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_dt_out));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_da_out));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_D));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_S));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 
     return err_xbc < 1e-4f && err_dt < 1e-4f && err_da < 1e-4f && err_cs < 1e-4f && err_S < 1e-4f && err_y < 1e-4f;
 }
@@ -226,7 +227,7 @@ bool test_gated_group_rmsnorm_and_relu2() {
     float* d_w = dev_alloc(h_w);
     float* d_out = dev_alloc(std::vector<float>(cpu_norm.size(), 0.0f));
     mamba2_gated_group_rmsnorm(d_y, d_gate, d_w, d_out, rows, d_inner, n_groups, eps, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const float err_norm = max_abs_err(cpu_norm, dev_read(d_out, cpu_norm.size()));
 
     // relu2_ungated parity
@@ -236,15 +237,15 @@ bool test_gated_group_rmsnorm_and_relu2() {
         cpu_relu2[i] = v * v;
     }
     relu2_ungated(d_y, d_out, (int64_t) h_y.size(), nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const float err_relu2 = max_abs_err(cpu_relu2, dev_read(d_out, cpu_relu2.size()));
 
     std::printf("gated_group_rmsnorm max_err=%.3e relu2_ungated max_err=%.3e\n", err_norm, err_relu2);
 
-    cudaFree(d_y);
-    cudaFree(d_gate);
-    cudaFree(d_w);
-    cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_gate));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     return err_norm < 1e-4f && err_relu2 < 1e-4f;
 }
 

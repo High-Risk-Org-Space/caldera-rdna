@@ -3,6 +3,7 @@
 // layer's real experts with the same routing, and a double-precision host reference.  Usage:
 //   qwen35_moe_parity_test PACK.basalt [rows]     (skipped, exit 77, without a pack)
 #include "basalt/core/model_file.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
@@ -205,7 +206,7 @@ int main(int argc, char** argv) {
         fp4::run(dn, nullptr);
         if (cudaDeviceSynchronize() != cudaSuccess) return false;
         y.resize((size_t) pairs * H);
-        cudaMemcpy(y.data(), dy_fp4, y.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(y.data(), dy_fp4, y.size() * 4, cudaMemcpyDeviceToHost));
         return true;
     };
     std::vector<float> y_fp4;

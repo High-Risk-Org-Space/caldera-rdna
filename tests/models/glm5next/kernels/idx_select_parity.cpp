@@ -3,6 +3,7 @@
 // count. The oracle is order-independent of the kernel's internals (it just sorts), so this checks the semantics, not
 // the radix/bitonic machinery. Rows mix finite and -INFINITY scores and repeat exact values to force ties.
 #include "models/glm5next/kernels/idx_select.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -74,13 +75,13 @@ void run_case(int n_pool, int K, int n_tokens, int value_span, Lcg& rng) {
     float* d_scores = d_alloc(scores.size() * 4);
     int32_t* d_ids = (int32_t*) d_alloc(gpu.size() * 4);
     int32_t* d_n = (int32_t*) d_alloc(n_tokens * 4);
-    cudaMemcpy(d_scores, scores.data(), scores.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(d_scores, scores.data(), scores.size() * 4, cudaMemcpyHostToDevice));
 
     basalt::models::glm5next::idx_select(d_scores, d_ids, d_n, n_tokens, n_pool, K, 0);
     check(cudaGetLastError() == cudaSuccess, "idx_select launches");
     check(cudaDeviceSynchronize() == cudaSuccess, "idx_select runs");
-    cudaMemcpy(gpu.data(), d_ids, gpu.size() * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(gpu_n.data(), d_n, n_tokens * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(gpu.data(), d_ids, gpu.size() * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(gpu_n.data(), d_n, n_tokens * 4, cudaMemcpyDeviceToHost));
 
     int mismatch = 0, ncount_bad = 0;
     for (int t = 0; t < n_tokens; ++t) {
@@ -103,15 +104,15 @@ void run_case(int n_pool, int K, int n_tokens, int value_span, Lcg& rng) {
         basalt::models::glm5next::idx_select(d_scores + (size_t) t * n_pool, d_one_ids, d_one_n, 1, n_pool, K, 0);
         alone = cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess;
         if (!alone) break;
-        cudaMemcpy(one_ids.data(), d_one_ids, K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(one_n.data(), d_one_n, 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(one_ids.data(), d_one_ids, K * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(one_n.data(), d_one_n, 4, cudaMemcpyDeviceToHost));
         alone = one_n[0] == gpu_n[t];
         for (int i = 0; i < K && alone; ++i) alone = one_ids[i] == gpu[(size_t) t * K + i];
     }
     check(alone, "a row selected alone matches its row in the window");
-    cudaFree(d_one_ids); cudaFree(d_one_n);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_one_ids)); BASALT_GPU_CHECK_QUIET(cudaFree(d_one_n));
 
-    cudaFree(d_scores); cudaFree(d_ids); cudaFree(d_n);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scores)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ids)); BASALT_GPU_CHECK_QUIET(cudaFree(d_n));
 }
 
 }  // namespace

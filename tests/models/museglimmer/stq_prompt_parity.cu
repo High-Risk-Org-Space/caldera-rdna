@@ -7,6 +7,7 @@
 //   - fused stripped gate+up+SwiGLU+down prompt MLP parity and M-invariance
 //   - optional --bench microbenchmark (M = 64, 512, 2048, TFLOP/s)
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/museglimmer/stq_dense.hpp"
 
@@ -80,9 +81,9 @@ struct HostStqMat {
     mg::StqDenseMat dev() const { return {d_trellis, d_suh, d_svh, rows, K, rate_n}; }
 
     ~HostStqMat() {
-        if (d_trellis) cudaFree(d_trellis);
-        if (d_suh) cudaFree(d_suh);
-        if (d_svh) cudaFree(d_svh);
+        if (d_trellis) BASALT_GPU_CHECK_QUIET(cudaFree(d_trellis));
+        if (d_suh) BASALT_GPU_CHECK_QUIET(cudaFree(d_suh));
+        if (d_svh) BASALT_GPU_CHECK_QUIET(cudaFree(d_svh));
     }
 };
 
@@ -127,8 +128,8 @@ void test_all_rates(const mg::StqPromptScratch& sc, cudaStream_t st, mg::StqProm
     }
     check(worst < tol, std::string("prompt [") + tag + "] all 21 PAIR1 rates (24..64) vs CPU f64 (worst agg_rel=" +
                            std::to_string(worst) + ")");
-    cudaFree(d_x);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 void test_row_and_chunk_invariance(const mg::StqPromptScratch& sc, cudaStream_t st, mg::StqPromptMode mode,
@@ -204,8 +205,8 @@ void test_row_and_chunk_invariance(const mg::StqPromptScratch& sc, cudaStream_t 
                                       ": bitwise row & chunk-split (2048 vs 500+1548) invariance" +
                                       (bad_M ? " (bad M=" + std::to_string(bad_M) + ")" : ""));
 
-        cudaFree(d_x);
-        cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 }
 
@@ -274,10 +275,10 @@ void test_prompt_mlp(const mg::StqPromptScratch& sc, cudaStream_t st, mg::StqPro
     check(rel_fus < 1e-4, std::string("[") + tag + "] stq_prompt_norm_mlp fused vs separate (agg_rel=" +
                               std::to_string(rel_fus) + ")");
 
-    cudaFree(d_xn);
-    cudaFree(d_x);
-    cudaFree(d_nw);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_xn));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_nw));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 void run_bench(const mg::StqPromptScratch& sc, cudaStream_t st) {
@@ -330,10 +331,10 @@ void run_bench(const mg::StqPromptScratch& sc, cudaStream_t st) {
         }
     }
     mg::stq_set_prompt_mode(prev_mode);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    cudaFree(d_x);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 }  // namespace
@@ -368,8 +369,8 @@ int main(int argc, char** argv) {
     test_prompt_mlp(sc, st, mg::StqPromptMode::Hybrid, "hybrid-mxfp8", 0.08);
     if (bench) run_bench(sc, st);
 
-    cudaFree(sc_buf);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaFree(sc_buf));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;
 }

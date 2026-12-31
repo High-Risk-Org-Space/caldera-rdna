@@ -3,6 +3,7 @@
 // and fused swiglu_clamped_quantize (with and without NVFP4 scale tails) against the strided unfused baseline and a
 // double-precision CPU reference. Pass --bench for timing comparisons.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -51,11 +52,11 @@ struct DevBuf {
     T* p = nullptr;
     size_t n = 0;
     explicit DevBuf(size_t count = 0) { alloc(count); }
-    ~DevBuf() { if (p) cudaFree(p); }
+    ~DevBuf() { if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     DevBuf(const DevBuf&) = delete;
     DevBuf& operator=(const DevBuf&) = delete;
     bool alloc(size_t count) {
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         p = nullptr;
         n = count;
         return count == 0 || ck(cudaMalloc((void**) &p, count * sizeof(T)), "cudaMalloc");
@@ -447,11 +448,11 @@ void bench_prompt_moe(int gu_type, int d_type, const char* name, cudaStream_t st
     }
 
     DevBuf<uint8_t> d_vram(NB * stride + past), d_stage(NB * stride + past);
-    cudaMemset(d_vram.p, 0, d_vram.n);
-    cudaMemset(d_stage.p, 0, d_stage.n);
+    BASALT_GPU_CHECK(cudaMemset(d_vram.p, 0, d_vram.n));
+    BASALT_GPU_CHECK(cudaMemset(d_stage.p, 0, d_stage.n));
     std::vector<const void*> h_w_gu(NB), h_w_d(NB);
     for (int q = 0; q < NB; ++q) {
-        cudaMemcpy(d_vram.p + (size_t) q * stride, blob.data(), L.bytes, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_vram.p + (size_t) q * stride, blob.data(), L.bytes, cudaMemcpyHostToDevice));
         h_w_gu[q] = d_vram.p + (size_t) q * stride;
         h_w_d[q] = d_vram.p + (size_t) q * stride + L.down_off;
     }
@@ -461,8 +462,8 @@ void bench_prompt_moe(int gu_type, int d_type, const char* name, cudaStream_t st
 
     mmq::Context ctx;
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
 
     std::printf("\n=== --bench: %s (E=%d F=%d NB=%d VRAM-resident launch) ===\n", name, kE, kF, NB);
     for (int T : {512, 2048}) {
@@ -489,8 +490,8 @@ void bench_prompt_moe(int gu_type, int d_type, const char* name, cudaStream_t st
         auto run_base = [&](bool with_d2d) {
             if (with_d2d) {
                 for (int q = 0; q < NB; ++q)
-                    cudaMemcpyAsync(d_stage.p + (size_t) q * stride, d_vram.p + (size_t) q * stride, L.bytes,
-                                    cudaMemcpyDeviceToDevice, st);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_stage.p + (size_t) q * stride, d_vram.p + (size_t) q * stride, L.bytes,
+                                    cudaMemcpyDeviceToDevice, st));
             }
             mmq::quantize(d_x.p, d_tok.p, d_xq1.p, gu_type, kE, kE, rows, st);
             mmq::Product p;
@@ -539,35 +540,35 @@ void bench_prompt_moe(int gu_type, int d_type, const char* name, cudaStream_t st
 
         constexpr int kWarm = 8, kReps = 32;
         for (int i = 0; i < kWarm; ++i) run_base(true);
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         for (int i = 0; i < kReps; ++i) run_base(true);
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms_d2d = 0;
-        cudaEventElapsedTime(&ms_d2d, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_d2d, e0, e1));
 
         for (int i = 0; i < kWarm; ++i) run_base(false);
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         for (int i = 0; i < kReps; ++i) run_base(false);
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms_nod2d = 0;
-        cudaEventElapsedTime(&ms_nod2d, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_nod2d, e0, e1));
 
         for (int i = 0; i < kWarm; ++i) run_opt(i);
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         for (int i = 0; i < kReps; ++i) run_opt(i);
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms_opt = 0;
-        cudaEventElapsedTime(&ms_opt, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_opt, e0, e1));
 
         std::printf("T=%4d: base(+D2D)=%.3f ms  base(noD2D)=%.3f ms  opt=%.3f ms  (vs +D2D: %.2fx, vs noD2D: %.2fx)\n",
                     T, ms_d2d / kReps, ms_nod2d / kReps, ms_opt / kReps, ms_d2d / ms_opt, ms_nod2d / ms_opt);
     }
 
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 }  // namespace
@@ -593,7 +594,7 @@ int main(int argc, char** argv) {
         bench_prompt_moe(GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, "NVFP4 / NVFP4", st);
     }
 
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf("\nglm5next_prompt_moe_parity: %s\n", g_fail == 0 ? "PASS" : "FAIL");
     return g_fail == 0 ? 0 : 1;
 }

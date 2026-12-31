@@ -8,6 +8,7 @@
 //   - CUDA graph capture and replay bitwise identity
 //   - optional --bench microbenchmark comparing STQ decode GB/s and us/call against NVFP4 wgemm
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 #include "basalt/kernels/window_gemm.hpp"
@@ -91,9 +92,9 @@ struct HostStqMat {
     mg::StqDenseMat dev() const { return {d_trellis, d_suh, d_svh, rows, K, rate_n}; }
 
     ~HostStqMat() {
-        if (d_trellis) cudaFree(d_trellis);
-        if (d_suh) cudaFree(d_suh);
-        if (d_svh) cudaFree(d_svh);
+        if (d_trellis) BASALT_GPU_CHECK_QUIET(cudaFree(d_trellis));
+        if (d_suh) BASALT_GPU_CHECK_QUIET(cudaFree(d_suh));
+        if (d_svh) BASALT_GPU_CHECK_QUIET(cudaFree(d_svh));
     }
 };
 
@@ -168,8 +169,8 @@ void test_all_rates(const mg::StqDecodeScratch& sc, cudaStream_t st) {
     check(worst_f64 < 1.0e-3 && worst_cpu < 1.2e-3,
           "all 21 PAIR1 rates (24..64) match CPU f64 (worst=" + std::to_string(worst_f64) + ") and CPU SIMD (worst=" +
               std::to_string(worst_cpu) + ")");
-    cudaFree(d_x);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 void test_geometries_and_t_identity(const mg::StqDecodeScratch& sc, cudaStream_t st) {
@@ -245,8 +246,8 @@ void test_geometries_and_t_identity(const mg::StqDecodeScratch& sc, cudaStream_t
         check(all_bits_match, std::string(g.name) + ": bitwise row identity across T=1..64" +
                                   (first_bad_T ? " (first diff at T=" + std::to_string(first_bad_T) + ")" : ""));
 
-        cudaFree(d_x16);
-        cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x16));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 }
 
@@ -331,13 +332,13 @@ void test_swiglu_mlp_and_graph(const mg::StqDecodeScratch& sc, cudaStream_t st) 
     std::vector<float> mlp16_gr(16 * E);
     need_cuda(cudaMemcpy(mlp16_gr.data(), d_ym, 16 * E * 4, cudaMemcpyDeviceToHost), "copy graph");
     check(std::memcmp(mlp16_gr.data(), mlp16.data(), 16 * E * 4) == 0, "CUDA graph capture & replay bit-identical");
-    cudaGraphExecDestroy(exec);
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
 
-    cudaFree(d_x16);
-    cudaFree(d_act_h);
-    cudaFree(d_yf);
-    cudaFree(d_ym);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x16));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_act_h));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_yf));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_ym));
 }
 
 // Mixed-rate fused MLP (the -v2 packs' gate/up/down rates): a same-bucket pair runs the dual gate+up launch, an
@@ -408,8 +409,8 @@ void test_mixed_rate_mlp(const mg::StqDecodeScratch& sc, cudaStream_t st) {
         }
         check(t_eq, std::string(mx.name) + ": stq_dense_mlp bitwise row identity across T=1, 4, 16, 32, 64");
 
-        cudaFree(d_x16);
-        cudaFree(d_ym);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x16));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ym));
     }
 }
 
@@ -498,14 +499,14 @@ void test_attn_merge_stq_fusion(const mg::StqDecodeScratch& sc, cudaStream_t st)
     }
     check(bit_ok, "attn_merge+stq_in+gemm_prepped bitwise row identity across T=1, 16, 33 (chunked stq_r0)");
 
-    cudaFree(d_q);
-    cudaFree(d_gate);
-    cudaFree(d_scr);
-    cudaFree(d_y);
-    cudaFree(d_kc);
-    cudaFree(d_vc);
-    cudaFree(d_act);
-    cudaFree(d_pos);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_q));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_gate));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scr));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kc));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_vc));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_act));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
 }
 
 void run_bench(const mg::StqDecodeScratch& sc, cudaStream_t st) {
@@ -574,7 +575,7 @@ void run_bench(const mg::StqDecodeScratch& sc, cudaStream_t st) {
             const double us = (double) ms * 1e3 / kIter;
             std::printf("  NVFP4  T=%2d: %7.1f us  (%5.1f GB/s)\n", T, us, (double) nv_bytes / (us * 1e3));
         }
-        cudaFree(d_nv);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_nv));
 
         for (int n : {40, 48, 56}) {
             HostStqMat m;
@@ -597,13 +598,13 @@ void run_bench(const mg::StqDecodeScratch& sc, cudaStream_t st) {
         }
     }
 
-    if (ws.partial) cudaFree(ws.partial);
-    if (ws.tickets) cudaFree(ws.tickets);
-    cudaFree(d_scale);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    cudaFree(d_x16);
-    cudaFree(d_y);
+    if (ws.partial) BASALT_GPU_CHECK_QUIET(cudaFree(ws.partial));
+    if (ws.tickets) BASALT_GPU_CHECK_QUIET(cudaFree(ws.tickets));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scale));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x16));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 }  // namespace
@@ -636,8 +637,8 @@ int main(int argc, char** argv) {
     test_attn_merge_stq_fusion(sc, st);
     if (bench) run_bench(sc, st);
 
-    cudaFree(sc_buf);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaFree(sc_buf));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;
 }
