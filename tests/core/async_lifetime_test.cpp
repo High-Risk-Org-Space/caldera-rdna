@@ -72,6 +72,7 @@ int main() {
         check(PooledAlloc<uint8_t>::reserved_bytes() == reserved, "reserved accounting stable");
     }
 
+    std::fprintf(stderr, "section: %s\n", "// engine-core 18:");
     // engine-core 18: PooledKv / cells_copy validation before arithmetic.
     {
         PooledKv kv;
@@ -99,6 +100,7 @@ int main() {
         check(kv.back(4, shared, nullptr, refused, err), "back with no caches is a no-op");
     }
 
+    std::fprintf(stderr, "section: %s\n", "// engine-core 31:");
     // engine-core 31: StagedCopy before init fails fast, never loops or syncs the default stream.
     {
         StagedCopy sc;
@@ -114,6 +116,7 @@ int main() {
         check(!sc.ready(), "failed staged init leaves it unready");
     }
 
+    std::fprintf(stderr, "section: %s\n", "// native-parsing F-14");
     // native-parsing F-14 (RoundArms half): a retry pending when the round drops to one slot
     // must not index class -1 on the next multi-slot round.
     {
@@ -130,6 +133,7 @@ int main() {
         check(!arms.describe().empty(), "round arms measured both arms");
     }
 
+    std::fprintf(stderr, "section: %s\n", "// engine-core 21:");
     // engine-core 21: concurrent submit/wait/close on one DirectFile.
     {
         std::string path = std::string(
@@ -153,6 +157,13 @@ int main() {
             for (int i = 0; i < 8; ++i) bufs.push_back(basalt::platform::DirectFile::alloc_aligned(4096));
             uint64_t tag = 1;
             while (!stop.load()) {
+                // Bound in-flight reads: an unbounded flood starves the waiter's ring lock and
+                // grows the overflow queue without limit (seen as a CI timeout), which tests
+                // queue growth, not the close race this falsifier is for.
+                if (submitted.load() - completed.load() > 512) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    continue;
+                }
                 std::string e;
                 if (f.submit(0, bufs[tag % bufs.size()], 4096, tag, e)) submitted.fetch_add(1);
                 ++tag;
@@ -187,6 +198,7 @@ int main() {
     }
 
 #if !defined(_WIN32)
+    std::fprintf(stderr, "section: %s\n", "// engine-core 24:");
     // engine-core 24: terminate reaches grandchildren (own process group), and the stop-child
     // state is atomic under concurrent set/clear.
     {
