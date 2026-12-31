@@ -16,9 +16,7 @@
 // This header is host-only and GPU-header-free so the CPU test can include it.
 #pragma once
 
-#if !defined(__HIP_DEVICE_COMPILE__) && !defined(__CUDA_ARCH__)
 #include <atomic>
-#endif
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -56,7 +54,6 @@ inline constexpr bool hip_arch_wave32(const char* arch) {
 /// setting the attribute on every call, uncached.
 inline constexpr bool device_index_cacheable(int dev) { return dev >= 0 && dev < kMaxCachedDevices; }
 
-#if !defined(__HIP_DEVICE_COMPILE__) && !defined(__CUDA_ARCH__)
 /// Per-device integer cache for architecture dispatch (is-gfx11/gfx12/WMMA).
 /// Keyed by device, so a mixed gfx11+gfx12 pair dispatches each card by its
 /// own arch; the previous process-wide single cache let the first card
@@ -85,8 +82,6 @@ public:
         for (auto& v : values_) v.store(kUnknown, std::memory_order_relaxed);
     }
 };
-
-#endif  // host only
 
 /// expert_plan entry contract (kernels-a F5): an id is usable only inside
 /// [0, n_expert), and the plan shape needs k >= 1 (tok = i / k) and a
