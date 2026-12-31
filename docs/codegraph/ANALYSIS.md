@@ -3,8 +3,8 @@
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25445 function definitions in 2073 source
-files; 37142 call edges resolved to a single definition,
-52075 ambiguous, 56714 external or
+files; 37144 call edges resolved to a single definition,
+52074 ambiguous, 56714 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8038 are test functions.
 
@@ -27,7 +27,7 @@ can appear twice.
 | `serve/tests` | 3293 | 133 | 2399 | 8612 | 3293 |
 | `engine/models/qwen4exp` | 3241 | 285 | 4550 | 5333 | 0 |
 | `engine/kernels` | 2267 | 127 | 1560 | 5419 | 0 |
-| `tools/convert` | 1492 | 78 | 1628 | 6334 | 773 |
+| `tools/convert` | 1492 | 78 | 1630 | 6334 | 773 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
 | `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
 | `engine/core` | 1114 | 81 | 1020 | 983 | 0 |

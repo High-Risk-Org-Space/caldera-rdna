@@ -262,11 +262,15 @@ def convert_zimage(hf_dir: pathlib.Path, out: pathlib.Path, name: str | None, fo
             "tensors": tens_meta,
         }
         w.add_bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        w.finish()
+        w.close()          # ModelWriter.close, not finish: convert never completed before
         S.publish_pack(partial, out, force)
         ok = True
     finally:
         if not ok:
+            try:
+                w.f.close()
+            except OSError:
+                pass
             partial.unlink(missing_ok=True)
 
 
