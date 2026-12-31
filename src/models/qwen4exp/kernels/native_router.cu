@@ -1243,8 +1243,8 @@ void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float
             case 4: hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 4><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); return;
             case 5: hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 5><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); return;
             case 6: hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 6><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); return;
-            case 7: if constexpr (7 * KT <= 64) hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, { 7><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } return;
-            case 8: if constexpr (8 * KT <= 64) hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, { 8><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } return;
+            case 7: if constexpr (7 * KT <= 64) { hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 7><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } return;
+            case 8: if constexpr (8 * KT <= 64) { hip_router_bf16_pair_plan_multi_gfx11_kernel<REG, KT, NORM, 8><<<rows, block, 0, cs>>>(x, w0, y0, n0, w1, y1, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } return;
             default: break;
         }
     }
@@ -1255,8 +1255,8 @@ void launch_hip_router_pair_plan_multi(const float* x, const uint16_t* w0, float
         case 4: hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 4><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); break;
         case 5: hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 5><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); break;
         case 6: hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 6><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); break;
-        case 7: if constexpr (7 * KT <= 64) hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, { 7><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } break;
-        case 8: if constexpr (8 * KT <= 64) hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, { 8><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } break;
+        case 7: if constexpr (7 * KT <= 64) { hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 7><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } break;
+        case 8: if constexpr (8 * KT <= 64) { hip_router_bf16_pair_plan_multi_kernel<REG, KT, NORM, 8><<<grid, block, 0, cs>>>(x, w0, y0, n0, w1, y1, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); } break;
         default: throw std::invalid_argument("native router (bf16 pair plan multi): unsupported n_tok");
     }
 }
@@ -1271,11 +1271,11 @@ void native_router_bf16_pair_plan_t1(const float* x, const uint16_t* w_router, f
     const dim3 block(256);
     auto cs = static_cast<cudaStream_t>(stream);
     if (n_expert == 256 && k == 8) {
-        if (norm) hip_router_bf16_pair_plan_t1_kernel<8, 8, { true><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
-        else      hip_router_bf16_pair_plan_t1_kernel<8, 8, { false><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
+        if (norm) { hip_router_bf16_pair_plan_t1_kernel<8, 8, true><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
+        else      { hip_router_bf16_pair_plan_t1_kernel<8, 8, false><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
     } else if (n_expert == 512 && k == 10) {
-        if (norm) hip_router_bf16_pair_plan_t1_kernel<16, 10, { true><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
-        else      hip_router_bf16_pair_plan_t1_kernel<16, 10, { false><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
+        if (norm) { hip_router_bf16_pair_plan_t1_kernel<16, 10, true><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
+        else      { hip_router_bf16_pair_plan_t1_kernel<16, 10, false><<<grid, block, 0, cs>>>(x, w_router, logits, n_expert, w_gate, gate_out, n_in, ids, weights, plan); BASALT_GPU_CHECK_LAUNCH(); }
     } else {
         throw std::invalid_argument("native router (bf16 pair plan t1): unsupported experts/picks");
     }

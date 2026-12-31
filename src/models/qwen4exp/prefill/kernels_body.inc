@@ -1824,10 +1824,10 @@ void r_narrow(uint16_t* R, int64_t n, void* stream) {
 template <int KT>
 static bool route_k(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t n_expert, void* stream, bool norm) {
     const unsigned blocks = (unsigned) ((T + 7) / 8);
-    if (n_expert == 512 && norm) route_kernel<16, KT, { true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
-    else if (n_expert == 512) route_kernel<16, KT, { false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
-    else if (n_expert == 256 && norm) route_kernel<8, KT, { true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
-    else if (n_expert == 256) route_kernel<8, KT, { false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    if (n_expert == 512 && norm) { route_kernel<16, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 512) { route_kernel<16, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 256 && norm) { route_kernel<8, KT, true><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
+    else if (n_expert == 256) { route_kernel<8, KT, false><<<blocks, 256, 0, (cudaStream_t) stream>>>(logits, ids, weights, T); BASALT_GPU_CHECK_LAUNCH(); }
     else return false;
     return true;
 }

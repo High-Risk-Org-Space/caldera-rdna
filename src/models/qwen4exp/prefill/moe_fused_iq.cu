@@ -1079,8 +1079,8 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
             const int32_t* src, void* out, float* dm, cudaStream_t s) {
     const uint8_t* a = (const uint8_t*) act;
     uint8_t* o = (uint8_t*) out;
-    if (ww == 4) native_kernel<T, GU, 4, { TU><<<grid, THREADS, smem_bytes(T, 4, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
-    else native_kernel<T, GU, 2, { TU><<<grid, THREADS, smem_bytes(T, 2, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
+    if (ww == 4) { native_kernel<T, GU, 4, TU><<<grid, THREADS, smem_bytes(T, 4, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
+    else { native_kernel<T, GU, 2, TU><<<grid, THREADS, smem_bytes(T, 2, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 bool mix_covered(int tg, int tu) {
