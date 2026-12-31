@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -236,6 +237,56 @@ int main() {
         basalt::TensorInfo ok;
         ok.shape = {8, 4};
         check(ok.elements() == 32, "elements() of [8, 4] is 32");
+    }
+    {
+        // F-03 residual: tensor_data() itself is checked, and a virtual view is bound at open.
+        const auto path = write_gguf({"blk.0.attn_q.weight"});
+        bool legit = false, crafted = false, past_end = false;
+        try {
+            basalt::GgufFile g(path.string());
+            const basalt::TensorInfo* t = g.find("blk.0.attn_q.weight");
+            legit = t != nullptr && g.tensor_data(*t) != nullptr;
+            basalt::TensorInfo bad = *t;
+            bad.offset = ~0ull;
+            try { (void) g.tensor_data(bad); } catch (const std::runtime_error&) { crafted = true; }
+            bad.offset = g.file_size();   // payload would run past the mapping
+            try { (void) g.tensor_data(bad); } catch (const std::runtime_error&) { past_end = true; }
+        } catch (...) {
+        }
+        std::filesystem::remove(path);
+        check(legit, "tensor_data of a real tensor returns its payload");
+        check(crafted, "tensor_data with offset 2^64-1 refused, no unchecked pointer");
+        check(past_end, "tensor_data with payload past EOF refused");
+    }
+    {
+        // A registered virtual view whose tensor lies outside the file is refused at open;
+        // the same view with the tensor inside opens and reads.
+        const auto path = std::filesystem::temp_directory_path() / "gguf_reader_virtual_test.bin";
+        { std::ofstream(path, std::ios::binary).write(std::string(256, '\x07').data(), 256); }
+        auto view = [](uint64_t offset) {
+            auto v = std::make_shared<basalt::VirtualGguf>();
+            basalt::TensorInfo t;
+            t.name = "blk.0.w";
+            t.shape = {8};
+            t.type = 0;   // F32, 32 bytes
+            t.offset = offset;
+            v->tensors.push_back(t);
+            return v;
+        };
+        basalt::gguf_register_virtual(path.string(), view(4096));
+        bool rejected = false;
+        try { basalt::GgufFile g(path.string()); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "virtual view with tensor past EOF refused at open");
+        basalt::gguf_register_virtual(path.string(), view(64));
+        bool opened = false;
+        try {
+            basalt::GgufFile g(path.string());
+            const basalt::TensorInfo* t = g.find("blk.0.w");
+            opened = t != nullptr && g.tensor_data(*t)[0] == 0x07;
+        } catch (...) {
+        }
+        check(opened, "virtual view with tensor inside the file opens and reads");
+        std::filesystem::remove(path);
     }
     std::printf(g_fail ? "gguf_reader_test: %d FAILED\n" : "gguf_reader_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

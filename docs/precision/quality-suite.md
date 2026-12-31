@@ -94,7 +94,8 @@ python3 tools/quality_suite/slim_ref.py WORK/ref.safetensors WORK/ref_assistant.
 `--offload-gb` is vLLM's `cpu_offload_gb`, `--max-seqs` its `max_num_seqs`. A mixture-of-experts model needs a vLLM MoE backend that
 avoids the fused-MoE JIT (it can start many compiler processes and fill RAM): `--moe-backend triton`. A dense model needs none.
 Generation is limited by the KV cache and, with offload, by PCIe; extraction is prefill only and runs faster per token.
-`extract.py --model-name` and `--model-sha` set the name and checkpoint hash recorded in the metadata.
+`extract.py --model-name` and `--model-sha` set the name and checkpoint hash recorded in the metadata. A Qwen4 checkpoint
+carries its own tokenizer/model code: both scripts refuse it unless `--trust-remote-code` is passed explicitly.
 
 The corpus builder and the role masks read the chat markup of the checkpoint's family, picked from its `config.json` `model_type`:
 Gemma 4 (turn, thought-channel and tool-response tokens, and its tool-call format, from the chat template) and Qwen4 (the

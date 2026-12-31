@@ -537,7 +537,18 @@ public:
         auto it = meta_.find(key);
         return it == meta_.end() ? nullptr : &it->second;
     }
-    const uint8_t* tensor_data(const TensorInfo& t) const { return base_ + data_start_ + t.offset; }
+    /// The tensor's payload in the mapping. Checked here, not only at parse: a TensorInfo can be
+    /// caller-built or come from the virtual registry, and forming base_ + data_start_ + t.offset
+    /// for an offset past the mapping is UB before any caller can test the result. An unknown type
+    /// carries no payload size, so only its offset is bound (parse applies the same rule).
+    const uint8_t* tensor_data(const TensorInfo& t) const {
+        const uint64_t payload = size_ - data_start_;
+        const uint64_t bytes = tensor_payload_bytes(t);
+        int be = 0, bb = 0;
+        if (t.offset > payload || (block_geometry(t.type, be, bb) && (bytes == 0 || bytes > payload - t.offset)))
+            throw std::runtime_error("GGUF: tensor '" + t.name + "' lies outside the data section of " + path_);
+        return base_ + data_start_ + t.offset;
+    }
 
 private:
     void open() {
@@ -565,6 +576,14 @@ private:
             version_ = 3;
             data_start_ = 0;
             alignment_ = 1;
+            // Registered offsets are absolute and were never parsed from this file: bind every
+            // tensor to the mapping exactly as parse() binds a real GGUF's, so a crafted view
+            // is refused at open instead of handing out pointers past the end.
+            for (const TensorInfo& t : tensors_) {
+                if (t.elements() == 0)
+                    throw std::runtime_error("GGUF: tensor '" + t.name + "' has an invalid shape in " + path_);
+                (void) tensor_data(t);
+            }
             return;
         }
         parse();
