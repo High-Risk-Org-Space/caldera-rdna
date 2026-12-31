@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/core/loader.hpp"
 #include <cstdlib>
@@ -39,7 +40,7 @@ bool eligible(const basalt::TensorInfo& tensor, bool include_ple_key) {
     for (const char* suffix : suffixes) if (name.ends_with(suffix)) return true;
     return false;
 }
-struct DeviceFree { void operator()(void* p) const { if (p) cudaFree(p); } };
+struct DeviceFree { void operator()(void* p) const { if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p)); } };
 using DevicePtr = std::unique_ptr<void, DeviceFree>;
 struct Pending {
     WeightRef* ref;
@@ -139,8 +140,8 @@ bool NativeDense::keep_unquantized_ple_key(const PackFiles& pack, std::set<std::
 }
 
 NativeDense::~NativeDense() {
-    if (scratch_) cudaFree(scratch_);
-    for (void* p : allocs_) cudaFree(p);
+    if (scratch_) BASALT_GPU_CHECK_QUIET(cudaFree(scratch_));
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 namespace {

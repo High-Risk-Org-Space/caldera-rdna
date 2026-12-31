@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -87,19 +88,19 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         const bool ple_fork = !v_.prof_on_ && pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
 #endif
         if (ple_side) {
-            cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0));
             ple_open = false;
         } else {
             try {
                 if (ple_fork) {
-                    cudaEventRecord(v_.ev_fork_, cs);
-                    cudaStreamWaitEvent(pside, v_.ev_fork_, 0);
+                    BASALT_GPU_CHECK(cudaEventRecord(v_.ev_fork_, cs));
+                    BASALT_GPU_CHECK(cudaStreamWaitEvent(pside, v_.ev_fork_, 0));
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
-                    cudaEventRecord(v_.ev_join_, pside);
+                    BASALT_GPU_CHECK(cudaEventRecord(v_.ev_join_, pside));
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
-                if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+                if (ple_fork) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.ev_join_, 0));
                 else bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                                v_.z_, N, N, N, n, cs);
             } catch (const std::exception& e) {
@@ -264,8 +265,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // trained on
     for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr; ++k)
         if (v_.df_layers_[k] + 1 == l)
-            cudaMemcpy2DAsync(v_.df_taps_ + k * N, (size_t) v_.df_ld_ * sizeof(float), v_.mixed_, (size_t) N * sizeof(float),
-                              (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
+            BASALT_GPU_CHECK(cudaMemcpy2DAsync(v_.df_taps_ + k * N, (size_t) v_.df_ld_ * sizeof(float), v_.mixed_, (size_t) N * sizeof(float),
+                              (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs));
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
         const int64_t r = l - v_.lb_;
@@ -273,7 +274,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
     if (lazy_layer(l)) {   // the layer's commit, forked in the previous post
-        cudaStreamWaitEvent(cs, v_.lz_join_, 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.lz_join_, 0));
         lz_open = false;
     }
     if (mid_ok && (ple_open || lz_open)) {   // the mid chain needs every SM: no side branch may run beside it
@@ -380,9 +381,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (g.dense()) return dense_ffn(l, v);   // the feed-forward is a gated MLP: no router, experts or side branch
     if (sh_fork) {
-        cudaEventRecord(v_.ev_fork_, cs);
-        cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
-        if (sh_read) cudaStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(v_.ev_fork_, cs));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0));
+        if (sh_read) BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.sh_hi2_, v_.ev_fork_, 0));
     }
     // the window's rows routed in 2 launches (one router GEMV reading the weight once, one top-10) instead of 2
     // per token; every row's arithmetic is the single-token call's
@@ -417,7 +418,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 if (sh_pair) {
                     bf16_gemv_fp32_mmvf_pair(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, NE,
                                              (const uint16_t*) w_gi->data, v_.sh_g_, 1, 1, N, n, cs);
-                    if (sh_fork) cudaEventRecord(v_.ev_rg_, cs);
+                    if (sh_fork) BASALT_GPU_CHECK(cudaEventRecord(v_.ev_rg_, cs));
                 } else {
                     bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                               NE, n, cs);
@@ -508,15 +509,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
         } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
-            cudaEventRecord(v_.ev_ring_, cs);
-            cudaStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ring_, cs));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.ring_hi_, v_.ev_ring_, 0));
             DmRouteArgs rp = ra;
             rp.mode = 2; rp.xq_pub = v_.dm_->xq_pub; rp.kinds = glue_on;
             {
                 PdlScope pp(false);
                 dec_moe_route(rp, v_.ring_hi_);
             }
-            cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+            BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_));
             ra.mode = 1;
             if (v_.tile_type(l) != 0) ra.xq = nullptr;   // tile layers read mixed_ directly; skip unused q8_1 rows
         }
@@ -572,7 +573,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             err = std::string("verify shared expert: ") + e.what();
             return false;
         }
-        if (sh_fork) cudaEventRecord(v_.ev_join_, sh_stream);
+        if (sh_fork) BASALT_GPU_CHECK(cudaEventRecord(v_.ev_join_, sh_stream));
         }
     }
     // dm: the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call and a tile layer's gate/up read

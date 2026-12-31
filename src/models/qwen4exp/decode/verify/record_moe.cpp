@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -184,8 +185,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     constexpr bool wait_fork_events = true;
 #endif
     if (wait_fork_events && !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr) {
-        cudaStreamWaitEvent(cs, v_.ev_join_, 0);
-        if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.ev_join_, 0));
+        if (ring_fork) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0));   // the ring's launch
     }
     if (dm) {
         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
@@ -229,13 +230,13 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 }
                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
             }
-            cudaEventRecord(v_.lz_fork_, cs);
-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(v_.lz_fork_, cs));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0));
             const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
             gdn_commit_lazy(lazy_args, v_.commit_ctl_,
                             lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
                             v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &pf);
-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+            BASALT_GPU_CHECK(cudaEventRecord(v_.lz_join_, v_.lz_s_));
             lz_open = true;
         }
         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);

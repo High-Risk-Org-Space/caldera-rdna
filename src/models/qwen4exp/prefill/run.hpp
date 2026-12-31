@@ -1,6 +1,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "basalt/gpu/check.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -98,7 +99,7 @@ struct Prefill::Run::Chunk {
     }
     void give_back(size_t upto) {
         // flush the compute stream so release events reach the copy engine before the issuer reuses those slots
-        (void) cudaStreamQuery(m.cs);
+        BASALT_GPU_IGNORE(cudaStreamQuery(m.cs), "polling/flush probe; not-ready is an expected result, not a failure");
         a_consumed.store(upto, std::memory_order_release);
     }
     Run& run;
@@ -160,9 +161,9 @@ struct Prefill::Run::Chunk {
         std::vector<cudaEvent_t> ready;
         std::atomic<int64_t> recorded{-1};
         ~RouteSnapshot() {
-            if (recorded.load() >= 0) cudaStreamSynchronize(stream);
-            for (cudaEvent_t event : ready) if (event) cudaEventDestroy(event);
-            if (counts) cudaFreeHost(counts);
+            if (recorded.load() >= 0) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream));
+            for (cudaEvent_t event : ready) if (event) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(event));
+            if (counts) BASALT_GPU_CHECK_QUIET(cudaFreeHost(counts));
         }
     } route_snapshot;
     std::thread issuer;

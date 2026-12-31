@@ -1450,7 +1450,7 @@ bool launch_warp(const float* q, const QsaAttnPools& pools, const int32_t* ids, 
     if ((reinterpret_cast<uintptr_t>(q) & 15) != 0) return false;   // the kernel reads q in float4s: the caller falls back
     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device (a layer split runs this on several)
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const int bytes = (int) sizeof(Smem3<KIND>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
@@ -1482,7 +1482,7 @@ bool launch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const
             const QsaShapes& s, float* attn, int64_t n_q, cudaStream_t st) {
     static std::atomic<bool> attr[64];   // per device, as above
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const int bytes = (int) sizeof(Smem<KV_MODE>);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {

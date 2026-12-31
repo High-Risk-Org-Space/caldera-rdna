@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -20,8 +21,8 @@ using namespace verify_detail;
 bool Verifier::WindowRecorder::ple_fork() {
     using namespace basalt::kernels;
     try {
-        cudaEventRecord(v_.ev_ple_fork_, cs);
-        cudaStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ple_fork_, cs));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.ple_s_, v_.ev_ple_fork_, 0));
         if (v_.ple_dev_ != nullptr) {
             ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, v_.ple_s_);
         } else {
@@ -29,13 +30,13 @@ bool Verifier::WindowRecorder::ple_fork() {
             copy_from_mapped(v_.ple_, v_.m_ple_, (int64_t) T * N, v_.ple_s_);
         }
         // the value projection on its own branch beside the key's: both stream beside layer 0's experts at once
-        cudaEventRecord(v_.ev_ple_val_, v_.ple_s_);
-        cudaStreamWaitEvent(v_.ple_s2_, v_.ev_ple_val_, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ple_val_, v_.ple_s_));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.ple_s2_, v_.ev_ple_val_, 0));
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16, v_.ple_val_, N, N, N, T, v_.ple_s2_);
-        cudaEventRecord(v_.ev_ple_val_, v_.ple_s2_);
+        BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ple_val_, v_.ple_s2_));
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.key_bf16, v_.ple_key_, HC * N, N, HC * N, T, v_.ple_s_);
-        cudaStreamWaitEvent(v_.ple_s_, v_.ev_ple_val_, 0);
-        cudaEventRecord(v_.ev_ple_join_, v_.ple_s_);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(v_.ple_s_, v_.ev_ple_val_, 0));
+        BASALT_GPU_CHECK(cudaEventRecord(v_.ev_ple_join_, v_.ple_s_));
     } catch (const std::exception& e) {
         err = std::string("verify PLE side: ") + e.what();
         return false;

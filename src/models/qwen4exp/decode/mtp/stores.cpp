@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "common.hpp"
 
 #include <cstring>
@@ -73,8 +74,8 @@ void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     for (int64_t p = a; p < b;) {
         const int64_t n = std::min({b - p, run(to, to_work, p), run(from, from_work, p)});
         for (int i = 0; i < na; ++i)
-            cudaMemcpy2DAsync(at(to, to_work, i, p), pitch(to_work, i), at(from, from_work, i, p), pitch(from_work, i),
-                              (size_t) lay[i].page_bytes, (size_t) n, cudaMemcpyDeviceToDevice, cs_);
+            BASALT_GPU_CHECK(cudaMemcpy2DAsync(at(to, to_work, i, p), pitch(to_work, i), at(from, from_work, i, p), pitch(from_work, i),
+                              (size_t) lay[i].page_bytes, (size_t) n, cudaMemcpyDeviceToDevice, cs_));
         p += n;
     }
 }

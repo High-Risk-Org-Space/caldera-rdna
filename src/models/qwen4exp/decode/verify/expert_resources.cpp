@@ -1,4 +1,5 @@
 #include "basalt/kernels/moe_ffn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
@@ -299,30 +300,30 @@ void Verifier::dm_free() {
     }
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
-        if (d->ps) { cudaStreamSynchronize(d->ps); cudaStreamDestroy(d->ps); }
+        if (d->ps) { BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(d->ps)); BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(d->ps)); }
         for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
-            if (p) cudaFree(p);
+            if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     for (DecMoe::XPeer& x : d->xp) {
         {
             const OnDevice on(x.dev);
-            if (x.ps) { cudaStreamSynchronize(x.ps); cudaStreamDestroy(x.ps); }
+            if (x.ps) { BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(x.ps)); BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(x.ps)); }
             for (void* p : {(void*) x.ptab, (void*) x.lay, x.pscr, (void*) x.parr, (void*) x.rq, (void*) x.rs})
-                if (p) cudaFree(p);
+                if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         }
-        if (x.res) cudaFree(x.res);
+        if (x.res) BASALT_GPU_CHECK_QUIET(cudaFree(x.res));
         for (void* h : {(void*) x.h_ring, (void*) x.h_w})
-            if (h) cudaFreeHost(h);
+            if (h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     }
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
                     (void*) d->route_counts})
-        if (p) cudaFree(p);
-    if (d->pin) cudaFreeHost(d->pin);
-    if (d->landed_pin) cudaFreeHost(d->landed_pin);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (d->pin) BASALT_GPU_CHECK_QUIET(cudaFreeHost(d->pin));
+    if (d->landed_pin) BASALT_GPU_CHECK_QUIET(cudaFreeHost(d->landed_pin));
     for (void* h : {(void*) d->h_ring, (void*) d->h_x, (void*) d->h_xq, (void*) d->h_xh, (void*) d->h_w, (void*) d->h_rows})
-        if (h) cudaFreeHost(h);
+        if (h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     delete d;
     dm_ = nullptr;
 }

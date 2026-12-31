@@ -1,6 +1,7 @@
 
 // src/models/qwen4exp/decode/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -823,7 +824,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         uint8_t* d = nullptr;
         if (cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
             cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess) {
-            if (h != nullptr) cudaFreeHost(h);
+            if (h != nullptr) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
             qsa_state_release(st);
             // the driver may pin only a small amount of host memory in all, which is less than a long context of
             // 8-bit KV needs
@@ -891,7 +892,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     } else if (p.mode == 2) {
         basalt::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
     }
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     return c.used;
 }
 
@@ -903,10 +904,10 @@ void qsa_set_kv_group(QsaKvGroup* group) { g_kv_group = group; }
 void qsa_state_release(QsaState& st) {
     delete st.kv_arena;
     st.kv_arena = nullptr;
-    if (st.host_step != nullptr) { cudaFreeHost(st.host_step); st.host_step = nullptr; }
-    if (st.host_pos != nullptr) { cudaFreeHost(st.host_pos); st.host_pos = nullptr; }
+    if (st.host_step != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(st.host_step)); st.host_step = nullptr; }
+    if (st.host_pos != nullptr) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(st.host_pos)); st.host_pos = nullptr; }
     if (st.host_pinned != nullptr) {
-        cudaFreeHost(st.host_pinned);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(st.host_pinned));
         st.host_pinned = nullptr;
         if (g_kv_host_bytes >= st.host_pinned_bytes) g_kv_host_bytes -= st.host_pinned_bytes;
         else g_kv_host_bytes = 0;
@@ -925,9 +926,9 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     // an array of `row` bytes a row: contiguous, or a tenant of the session's range (one page's bytes every page_mul pages')
     const auto clear = [&](void* at, size_t row) {
         if (st.page_mul > 1 && st.kv_group != nullptr)
-            cudaMemset2DAsync(at, (size_t) st.page_mul * s.n_head_kv * s.page_size * row, 0, (size_t) s.n_head_kv * s.page_size * row,
-                              (size_t) pages, cs);
-        else cudaMemsetAsync(at, 0, rows * row, cs);
+            BASALT_GPU_CHECK(cudaMemset2DAsync(at, (size_t) st.page_mul * s.n_head_kv * s.page_size * row, 0, (size_t) s.n_head_kv * s.page_size * row,
+                              (size_t) pages, cs));
+        else BASALT_GPU_CHECK(cudaMemsetAsync(at, 0, rows * row, cs));
     };
     if (st.kv_hybrid) {
         clear(st.k_q, s.head_dim);
@@ -953,13 +954,13 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     // carries the unwritten cells past the end, which nothing reads.
     if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
     if (st.kv_disk != nullptr) st.kv_disk->rewind_blocks(st.kv_disk_layer, 0);
-    cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
-    cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+    BASALT_GPU_CHECK(cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs));
+    BASALT_GPU_CHECK(cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs));
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
     const KvArena* pooled_in = st.idx_pooled_stride != s.idx_dim ? st.kv_group : st.kv_arena;   // the range backing them
     const int64_t pooled_rows =
         pooled_in != nullptr ? std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2) : st.idx_pooled_rows;
-    cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 4, 0, (size_t) s.idx_dim * 4, (size_t) pooled_rows, cs);
+    BASALT_GPU_CHECK(cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 4, 0, (size_t) s.idx_dim * 4, (size_t) pooled_rows, cs));
 }
 
 namespace {
@@ -1195,16 +1196,16 @@ void stage_timing_name(int slot, const char* name) {
 }
 
 static void st_begin(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) cudaEventRecord(g_st.a[layer][slot], (cudaStream_t) stream);
+    if (g_st.on && layer < 64) BASALT_GPU_CHECK(cudaEventRecord(g_st.a[layer][slot], (cudaStream_t) stream));
 }
 
 static void st_end(int64_t layer, int slot, void* stream) {
-    if (g_st.on && layer < 64) cudaEventRecord(g_st.b[layer][slot], (cudaStream_t) stream);
+    if (g_st.on && layer < 64) BASALT_GPU_CHECK(cudaEventRecord(g_st.b[layer][slot], (cudaStream_t) stream));
 }
 
 void stage_timing_report(int64_t n_layers) {
     if (!g_st.on) return;
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     double tot[STAGE_SLOTS] = {};
     for (int s = 0; s < g_st.nslots; ++s) {
         for (int64_t l = 0; l < n_layers && l < 64; ++l) {
@@ -1383,7 +1384,7 @@ uint64_t doorbell_init(const ModelGeometry& g, int64_t k, Doorbell& db) {    db.
 // ONE region per field, each MAPPED PINNED, so the device and the host have different pointers to the same
 // bytes and no copy is needed to publish them.
 auto alloc = [&](size_t n, void** h, void** d, const char* what) {        if (cudaHostAlloc(h, n, cudaHostAllocMapped) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostAlloc(%s) failed", what);            return false;        }        if (cudaHostGetDevicePointer(d, *h, 0) != cudaSuccess) {            basalt::log::error("basalt", "doorbell_init: cudaHostGetDevicePointer(%s) failed", what);            return false;        }        std::memset(*h, 0, n);        bytes += n;        return true;    };    if (!alloc((size_t) g.n_embd * 4, (void**) &db.h_x_f, (void**) &db.d_x_f, "x_f")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_ids, (void**) &db.d_ids, "ids")) return 0;    if (!alloc((size_t) k * 4, (void**) &db.h_weights, (void**) &db.d_weights, "weights")) return 0;    if (!alloc(4, (void**) &db.h_seq, (void**) &db.d_seq, "seq")) return 0;    if (!alloc(4, (void**) &db.h_flag, (void**) &db.d_flag, "flag")) return 0;    return bytes;}
-void doorbell_free(Doorbell& db) {    if (db.h_x_f) cudaFreeHost(db.h_x_f);    if (db.h_ids) cudaFreeHost(db.h_ids);    if (db.h_weights) cudaFreeHost(db.h_weights);    if (db.h_seq) cudaFreeHost(db.h_seq);    if (db.h_flag) cudaFreeHost(db.h_flag);    db = Doorbell{};}
+void doorbell_free(Doorbell& db) {    if (db.h_x_f) BASALT_GPU_CHECK_QUIET(cudaFreeHost(db.h_x_f));    if (db.h_ids) BASALT_GPU_CHECK_QUIET(cudaFreeHost(db.h_ids));    if (db.h_weights) BASALT_GPU_CHECK_QUIET(cudaFreeHost(db.h_weights));    if (db.h_seq) BASALT_GPU_CHECK_QUIET(cudaFreeHost(db.h_seq));    if (db.h_flag) BASALT_GPU_CHECK_QUIET(cudaFreeHost(db.h_flag));    db = Doorbell{};}
 void doorbell_reset(const Doorbell& db) {
     if (db.h_seq) *db.h_seq = 0;
     if (db.h_flag) *(volatile uint32_t*) db.h_flag = 0;
@@ -1520,8 +1521,8 @@ uint64_t dump_stride_floats(const ModelGeometry& g) {
 static void dump_slot(float* dump, const ModelGeometry& g, int64_t layer, const float* src, uint64_t off,
                       uint64_t n, void* stream) {
     if (dump == nullptr || src == nullptr || n == 0) return;
-    cudaMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
-                    cudaMemcpyDeviceToHost, (cudaStream_t) stream);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dump + (size_t) layer * dump_stride_floats(g) + off, src, n * sizeof(float),
+                    cudaMemcpyDeviceToHost, (cudaStream_t) stream));
 }
 static void dump_half(const BlockBuffers& bb, const ModelGeometry& g, int64_t layer, const float* src,
                       uint64_t off, uint64_t n, void* stream) {

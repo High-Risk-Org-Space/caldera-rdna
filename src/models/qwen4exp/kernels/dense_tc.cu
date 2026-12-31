@@ -12,6 +12,7 @@
 // per thread, issued S - 1 chunks ahead across tile boundaries, the first ones before the grid dependency wait:
 // weights are constant).  The q8_1 columns are read through L1.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -1342,8 +1343,8 @@ constexpr int tile_smem_bytes(int rs) {
 int sm_count() {
     static const int n = [] {
         int dev = 0, v = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&v, cudaDevAttrMultiProcessorCount, dev));
         return v;
     }();
     return n;
@@ -1354,7 +1355,7 @@ int sm_count() {
 // several threads, one per card). A failed opt-in is fatal: the launch would otherwise fail later as invalid.
 static int opt_in_device(const char* who) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "%s: device %d out of range", who, dev);
         std::abort();
@@ -1381,7 +1382,7 @@ void launch_s(const void* w, const void* x, float* y, int n_in, int n_out, int n
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_kernel<TYPE, S, MT, KS>, MT * KS * 128, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_kernel<TYPE, S, MT, KS>, MT * KS * 128, smem));
     if (occ < 1) occ = 1;
     const int ntiles = (n_out + 16 * MT - 1) / (16 * MT);
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1401,7 +1402,7 @@ void launch_tile(const void* w, const void* x, float* y, int n_in, int n_out, in
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_tile_kernel<TYPE>, 256, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_tile_kernel<TYPE>, 256, smem));
     if (occ < 1) occ = 1;
     const int ntiles = (n_out + 15) / 16;
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1429,7 +1430,7 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
     // Every part still runs the whole tile's mma and column loads, so parts past one wave only add a second wave.
     const int smem = one_smem_bytes<TYPE, NW>(n_in);
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_one_kernel<TYPE, NW>, NW * 32, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_one_kernel<TYPE, NW>, NW * 32, smem));
     if (occ < 1) occ = 1;
     const int ntiles = (n_out + 15) / 16;
     int split = 1;
@@ -1475,7 +1476,7 @@ void launch_wide_nb(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, 
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_wide_nb_kernel<Q, TREE, NW>, NW * 32, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_wide_nb_kernel<Q, TREE, NW>, NW * 32, smem));
     if (occ < 1) occ = 1;
     const int ntiles = (m0.n_out + 15) / 16 + (m1.n_out + 15) / 16;
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1494,7 +1495,7 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
         attr[dev].store(true, std::memory_order_release);
     }
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_wide_kernel<Q, TREE, NW>, NW * 32, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_wide_kernel<Q, TREE, NW>, NW * 32, smem));
     if (occ < 1) occ = 1;
     const int ntiles = (m0.n_out + 15) / 16 + (m1.n_out + 15) / 16;
     const int grid = ntiles < occ * sm_count() ? ntiles : occ * sm_count();
@@ -1702,7 +1703,7 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
     auto kern = lq ? (xr ? dense_tc_pair_kernel<true, false, true> : dense_tc_pair_kernel<false, false, true>)
                    : (xr ? dense_tc_pair_kernel<true, false, false> : dense_tc_pair_kernel<false, false, false>);
     int occ = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kern, 256, smem);
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kern, 256, smem));
     if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= 99 * 1024) {
         kern = lq ? dense_tc_pair_kernel<true, true, true> : dense_tc_pair_kernel<true, true, false>;
         smem += 4096;

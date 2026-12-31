@@ -12,6 +12,7 @@
 // first leaves each group of FAN lists its K best (and again past FAN groups), so the context's depth adds levels and
 // never another kernel. The kept blocks' cells go out in ascending order.
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 
 #if defined(BASALT_BACKEND_HIP)
@@ -436,16 +437,16 @@ bool qsa_block_topk_part(const float* scores, const int32_t* steps, int64_t nq, 
         const int32_t* st0 = steps + q0 * kStepCount;
         const float* sc0 = scores + q0 * max_blocks;
         int32_t* ids0 = ids + q0 * cap;
-        partition_kernel<<<(unsigned) (n * parts), PT, 0, st>>>(sc0, st0, max_blocks, cap, (int) parts, cand, ids0);
+        partition_kernel<<<(unsigned) (n * parts), PT, 0, st>>>(sc0, st0, max_blocks, cap, (int) parts, cand, ids0); BASALT_GPU_CHECK_LAUNCH();
         if (parts == 1) continue;
         int64_t stride = 1;   // partitions a list covers
         for (; parts > stride * FAN; stride *= FAN) {
             const int64_t groups = (parts + stride * FAN - 1) / (stride * FAN);
             merge_kernel<kItemsFan, false><<<(unsigned) (n * groups), PT, 0, st>>>(st0, cap, (int) parts, (int) stride,
-                                                                                 (int) groups, cand, nullptr);
+                                                                                 (int) groups, cand, nullptr); BASALT_GPU_CHECK_LAUNCH();
         }
         if ((parts + stride - 1) / stride <= 7)
-            merge_kernel<kItemsFew, true><<<(unsigned) n, PT, 0, st>>>(st0, cap, (int) parts, (int) stride, 1, cand, ids0);
+            { merge_kernel<kItemsFew, true><<<(unsigned) n, PT, 0, st>>>(st0, cap, (int) parts, (int) stride, 1, cand, ids0); BASALT_GPU_CHECK_LAUNCH(); }
         else
             merge_kernel<kItemsFan, true><<<(unsigned) n, PT, 0, st>>>(st0, cap, (int) parts, (int) stride, 1, cand, ids0);
     }

@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/kv.cpp - kv operations.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../load/split_budget.hpp"
@@ -315,7 +316,7 @@ bool Engine::pipe_give_back(std::string& e) {
     const double before0 = free_mib(home_dev()), before1 = free_mib(dev1);
     ver_b.give_back();
     stages[0]->ver_b.give_back();
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const double after0 = free_mib(home_dev()), after1 = free_mib(dev1);
     pipe_batch_on = stage_alt_ = pipe_ok_ = false;
     chains_[1] = Chain{};

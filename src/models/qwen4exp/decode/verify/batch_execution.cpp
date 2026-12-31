@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/device_copy.hpp"
@@ -177,7 +178,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
         err = std::string("verify: batch launch: ") + cudaGetErrorString(le);
         return false;
     }
-    (void) cudaStreamQuery(cs_);
+    BASALT_GPU_IGNORE(cudaStreamQuery(cs_), "polling/flush probe; not-ready is an expected result, not a failure");
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
     const int64_t steps = ar_on() ? 0 : le_ - lb_;   // the zero-doorbell graph rings no layer
@@ -186,7 +187,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
         ple_defer_n_ = 0;
         if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
             ar_handoff();   // the window runs on stale rows and is discarded with the error
-            (void) cudaStreamSynchronize(cs_);
+            BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(cs_));
             return false;
         }
     }

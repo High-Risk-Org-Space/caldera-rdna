@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "common.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -92,40 +93,40 @@ void DecodeEvents::enable(size_t max_windows) {
     on = true;
     // align the host clock to the event clock: poll an event's completion tightly, keep the smallest offset
     auto host_ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-    cudaEventCreate(&cal);
-    cudaEventRecord(cal, nullptr);
-    cudaEventSynchronize(cal);
+    BASALT_GPU_CHECK(cudaEventCreate(&cal));
+    BASALT_GPU_CHECK(cudaEventRecord(cal, nullptr));
+    BASALT_GPU_CHECK(cudaEventSynchronize(cal));
     cal_host = 1e30;
     cudaEvent_t e;
-    cudaEventCreate(&e);
+    BASALT_GPU_CHECK(cudaEventCreate(&e));
     for (int i = 0; i < 200; ++i) {
-        cudaEventRecord(e, nullptr);
+        BASALT_GPU_CHECK(cudaEventRecord(e, nullptr));
         while (cudaEventQuery(e) == cudaErrorNotReady) {}
         const double h = host_ms();
         float t = 0;
-        cudaEventElapsedTime(&t, cal, e);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&t, cal, e));
         cal_host = std::min(cal_host, h - (double) t);
     }
-    cudaEventDestroy(e);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
 }
 
 void DecodeEvents::record(Kind k, cudaStream_t s, size_t ahead) {
     if (!on) return;
     const size_t i = (window + ahead) * kKinds + k;
     if (i >= ev.size() || ev[i] == nullptr) return;
-    cudaEventRecord(ev[i], s);
+    BASALT_GPU_CHECK(cudaEventRecord(ev[i], s));
     set[i] = 1;
 }
 
 std::string DecodeEvents::report() {
     if (!on) return {};
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     std::vector<double> v[8];
     std::vector<std::pair<double, unsigned>> idle;
     std::vector<size_t> idle_w;
     auto at = [&](size_t w, int k) { return ev[w * kKinds + k]; };
     auto ok = [&](size_t w, int k) { return w * kKinds + k < set.size() && set[w * kKinds + k]; };
-    auto el = [&](cudaEvent_t a, cudaEvent_t b) { float ms = 0; cudaEventElapsedTime(&ms, a, b); return (double) ms; };
+    auto el = [&](cudaEvent_t a, cudaEvent_t b) { float ms = 0; BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b)); return (double) ms; };
     for (size_t w = 1; w + 1 <= window; ++w) {
         bool all = ok(w + 1, kVerifyPre) && ok(w + 1, kRunEntry);
         for (int k = 0; k < kRunEntry; ++k) all = all && ok(w, k);

@@ -1,5 +1,6 @@
 // src/models/qwen4exp/kernels/kv_disk.cpp - host lifecycle and DirectFile I/O worker for disk-backed INT8 KV.
 #include "basalt/models/qwen4exp/kernels/kv_disk.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -36,7 +37,7 @@ bool alloc_mapped(size_t count, T** out_h, T** out_d, std::string& err, const ch
     std::memset(h, 0, bytes);
     const cudaError_t e2 = cudaHostGetDevicePointer(&d, h, 0);
     if (e2 != cudaSuccess) {
-        cudaFreeHost(h);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
         err = std::string(label) + ": cudaHostGetDevicePointer: " + cudaGetErrorString(e2);
         return false;
     }
@@ -48,7 +49,7 @@ bool alloc_mapped(size_t count, T** out_h, T** out_d, std::string& err, const ch
 template <typename T>
 void free_mapped(T*& h, T*& d) {
     if (h != nullptr) {
-        cudaFreeHost(h);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
         h = nullptr;
     }
     d = nullptr;
@@ -186,11 +187,11 @@ void KvDiskBacking::release() {
     h_flush_buf_ = nullptr;
 
     if (d_ring_blocks_ != nullptr) {
-        cudaFree(d_ring_blocks_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ring_blocks_));
         d_ring_blocks_ = nullptr;
     }
     if (d_ring_slots_ != nullptr) {
-        cudaFree(d_ring_slots_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ring_slots_));
         d_ring_slots_ = nullptr;
     }
 

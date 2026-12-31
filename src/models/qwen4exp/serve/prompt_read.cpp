@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/prompt_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/host_plan.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -166,8 +167,8 @@ bool PromptRead::refill_one(PfPart& p, std::string& e) {
 void PromptRead::free_own(PfPart& p) {
     if (p.own == nullptr) return;
     const basalt::core::OnDevice on(p.dev);
-    (void) cudaDeviceSynchronize();
-    (void) cudaFree(p.own);
+    BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
+    BASALT_GPU_CHECK_QUIET(cudaFree(p.own));
     rt_.repro_prompt_note(p.cache, 0);
     p.own = nullptr;
     p.own_bytes = 0;
@@ -589,7 +590,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
                     const int64_t blk = kBounceRows / G * G;
                     const size_t cap = (size_t) (kBounceRows * HCN) * sizeof(float);
                     if (cap > rt_.rows_host_bytes_) {
-                        if (rt_.rows_host_ != nullptr) cudaFreeHost(rt_.rows_host_);
+                        if (rt_.rows_host_ != nullptr) BASALT_GPU_CHECK_QUIET(cudaFreeHost(rt_.rows_host_));
                         rt_.rows_host_ = nullptr;
                         rt_.rows_host_bytes_ = 0;
                         if (cudaHostAlloc(&rt_.rows_host_, cap, cudaHostAllocPortable) != cudaSuccess) {
@@ -691,8 +692,8 @@ void Engine::release_kept_own() {
         })) return;
     for (const Freed& f : freed) {
         const basalt::core::OnDevice on(f.dev);
-        (void) cudaDeviceSynchronize();
-        (void) cudaFree(f.ptr);
+        BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
+        BASALT_GPU_CHECK_QUIET(cudaFree(f.ptr));
         repro_prompt_note(f.cache, 0);
     }
 }

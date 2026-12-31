@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/q80_screen.hpp"
@@ -335,7 +336,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             psc.reset(new PdlScope(true, false));
         }
         if (capture_h_ && draft_h_ != nullptr)   // the draft row's pre-head hidden: the block drafter's T1 conditioner input
-            cudaMemcpyAsync(draft_h_, sample_, (size_t) g_->n_embd * 4, cudaMemcpyDeviceToDevice, cs);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(draft_h_, sample_, (size_t) g_->n_embd * 4, cudaMemcpyDeviceToDevice, cs));
         if (!mixer_q8) native_quantize_q8_1(sample_, xq_, (int) N, T, cs);
         const bool sub = dvocab_ != nullptr;
         // the argmax drafts over the base rows only on tier 0
@@ -385,8 +386,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                 q5k_head_mask_unmapped(head_logits_ + (size_t) t * (size_t) nv + (size_t) xbase_, dvocab_ + xbase_,
                                        (int) n_xcap_, cs);
         if (diag_ != nullptr && T == 1)   // the step's logits to the host, for the draft-tree study
-            cudaMemcpyAsync(diag_ + (size_t) chain_j_ * (size_t) diag_stride_, head_logits_, (size_t) nv * sizeof(float),
-                            cudaMemcpyDeviceToHost, cs);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(diag_ + (size_t) chain_j_ * (size_t) diag_stride_, head_logits_, (size_t) nv * sizeof(float),
+                            cudaMemcpyDeviceToHost, cs));
         if (sample_greedy_top_prob(head_logits_, T, (int) nv, sub ? dvocab_ : nullptr, out_ids_, probs_, cs))
             return true;
         SamplerParams sp;

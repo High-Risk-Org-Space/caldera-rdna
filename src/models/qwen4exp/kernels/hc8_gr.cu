@@ -8,6 +8,7 @@
 //
 // Every token's values come from the same operations in the same order whatever the token count.
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 
 #if defined(BASALT_BACKEND_HIP)
@@ -366,20 +367,20 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
     const int full = n_tok / TILE, rest = n_tok % TILE;
     if (full > 0) {
         p.t_base = 0;
-        hc8_down_kernel<TILE><<<dim3((unsigned) MAX_HC, rows, (unsigned) full), DOWN_THREADS, 0, st>>>(p);
-        hc8_up_kernel<TILE><<<dim3(cols, 1, (unsigned) full), UP_THREADS, 0, st>>>(p);
+        hc8_down_kernel<TILE><<<dim3((unsigned) MAX_HC, rows, (unsigned) full), DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH();
+        hc8_up_kernel<TILE><<<dim3(cols, 1, (unsigned) full), UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH();
     }
     p.t_base = full * TILE;
     const dim3 down_grid((unsigned) MAX_HC, rows), up_grid(cols);
     switch (rest) {
         case 0: break;
-        case 1: hc8_down_kernel<1><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<1><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 2: hc8_down_kernel<2><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<2><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 3: hc8_down_kernel<3><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<3><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 4: hc8_down_kernel<4><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<4><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 5: hc8_down_kernel<5><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<5><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        case 6: hc8_down_kernel<6><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<6><<<up_grid, UP_THREADS, 0, st>>>(p); break;
-        default: hc8_down_kernel<7><<<down_grid, DOWN_THREADS, 0, st>>>(p); hc8_up_kernel<7><<<up_grid, UP_THREADS, 0, st>>>(p); break;
+        case 1: hc8_down_kernel<1><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<1><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 2: hc8_down_kernel<2><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<2><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 3: hc8_down_kernel<3><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<3><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 4: hc8_down_kernel<4><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<4><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 5: hc8_down_kernel<5><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<5><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        case 6: hc8_down_kernel<6><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<6><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
+        default: hc8_down_kernel<7><<<down_grid, DOWN_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); hc8_up_kernel<7><<<up_grid, UP_THREADS, 0, st>>>(p); BASALT_GPU_CHECK_LAUNCH(); break;
     }
     static_assert(TILE == 8, "one instantiation per token count below a tile");
     const cudaError_t e = cudaGetLastError();

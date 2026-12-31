@@ -10,6 +10,7 @@
 // scale last.  Logical warp w = 4 q + h owns blocks 16 c + 4 h .. + 3 of the 512-value chunks c = q, q + Q, .. (Q = 2
 // at K = 2048, the pair kernel; 6 at K = 4096, the one-matrix kernel's 24 logical warps).
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
@@ -741,9 +742,9 @@ void launch_mma(int ncols, const void* w0, float* y0, int n0, const void* w1, fl
     constexpr int kMaxDevices = 16;   // the attribute belongs to the device's copy of the kernel: once a device
     static std::atomic<bool> done[kMaxDevices];
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (bytes > 48 * 1024 && (dev < 0 || dev >= kMaxDevices || !done[dev].load(std::memory_order_acquire))) {
-        (void) cudaFuncSetAttribute(dense_sk_mma_kernel<CH, BM, BN, WM, WN, ST>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+        BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(dense_sk_mma_kernel<CH, BM, BN, WM, WN, ST>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
         if (dev >= 0 && dev < kMaxDevices) done[dev].store(true, std::memory_order_release);
     }
     launch_pdl(dense_sk_mma_kernel<CH, BM, BN, WM, WN, ST>, dim3((unsigned) ((n0 + n1) / BM), (unsigned) ((ncols + BN - 1) / BN)),
@@ -1303,7 +1304,7 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
         static int arch_major[64] = {};
         static int sm_count[64] = {};
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         if (dev >= 0 && dev < 64 && arch_major[dev] == 0) {
             cudaDeviceProp prop{};
             if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
@@ -1327,7 +1328,7 @@ void launch_sk(int tiles, const void* w0, float* y0, int n0, const void* w1, flo
         static int arch_major[64] = {};
         static int sm_count[64] = {};
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         if (dev >= 0 && dev < 64 && arch_major[dev] == 0) {
             cudaDeviceProp prop{};
             if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
@@ -1385,7 +1386,7 @@ void launch_ch(int ncols, const void* w0, float* y0, int n0, const void* w1, flo
 #if defined(BASALT_BACKEND_HIP)
         static int arch_major[64] = {};
         int dev = 0;
-        (void) cudaGetDevice(&dev);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
         if (dev >= 0 && dev < 64) {
             if (arch_major[dev] == 0) {
                 cudaDeviceProp prop{};

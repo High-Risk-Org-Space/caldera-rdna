@@ -2,6 +2,7 @@
 //
 // Built with --use_fast_math like native_mmvq.cu, whose Q8_0 x q8_1 dot the exact rows repeat.
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dp4a.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q80p.cuh"
@@ -458,9 +459,9 @@ void launch_wide_gfx11(const void* w, const void* x, float* y, int n_out, int nc
                                               (int) kWideSmemGfx11<NB>),
                          "q80p wide");
             int sms = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_wmma_gfx11_kernel<NB>, kWideWarps * WARP,
-                                                          kWideSmemGfx11<NB>);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_wmma_gfx11_kernel<NB>, kWideWarps * WARP,
+                                                          kWideSmemGfx11<NB>));
             grid[dev] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
         }
@@ -476,7 +477,7 @@ void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, c
 #if defined(BASALT_BACKEND_HIP)
     static int arch_major[64] = {};
     int arch_dev = 0;
-    (void) cudaGetDevice(&arch_dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&arch_dev));
     if (arch_major[arch_dev] == 0) {
         cudaDeviceProp prop{};
         arch_major[arch_dev] = (cudaGetDeviceProperties(&prop, arch_dev) == cudaSuccess) ? prop.major : -1;
@@ -495,8 +496,8 @@ void launch_wide(const void* w, const void* x, float* y, int n_out, int ncols, c
             opt_in_check(cudaFuncSetAttribute(q80p_wide_kernel<NB>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                               (int) kWideSmem<NB>), "q80p wide");
             int sms = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_kernel<NB>, kWideWarps * WARP, kWideSmem<NB>);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_wide_kernel<NB>, kWideWarps * WARP, kWideSmem<NB>));
             grid[dev] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
         }
@@ -881,10 +882,10 @@ void grids(int& screen, int& rows) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!set[dev].load(std::memory_order_relaxed)) {
             int sms = 0, a = 0, b = 0;
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<NB, 8>, WPB * WARP, 0);
-            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NB, NC>, WPB * WARP,
-                                                          (size_t) NC * NB * 4 * sizeof(int4));
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&a, q80p_screen_kernel<NB, 8>, WPB * WARP, 0));
+            BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, q80p_rows_kernel<NB, NC>, WPB * WARP,
+                                                          (size_t) NC * NB * 4 * sizeof(int4)));
             g[dev][0] = (sms > 0 ? sms : 1) * (a > 0 ? a : 1);
             g[dev][1] = (sms > 0 ? sms : 1) * (b > 0 ? b : 1);
             set[dev].store(true, std::memory_order_release);
@@ -912,8 +913,8 @@ void launch(const void* w, const void* x, float* y, int n_out, int n_scr, const 
 template <int NC>
 void launch_list(const float* y, int n_out, const int* k, VScratch* vs, unsigned* list, unsigned* link, cudaStream_t s) {
     int sms = 0, dev = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     q80p_list_kernel<NC><<<(unsigned) std::max(sms, 1), 256, 0, s>>>(y, n_out, k, vs, list, link);
 }
 
@@ -960,14 +961,14 @@ bool q80p_supported(int n_in, int ncols) { return (n_in == 2560 || n_in == 2048)
 
 void q80p_pack(void* rows, int n_in, int64_t n, void* stream) {
     if (n <= 0) return;
-    if (n_in == 2048) q80p_pack_kernel<64><<<(unsigned) n, 64, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
+    if (n_in == 2048) { q80p_pack_kernel<64><<<(unsigned) n, 64, 0, (cudaStream_t) stream>>>((uint8_t*) rows); BASALT_GPU_CHECK_LAUNCH(); }
     else q80p_pack_kernel<80><<<(unsigned) n, 80, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
     check("q80p_pack");
 }
 
 void q80p_unpack(void* rows, int n_in, int64_t n, void* stream) {
     if (n <= 0) return;
-    if (n_in == 2048) q80p_unpack_kernel<64><<<(unsigned) n, 64, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
+    if (n_in == 2048) { q80p_unpack_kernel<64><<<(unsigned) n, 64, 0, (cudaStream_t) stream>>>((uint8_t*) rows); BASALT_GPU_CHECK_LAUNCH(); }
     else q80p_unpack_kernel<80><<<(unsigned) n, 80, 0, (cudaStream_t) stream>>>((uint8_t*) rows);
     check("q80p_unpack");
 }
@@ -1033,9 +1034,9 @@ static void prepare_cols() {
     int screen = 0, rows = 0;
     grids<NB, NC>(screen, rows);
     cudaFuncAttributes fa;
-    cudaFuncGetAttributes(&fa, q80p_screen_kernel<NB, NC>);
-    cudaFuncGetAttributes(&fa, q80p_rows_kernel<NB, NC>);
-    cudaFuncGetAttributes(&fa, q80p_list_kernel<NC>);
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_screen_kernel<NB, NC>));
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_rows_kernel<NB, NC>));
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_list_kernel<NC>));
 }
 
 template <int NB>
@@ -1048,9 +1049,9 @@ void q80p_vhead_prepare() {
     prepare_width<80>();
     prepare_width<64>();
     cudaFuncAttributes fa;
-    cudaFuncGetAttributes(&fa, q80p_post_kernel);
-    cudaFuncGetAttributes(&fa, q80p_fetch_kernel);
-    cudaFuncGetAttributes(&fa, q80p_merge_kernel);
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_post_kernel));
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_fetch_kernel));
+    BASALT_GPU_CHECK(cudaFuncGetAttributes(&fa, q80p_merge_kernel));
     check("q80p_vhead_prepare");
 }
 

@@ -3,6 +3,7 @@
 // The per-token arithmetic of every kernel here is transcribed from its single-token original (fused_gdn.cu,
 // elementwise.cu) with the same operation order, so a verify window reproduces plain decode bit for bit.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "resident_plan.cuh"
 #include "basalt/kernels/gdn_commit.cuh"
@@ -1011,7 +1012,7 @@ __global__ void mtp_draft_cond_kernel(CondHandles hs, int n, const float* __rest
                                       const float* hist, int j) {
     const float p = probs[*row];
     const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
+    BASALT_GPU_IGNORE(cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u), "device-side call; no host error path to check");
     for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
 }
 }  // namespace
@@ -1085,7 +1086,7 @@ __global__ void mtp_step_end_kernel(const int32_t* __restrict__ ids, const int32
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
     if (n <= 0) return;
     const bool keep = mtp_chain_keep(hist, p, j, th_bits);
-    cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u);
+    BASALT_GPU_IGNORE(cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[0], keep ? 1u : 0u), "device-side call; no host error path to check");
     for (int k = 1; k < n; ++k) cudaGraphSetConditional((cudaGraphConditionalHandle) hs.h[k], 0u);
 #endif
 }
@@ -1259,7 +1260,7 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
     }
     if (n_keep != nullptr && t_out_begin >= n_tok) {
         gdn_step_commit_kernel<<<dim3((unsigned) h_v, 4u), dim3(32, RG), 0, (cudaStream_t) stream>>>(
-            state, h, conv_channels, gate, beta, h_k, h_v, n_keep);
+            state, h, conv_channels, gate, beta, h_k, h_v, n_keep); BASALT_GPU_CHECK_LAUNCH();
     } else {
         if (silu)
             launch_pdl(gdn_step_norm_multi_kernel<true>, dim3((unsigned) h_v), dim3(S, RG), 0, (cudaStream_t) stream,
@@ -1381,7 +1382,7 @@ namespace { __global__ void gpu_stamp_kernel(unsigned long long* buf, int i) {
     buf[i] = t;
 } }
 void gpu_stamp(unsigned long long* buf, int i, void* stream) {
-    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i);
+    gpu_stamp_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(buf, i); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::kernels

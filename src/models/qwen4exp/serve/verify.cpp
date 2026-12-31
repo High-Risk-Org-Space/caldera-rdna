@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/verify.cpp - verify operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 #include "../cli/kv_batch.hpp"
@@ -24,7 +25,7 @@ bool Engine::fixed_experts(basalt::core::VerifyHits& h, int dev) {
     const basalt::core::OnDevice on(dev);
     int32_t* p = nullptr;
     if (cudaMalloc((void**) &p, le * 4) != cudaSuccess || cudaMemset(p, 0xff, le * 4) != cudaSuccess) {
-        if (p != nullptr) cudaFree(p);
+        if (p != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         basalt::log::error("basalt serve", "--diag-fixed-experts: the residency table on CUDA%d", dev);
         return false;
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -62,7 +63,7 @@ struct Stager {
     int device = -1;
 
     bool init(size_t blob_bytes, int nthreads) {
-        cudaGetDevice(&device);
+        BASALT_GPU_CHECK(cudaGetDevice(&device));
         buf.assign((size_t) kRing, nullptr);
         pinned.assign((size_t) kRing, 0);
         dma_done.assign((size_t) kRing, nullptr);
@@ -86,12 +87,12 @@ struct Stager {
         for (auto& t : threads) t.join();
         const core::OnDevice od(device);
         for (size_t i = 0; i < dma_done.size(); ++i)
-            if (dma_done[i]) cudaEventDestroy(dma_done[i]);
+            if (dma_done[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(dma_done[i]));
         for (size_t i = 0; i < buf.size(); ++i)
-            if (buf[i] && i < pinned.size() && pinned[i]) cudaFreeHost(buf[i]);
+            if (buf[i] && i < pinned.size() && pinned[i]) BASALT_GPU_CHECK_QUIET(cudaFreeHost(buf[i]));
     }
     void work() {
-        cudaSetDevice(device);
+        BASALT_GPU_CHECK(cudaSetDevice(device));
         uint32_t seen = 0;
         for (;;) {
             {
@@ -115,7 +116,7 @@ struct Stager {
                 // and done - for a generation's first kRing jobs that is the previous generation's last DMA from
                 // the buffer, which nothing else waits for when a chunk ends without a sync (no MTP) or the DMA
                 // was a ring entry the routing skipped (an event never recorded returns at once)
-                cudaEventSynchronize(dma_done[b]);
+                BASALT_GPU_CHECK(cudaEventSynchronize(dma_done[b]));
                 const Job& jb = jobs[(size_t) j];
                 if (jb.fd >= 0) {
                     if (!read_file(jb, buf[b])) std::memcpy(buf[b], jb.src, jb.bytes);   // the mapping as the fallback
@@ -179,7 +180,7 @@ struct Stager {
     }
     /// The launching thread queued job j's DMA on `copy`: its buffer is free once that is done.
     void issued_one(int j, cudaStream_t copy) {
-        cudaEventRecord(dma_done[j % kRing], copy);
+        BASALT_GPU_CHECK(cudaEventRecord(dma_done[j % kRing], copy));
         issued.store(j + 1, std::memory_order_release);
     }
     /// No job is running after this (the end of a layer, or an early return in the middle of one).

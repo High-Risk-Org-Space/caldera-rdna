@@ -1,5 +1,6 @@
 // src/models/qwen4exp/decode/dflash2.cpp - see the header.
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -123,25 +124,25 @@ bool Dflash2Config::from_meta(const Json& meta, const ModelGeometry& g, uint64_t
 
 void Dflash2Drafter::destroy_batch_graphs() {
     for (BatchGraph& g : batch_graphs_)
-        if (g.exec != nullptr) cudaGraphExecDestroy(g.exec);
+        if (g.exec != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(g.exec));
     batch_graphs_.clear();
     batch_warmed_ = false;
 }
 
 Dflash2Drafter::~Dflash2Drafter() {
     destroy_batch_graphs();
-    for (void* p : allocs_) cudaFree(p);
-    if (h_meta_) cudaFreeHost(h_meta_);
-    if (h_ids_) cudaFreeHost(h_ids_);
-    if (h_conf_) cudaFreeHost(h_conf_);
-    if (h_draws_) cudaFreeHost(h_draws_);
-    if (pred_host_) cudaFreeHost(pred_host_);
-    if (succ_host_) cudaFreeHost(succ_host_);
+    for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (h_meta_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_meta_));
+    if (h_ids_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_));
+    if (h_conf_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_conf_));
+    if (h_draws_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_draws_));
+    if (pred_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(pred_host_));
+    if (succ_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(succ_host_));
     for (Lane& ln : lane_)
-        if (ln.h_pos) cudaFreeHost(ln.h_pos);
-    if (own_) cudaStreamDestroy(own_);
-    if (early_) cudaStreamDestroy(early_);
-    if (early_done_) cudaEventDestroy(early_done_);
+        if (ln.h_pos) BASALT_GPU_CHECK_QUIET(cudaFreeHost(ln.h_pos));
+    if (own_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(own_));
+    if (early_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(early_));
+    if (early_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(early_done_));
 }
 
 void* Dflash2Drafter::dev(size_t bytes, bool& ok) {
@@ -192,8 +193,8 @@ bool Dflash2Drafter::map_selector_codebooks(const uint16_t* pred, const uint16_t
     void* succ_host = nullptr;
     if (!map(pred_host, pred_device) || !map(succ_host, succ_device)) {
         (void) cudaGetLastError();
-        if (pred_host) cudaFreeHost(pred_host);
-        if (succ_host) cudaFreeHost(succ_host);
+        if (pred_host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(pred_host));
+        if (succ_host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(succ_host));
         return false;
     }
     std::memcpy(pred_host, pred, bytes);
@@ -361,7 +362,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         }
         const size_t n = (size_t) (rows * K) / 32 * 34;
         if (n > q8_cap) {
-            if (q8_tmp) cudaFree(q8_tmp);
+            if (q8_tmp) BASALT_GPU_CHECK_QUIET(cudaFree(q8_tmp));
             q8_tmp = nullptr;
             q8_cap = n;
             if (cudaMalloc(&q8_tmp, n) != cudaSuccess) { err = "dflash2: out of device memory"; return m; }
@@ -405,7 +406,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         D.base_a = f32(p + "attention_conv.base_kernel", 4 * N);
         D.base_f = f32(p + "mlp_conv.base_kernel", 4 * N);
     }
-    if (q8_tmp) cudaFree(q8_tmp);
+    if (q8_tmp) BASALT_GPU_CHECK_QUIET(cudaFree(q8_tmp));
     if (!err.empty()) return false;
     if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
     host.clear();
@@ -474,7 +475,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         err = "dflash2: out of device memory for its rings and scratch";
         return false;
     }
-    cudaMemset(picks_, 0, (size_t) (RB + 64) * 4);
+    BASALT_GPU_CHECK(cudaMemset(picks_, 0, (size_t) (RB + 64) * 4));
     // the window gemm's workspace: every call shape, for the most rows a call takes
     size_t need_p = 0, need_t = 0;
     auto need = [&](int64_t K, std::initializer_list<int64_t> rows, int T) {
@@ -510,7 +511,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
         ln.ws.tickets = (int32_t*) dev(need_t * 4, ok);
         ln.ws.partial_floats = need_p;
         ln.ws.tickets_n = need_t;
-        if (ok) cudaMemset(ln.ws.tickets, 0, need_t * 4);
+        if (ok) BASALT_GPU_CHECK(cudaMemset(ln.ws.tickets, 0, need_t * 4));
     }
     if (!ok) { err = "dflash2: out of device memory for its workspace"; return false; }
     for (int k = 0; k < 2; ++k) {
@@ -520,7 +521,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
     }
     // the block's input rows: the anchor (set per draft), then the mask token
     std::vector<int32_t> tk((size_t) RB, c_.mask_id);
-    cudaMemcpy(tok_, tk.data(), (size_t) RB * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(tok_, tk.data(), (size_t) RB * 4, cudaMemcpyHostToDevice));
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
     kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture
     df_batch_graph_on_ = basalt::core::exp_flag("df_batch_graph", 1) != 0;
@@ -650,7 +651,7 @@ bool Dflash2Drafter::rings_for(int sess, std::string& err) {
     }
     if (cudaMemset(p, 0, bytes) != cudaSuccess || cudaStreamSynchronize(nullptr) != cudaSuccess) {
         err = std::string("dflash2: zeroing a session's rings: ") + cudaGetErrorString(cudaGetLastError());
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
         return false;
     }
     allocs_.push_back(p);
@@ -682,7 +683,7 @@ bool Dflash2Drafter::commit(int lane, int sess, int row0, int n, int64_t pos, cu
     int32_t* hp = ln.h_pos + (size_t) ln.at * 3;
     ln.at += n;
     for (int t = 0; t < n; ++t) hp[t * 3] = hp[t * 3 + 1] = hp[t * 3 + 2] = (int32_t) (pos + t);
-    cudaMemcpyAsync(ln.pos3, hp, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ln.pos3, hp, (size_t) n * 3 * 4, cudaMemcpyHostToDevice, s));
     std::optional<kernels::PdlScope> pdl(std::in_place, true, true);
     wg::pack(ln.taps + (size_t) row0 * K, K, K, n, ln.act, s);
     {
@@ -756,7 +757,7 @@ bool Dflash2Drafter::commit_window(const int* sess, const int* row0, const int* 
             int32_t* h = hp + (size_t) (row0[i] + t) * 3;
             h[0] = h[1] = h[2] = (int32_t) (pos[i] + t);
         }
-    cudaMemcpyAsync(ln.pos3, hp, (size_t) T * 3 * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ln.pos3, hp, (size_t) T * 3 * 4, cudaMemcpyHostToDevice, s));
     const kernels::PdlScope pdl(true, true);
     wg::pack(ln.taps, K, K, T, ln.act, s);
     {
@@ -793,9 +794,9 @@ void Dflash2Drafter::emit_solo_draft(int sess, int64_t pos, bool use_pos_dev, cu
     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
     const int groups = (int) (N / c_.conv_group);
     // the anchor, then 3 positions a row, in one copy (the mask rows' ids at tok_ + 1 are used once, above)
-    cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s));
     const int32_t* pos3 = tok_ + 1;
-    cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s));
     native_embed()->gather_dev(tok_, 1, x_, s);
     kernels::WindowSegs segs;
     segs.n = 1;
@@ -919,7 +920,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     for (int t = 0; t < B; ++t) h_meta_[1 + 3 * t] = h_meta_[2 + 3 * t] = h_meta_[3 + 3 * t] = (int32_t) (pos + t);
     if (!mask_x_set_) {   // the mask rows once: a draft gathers only its anchor
         const std::vector<int32_t> mk((size_t) D1, c_.mask_id);
-        cudaMemcpyAsync(tok_ + 1, mk.data(), (size_t) D1 * 4, cudaMemcpyHostToDevice, s);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(tok_ + 1, mk.data(), (size_t) D1 * 4, cudaMemcpyHostToDevice, s));
         native_embed()->gather_dev(tok_ + 1, D1, mask_x_, s);
         mask_x_set_ = true;
     }
@@ -947,7 +948,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                 const cudaError_t le = cudaGetLastError();
                 basalt::log::warn("basalt dflash2", "solo draft graph launch failed (%s); falling back to eager",
                                   cudaGetErrorString(le));
-                cudaGraphExecDestroy(bg->exec);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(bg->exec));
                 bg->exec = nullptr;
             }
         } else if (!batch_warmed_) {
@@ -970,9 +971,9 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                 cudaGraphExec_t exec = nullptr;
                 size_t nnodes = 0;
                 if (ce == cudaSuccess && graph != nullptr) {
-                    (void) cudaGraphGetNodes(graph, nullptr, &nnodes);
+                    BASALT_GPU_CHECK_QUIET(cudaGraphGetNodes(graph, nullptr, &nnodes));
                     const cudaError_t ie = cudaGraphInstantiateWithFlags(&exec, graph, 0);
-                    cudaGraphDestroy(graph);
+                    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                     graph = nullptr;
                     if (ie == cudaSuccess && exec != nullptr &&
                         cudaGraphUpload(exec, s) == cudaSuccess &&
@@ -983,10 +984,10 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                         if (cudaGraphLaunch(exec, s) == cudaSuccess) launched_graph = true;
                     } else {
                         (void) cudaGetLastError();
-                        if (exec != nullptr) cudaGraphExecDestroy(exec);
+                        if (exec != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
                     }
                 } else {
-                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    if (graph != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                     (void) cudaGetLastError();
                 }
             } else {
@@ -1003,8 +1004,8 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
     }
     kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, ids_, conf_, draw, s,
                             nullptr, nullptr, pairs_, {col_of_, pred_all_, succ_all_});
-    cudaMemcpyAsync(h_ids_, ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
-    cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(h_ids_, ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s));
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
     ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++rounds;
@@ -1048,7 +1049,7 @@ void Dflash2Drafter::emit_draft_pass(const int* sess, const int64_t* pos, int co
     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
     const int groups = (int) (N / c_.conv_group);
     int32_t* ht = h_meta_ + (size_t) 4 * B * out0;
-    cudaMemcpyAsync(tok_, ht, (size_t) RB * 4 * 4, cudaMemcpyHostToDevice, s);   // tokens, then positions (3 a row)
+    BASALT_GPU_CHECK(cudaMemcpyAsync(tok_, ht, (size_t) RB * 4 * 4, cudaMemcpyHostToDevice, s));   // tokens, then positions (3 a row)
     native_embed()->gather_dev(tok_, RB, x_, s);
     const int32_t* pos3 = tok_ + RB;
     kernels::WindowSegs segs;
@@ -1210,7 +1211,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 const cudaError_t le = cudaGetLastError();
                 basalt::log::warn("basalt dflash2", "batch draft graph launch failed (%s); falling back to eager",
                                   cudaGetErrorString(le));
-                cudaGraphExecDestroy(bg->exec);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(bg->exec));
                 bg->exec = nullptr;
             }
         } else if (!batch_warmed_) {
@@ -1233,9 +1234,9 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 cudaGraphExec_t exec = nullptr;
                 size_t nnodes = 0;
                 if (ce == cudaSuccess && graph != nullptr) {
-                    (void) cudaGraphGetNodes(graph, nullptr, &nnodes);
+                    BASALT_GPU_CHECK_QUIET(cudaGraphGetNodes(graph, nullptr, &nnodes));
                     const cudaError_t ie = cudaGraphInstantiateWithFlags(&exec, graph, 0);
-                    cudaGraphDestroy(graph);
+                    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                     graph = nullptr;
                     if (ie == cudaSuccess && exec != nullptr &&
                         cudaGraphUpload(exec, s) == cudaSuccess &&
@@ -1246,10 +1247,10 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                         if (cudaGraphLaunch(exec, s) == cudaSuccess) launched_graph = true;
                     } else {
                         (void) cudaGetLastError();
-                        if (exec != nullptr) cudaGraphExecDestroy(exec);
+                        if (exec != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
                     }
                 } else {
-                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    if (graph != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
                     (void) cudaGetLastError();
                 }
             } else {
@@ -1271,7 +1272,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 hd[i].q_p = nullptr;
             }
         }
-        cudaMemcpyAsync(d_draws_ + out0, hd, (size_t) count * sizeof(kernels::CandidateDraw), cudaMemcpyHostToDevice, s);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_draws_ + out0, hd, (size_t) count * sizeof(kernels::CandidateDraw), cudaMemcpyHostToDevice, s));
         d_draws = d_draws_ + out0;
     }
     int32_t* pass_ids = ids_ + (size_t) out0 * (size_t) D1;
@@ -1279,15 +1280,15 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
     kernels::candidate_path_slots(lp_ + (size_t) kernels::kLogprobStride, kernels::kLogprobStride, c_.top_k, selh_ + (size_t) c_.rank,
                                   pred_, succ_, c_.rank, tok_, D1, pass_ids, pass_conf, count, (int64_t) B * kernels::kLogprobStride,
                                   (int64_t) B * c_.rank, B, D1, s, {col_of_, pred_all_, succ_all_}, d_draws);
-    cudaMemcpyAsync(h_ids_ + (size_t) out0 * D1, pass_ids, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s);
-    cudaMemcpyAsync(h_conf_ + (size_t) out0 * D1, pass_conf, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(h_ids_ + (size_t) out0 * D1, pass_ids, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(h_conf_ + (size_t) out0 * D1, pass_conf, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s));
     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: batch draft failed on the device"; return false; }
     return true;
 }
 
 int Dflash2Drafter::take_batch(int i, cudaStream_t s, int32_t* ids, float* conf, int max_n) {
     if (!batch_synced_) {
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         batch_synced_ = true;
     }
     const int D1 = drafts(), n = std::min(D1, max_n);
@@ -1297,7 +1298,7 @@ int Dflash2Drafter::take_batch(int i, cudaStream_t s, int32_t* ids, float* conf,
 }
 
 int Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
-    cudaStreamSynchronize(s);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
     const int n = std::min(drafts(), max_n);
     std::copy(h_ids_, h_ids_ + n, ids);
     std::copy(h_conf_, h_conf_ + n, conf);

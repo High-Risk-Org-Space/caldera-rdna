@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "common.hpp"
 #include "basalt/core/spin_wait.hpp"
 #include "basalt/models/qwen4exp/decode/draft_step_checks.hpp"
@@ -101,7 +102,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
             return false;
         }
         decode_events().record(DecodeEvents::kDraftPost, cs_);
-        (void) cudaStreamQuery(cs_);
+        BASALT_GPU_IGNORE(cudaStreamQuery(cs_), "polling/flush probe; not-ready is an expected result, not a failure");
         decode_gaps().mark(7);
         run_launch_hook();
         prefetch_ple(tokens[a]);
@@ -149,7 +150,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
                         err = std::string("mtp draft step: ") + cudaGetErrorString(cudaGetLastError());
                         return false;
                     }
-                    (void) cudaStreamQuery(cs_);
+                    BASALT_GPU_IGNORE(cudaStreamQuery(cs_), "polling/flush probe; not-ready is an expected result, not a failure");
                 }
                 prefetch_ple(drafts[j - 1]);
                 wait_step(j);
@@ -215,7 +216,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
 cudaEvent_t MtpDrafter::done_event() {
     const OnDevice on_device(device_);
     if (ev_done_ == nullptr && cudaEventCreateWithFlags(&ev_done_, cudaEventDisableTiming) != cudaSuccess) return nullptr;
-    cudaEventRecord(ev_done_, cs_);
+    BASALT_GPU_CHECK(cudaEventRecord(ev_done_, cs_));
     return ev_done_;
 }
 

@@ -41,6 +41,7 @@
 //    BIT-EXACT assertion plus a full-precision probe of the intermediate found it.  That is the strongest
 //    argument in this file for keeping both.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 
 #include "basalt/kernels/f16_bits.hpp"
@@ -671,12 +672,12 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
     // per DEVICE: the opt-in is a device setting (a layer split runs this on two cards)
     static size_t s_configured_dev[64] = {};
     int cur_dev = 0;
-    cudaGetDevice(&cur_dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&cur_dev));
     size_t& s_configured = s_configured_dev[(cur_dev >= 0 && cur_dev < 64) ? cur_dev : 0];
     if (smem > s_configured) {
         int dev = 0, max_shared = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&max_shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&max_shared, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
         if ((int) smem > max_shared) {
             basalt::log::error("basalt", "qsa: qsa_attend: max_ids %lld needs %zu B of shared, over the %d B limit",
                          (long long) max_ids, smem, max_shared);

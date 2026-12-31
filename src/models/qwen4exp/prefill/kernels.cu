@@ -1,5 +1,6 @@
 // src/models/qwen4exp/prefill/kernels.cu - see include/basalt/models/qwen4exp/prefill/kernels.hpp.
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
@@ -189,12 +190,12 @@ __global__ void h_to_f_kernel(const uint16_t* __restrict__ x, float* __restrict_
 }  // namespace
 void h_to_f(const uint16_t* x, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
-    h_to_f_kernel<<<(unsigned) ((n + 8 * 256 - 1) / (8 * 256)), 256, 0, (cudaStream_t) stream>>>(x, y, n);
+    h_to_f_kernel<<<(unsigned) ((n + 8 * 256 - 1) / (8 * 256)), 256, 0, (cudaStream_t) stream>>>(x, y, n); BASALT_GPU_CHECK_LAUNCH();
 }
 void warm_prompt_kernels() {
 
     cudaFuncAttributes a;
-    (void) cudaFuncGetAttributes(&a, prefill_a3b::gr_broadcast_kernel);   // this file's kernels, every shape's copy
+    BASALT_GPU_CHECK_QUIET(cudaFuncGetAttributes(&a, prefill_a3b::gr_broadcast_kernel));   // this file's kernels, every shape's copy
     (void) cudaGetLastError();
     basalt::kernels::gdn_prompt_warm();
     basalt::kernels::native_qsa_indexer_warm();

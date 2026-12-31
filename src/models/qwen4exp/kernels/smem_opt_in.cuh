@@ -3,6 +3,7 @@
 // store; a failed opt-in is fatal because the launch would otherwise fail later as invalid.
 #pragma once
 #include "basalt/gpu/runtime.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,7 +14,7 @@ namespace basalt::kernels {
 
 inline int opt_in_device(const char* who) {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) {
         basalt::log::error("basalt", "%s: device %d out of range", who, dev);
         std::abort();

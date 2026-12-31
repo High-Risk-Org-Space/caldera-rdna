@@ -35,6 +35,7 @@
 //     item's first weights into L2 while the current one runs.
 // Same math as above, rounded in another order: the products agree to the last bits, H's int8 codes almost always.
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/gpu/hip_mma.cuh"
@@ -1009,14 +1010,14 @@ template <int WT, bool GU> bool setup_v2(int& occ) {
 
 const DevInfo& dev_info() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     std::lock_guard<std::mutex> lk(g_mu);
     DevInfo& d = g_dev[dev & 31];
     if (d.done) return d;
     d.done = true;
     int major = 0;
-    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-    cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&d.sms, cudaDevAttrMultiProcessorCount, dev));
     if (major < 8) return d;
     int occ = 1 << 20;
     d.ok = setup_one<T_IQ2_XXS, true>(occ) && setup_one<T_IQ2_XS, true>(occ) && setup_one<T_IQ2_S, true>(occ) &&
@@ -1043,7 +1044,7 @@ bool v2_wanted() {
 int v2_occ() {
     if (!v2_wanted() || !dev_info().ok) return 0;
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     std::lock_guard<std::mutex> lk(g_mu);
     DevInfo& d = g_dev[dev & 31];
     if (d.v2 < 0) {
@@ -1078,8 +1079,8 @@ void launch(int ww, unsigned grid, const Batch& b, const NativeGeom& g, const Ta
             const int32_t* src, void* out, float* dm, cudaStream_t s) {
     const uint8_t* a = (const uint8_t*) act;
     uint8_t* o = (uint8_t*) out;
-    if (ww == 4) native_kernel<T, GU, 4, TU><<<grid, THREADS, smem_bytes(T, 4, TU), s>>>(b, g, tb, a, src, o, dm);
-    else native_kernel<T, GU, 2, TU><<<grid, THREADS, smem_bytes(T, 2, TU), s>>>(b, g, tb, a, src, o, dm);
+    if (ww == 4) { native_kernel<T, GU, 4, TU><<<grid, THREADS, smem_bytes(T, 4, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
+    else { native_kernel<T, GU, 2, TU><<<grid, THREADS, smem_bytes(T, 2, TU), s>>>(b, g, tb, a, src, o, dm); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 bool mix_covered(int tg, int tu) {
@@ -1095,7 +1096,7 @@ template <int WT, bool GU>
 void launch_v2(unsigned grid, const Batch& b, const NativeGeom& g, const Tables& tb, const void* act,
                const int32_t* src, void* out, float* dm, int* ctr, cudaStream_t s) {
     v2_kernel<WT, GU><<<grid, V2_THREADS, V2<WT, GU>::SMEM, s>>>(b, g, tb, (const uint8_t*) act, src, (uint8_t*) out,
-                                                                   dm, ctr);
+                                                                   dm, ctr); BASALT_GPU_CHECK_LAUNCH();
 }
 bool v2_gu_covered(int t) {
     return t == T_IQ2_XXS || t == T_IQ2_XS || t == T_IQ2_S || t == T_IQ3_XXS || t == T_IQ3_S;

@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -96,7 +97,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
     pp->cap_rows = pp->T_max * K;
     int prim = 0;
-    cudaGetDevice(&prim);
+    BASALT_GPU_CHECK(cudaGetDevice(&prim));
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;

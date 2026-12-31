@@ -4,6 +4,7 @@
 // same way.  The router part reproduces kernels built WITH fast math (the MMVF GEMV and the native top-10): those
 // operations are spelled out as the flush-to-zero PTX instructions that build emits.
 #include "basalt/core/cuda_cc.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -83,7 +84,7 @@ cudaError_t hc8_alloc(void** out, size_t bytes) {
     static char* bases[16] = {};
     static size_t lefts[16] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 16) return cudaMalloc(out, bytes);
     char*& base = bases[dev];
     size_t& left = lefts[dev];
@@ -115,9 +116,9 @@ bool hc8_make(const uint16_t* w, int rows, int cols, Hc8Copy& c) {
         return false;
     }
     c.s = reinterpret_cast<uint16_t*>(c.q + n);
-    cudaMemset(c.s, 0, (size_t) rows * srow * 2);
-    hc8_quant_kernel<<<(unsigned) ((groups + 255) / 256), 256>>>(w, groups, gpr, srow, c.q, c.s, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaMemset(c.s, 0, (size_t) rows * srow * 2));
+    hc8_quant_kernel<<<(unsigned) ((groups + 255) / 256), 256>>>(w, groups, gpr, srow, c.q, c.s, nullptr); BASALT_GPU_CHECK_LAUNCH();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     return true;
 }
 
@@ -149,7 +150,7 @@ void hc8_prepare(const uint16_t* w, int rows, int cols) {
     if (g_hc8.count(w)) return;
     int dev = 0;
     cudaPointerAttributes pa{};
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (cudaPointerGetAttributes(&pa, w) != cudaSuccess || pa.type != cudaMemoryTypeDevice || pa.device != dev) {
         cudaGetLastError();
         return;
@@ -216,7 +217,7 @@ void hc8_dequant_bf16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, 
     if (n <= 0) return;
     const int64_t units = n * v.cols / 8;
     hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
-                                                                                              row0, n, out);
+                                                                                              row0, n, out); BASALT_GPU_CHECK_LAUNCH();
 }
 size_t hc8_bytes() {
     std::lock_guard<std::mutex> lk(g_hc8_mu);
@@ -2181,7 +2182,7 @@ std::mutex g_dev_mu;
 
 const DevInfo& dev_info() {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 16) {
         static DevInfo none;
         return none;
@@ -2191,10 +2192,10 @@ const DevInfo& dev_info() {
         std::lock_guard<std::mutex> lk(g_dev_mu);
         if (!d.checked.load(std::memory_order_relaxed)) {
             int major = 0, minor = 0, sms = 0, optin = 0;
-            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
-            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev);
-            cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-            cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev));
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+            BASALT_GPU_CHECK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
             d.sms = sms;
             d.ok = basalt::core::cuda_cc_is_ours(major, minor) && optin >= SMEM + 1024 &&
                    cudaMalloc((void**) &d.t10, ((size_t) NE + (size_t) sms * 2 * KT) * 4) == cudaSuccess &&
@@ -2270,7 +2271,7 @@ cudaError_t hc8_alloc(void** out, size_t bytes) {
     static char* bases[16] = {};
     static size_t lefts[16] = {};
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 16) return cudaMalloc(out, bytes);
     char*& base = bases[dev];
     size_t& left = lefts[dev];
@@ -2303,9 +2304,9 @@ bool hc8_make(const uint16_t* w, int rows, int cols, Hc8Copy& c) {
         return false;
     }
     c.s = reinterpret_cast<uint16_t*>(c.q + n);
-    cudaMemset(c.s, 0, (size_t) rows * srow * 2);
-    hc8_quant_kernel<<<(unsigned) ((groups + 255) / 256), 256>>>(w, groups, gpr, srow, c.q, c.s, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaMemset(c.s, 0, (size_t) rows * srow * 2));
+    hc8_quant_kernel<<<(unsigned) ((groups + 255) / 256), 256>>>(w, groups, gpr, srow, c.q, c.s, nullptr); BASALT_GPU_CHECK_LAUNCH();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     return true;
 }
 
@@ -2340,7 +2341,7 @@ void hc8_prepare(const uint16_t* w, int rows, int cols) {
     if (g_hc8.count(w)) return;
     int dev = 0;
     cudaPointerAttributes pa{};
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (cudaPointerGetAttributes(&pa, w) != cudaSuccess || pa.type != cudaMemoryTypeDevice || pa.device != dev) {
         cudaGetLastError();
         return;   // another card's matrix: its reads stay bf16
@@ -2412,7 +2413,7 @@ void hc8_dequant_bf16(const Hc8View& v, int64_t row0, int64_t n, uint16_t* out, 
     if (n <= 0) return;
     const int64_t units = n * v.cols / 8;
     hc8_dequant_bf16_kernel<<<(unsigned) ((units + 255) / 256), 256, 0, (cudaStream_t) stream>>>(v.q, v.s, v.cols, v.srow,
-                                                                                              row0, n, out);
+                                                                                              row0, n, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 size_t hc8_bytes() {
@@ -2797,8 +2798,8 @@ __global__ void hold_sms_kernel(volatile int* go, int* started) {
 }  // namespace
 void hc_test_hold_sms(int k, int* go, int* started, void* stream) {
     constexpr int bytes = 64 * 1024;
-    cudaFuncSetAttribute(hold_sms_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
-    hold_sms_kernel<<<k, 32, bytes, (cudaStream_t) stream>>>(go, started);
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(hold_sms_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+    hold_sms_kernel<<<k, 32, bytes, (cudaStream_t) stream>>>(go, started); BASALT_GPU_CHECK_LAUNCH();
 }
 #endif
 

@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 
@@ -28,7 +29,7 @@ bool mapped(size_t bytes, void** h, void** d) {
 
 bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionState& ss, int max_t, LoadPlan& plan, std::string& err,
                       int64_t window) {
-    cudaGetDevice(&device_);   // a layer split's last stage on another GPU: the drafter lives there
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));   // a layer split's last stage on another GPU: the drafter lives there
     g_ = &g;
     ss_ = &ss;
     if (ple_ss_ == nullptr) ple_ss_ = &ss;
@@ -77,7 +78,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
             return false;
         }
         if (hc8_out) {
-            (void) cudaMemset(dense_, 0, (size_t) dense_size);   // the gaps between the matrices read as zero
+            BASALT_GPU_CHECK_QUIET(cudaMemset(dense_, 0, (size_t) dense_size));   // the gaps between the matrices read as zero
             for (size_t i = 0; i < tensors_.size(); ++i) {
                 if (is_hc8_matrix(tensors_[i])) continue;
                 LoadItem it;
@@ -169,7 +170,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
             basalt::log::warn("basalt mtp", "no pinned RAM left for the draft layer's K/V copy; keeping it in VRAM");
             cudaGetLastError();
             qsa_state_release(st_);
-            cudaFree(state_arena_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(state_arena_));
             state_arena_ = nullptr;
             st_ = QsaState{};
             ring = -1;   // fully resident
@@ -187,7 +188,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     }
     if (st_.kv_arena != nullptr) ss.kv_extra.push_back(st_.kv_arena);
     qsa_state_zero(st_, g, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     vram_ += sb;
     cur_ = n_stores_;
     uint64_t draft_kv_bytes = sb;
@@ -275,7 +276,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     Bump count;
     carve(count);
     if (cudaMalloc(&arena_, count.used) != cudaSuccess) { err = "mtp: buffers do not fit"; return false; }
-    cudaMemset(arena_, 0, count.used);
+    BASALT_GPU_CHECK(cudaMemset(arena_, 0, count.used));
     Bump real;
     real.base = (uint8_t*) arena_;
     carve(real);
@@ -350,7 +351,7 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         }
     }
     if (basalt::core::diagnostics().profile && cudaMalloc((void**) &gstamp_, 16) == cudaSuccess)
-        cudaMemset(gstamp_, 0, 16);
+        BASALT_GPU_CHECK(cudaMemset(gstamp_, 0, 16));
     const double files_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_files).count();
     basalt::log::info("basalt mtp", "draft layer loaded, %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in %.2f s (%.0f MiB/s)",
                  (double) vram_ / 1048576.0, (double) g.n_expert * basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff) / 1048576.0,

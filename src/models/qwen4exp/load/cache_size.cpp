@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -79,11 +80,11 @@ int cache_size(Context& context) {
     if (o.peer_device >= 1) {
         int d0 = 0, count = 0;
         size_t f0 = 0, t0 = 0, f1 = 0, t1 = 0;
-        cudaGetDevice(&d0);
+        BASALT_GPU_CHECK(cudaGetDevice(&d0));
         basalt::core::gpu_mem_info(&f0, &t0);
         if (cudaGetDeviceCount(&count) == cudaSuccess && o.peer_device < count && cudaSetDevice(o.peer_device) == cudaSuccess) {
             basalt::core::gpu_mem_info(&f1, &t1);
-            (void) cudaSetDevice(d0);
+            BASALT_GPU_CHECK_QUIET(cudaSetDevice(d0));
         }
         (void) cudaGetLastError();
         const int max_t = basalt::kernels::verify_window_rows(o.batch, o.spec);
@@ -173,7 +174,7 @@ int cache_size(Context& context) {
         // the GDN mixer split by key head loads CUDA0's share of the GDN layers after the cache is sized
         if (o.peer_device >= 1) {
             int d0 = 0;
-            cudaGetDevice(&d0);
+            BASALT_GPU_CHECK(cudaGetDevice(&d0));
             late_b += basalt::core::Verifier::gs_cuda0_bytes(wt, g, d0, o.peer_device);
         }
         // the deferred checkpoint copy's spare device buffer (one running state, its head included) is allocated after the
@@ -272,12 +273,12 @@ int cache_size(Context& context) {
             if (pinned > 0) {
                 void* probe = nullptr;
                 const size_t pb = (size_t) 1 << 30;
-                cudaDeviceSynchronize();
+                BASALT_GPU_CHECK(cudaDeviceSynchronize());
                 size_t f0 = 0, f1 = 0, t0 = 0;
                 basalt::core::gpu_mem_info(&f0, &t0);
                 if (cudaHostAlloc(&probe, pb, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess) {
                     basalt::core::gpu_mem_info(&f1, &t0);
-                    cudaFreeHost(probe);
+                    BASALT_GPU_CHECK_QUIET(cudaFreeHost(probe));
                     const double per_gib = f0 > f1 ? (double) (f0 - f1) : 0.0;
                     probed_map = (uint64_t) (per_gib * (double) pinned / (double) pb);
                     late_b += (int64_t) probed_map;
@@ -497,8 +498,8 @@ int cache_size(Context& context) {
                 return fatal_start_error(err);
             }
             if (!auto_cache || attempt - failed >= 6) break;
-            cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes()));
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             size_t free_b = 0, total_b = 0;
             basalt::core::gpu_mem_info(&free_b, &total_b);
             const int64_t want = (int64_t) o.vram_reserve_mib << 20;
@@ -520,7 +521,7 @@ int cache_size(Context& context) {
             basalt::log::warn("basalt generate", "only %lld MiB free once the slots are written (reserve %d MiB); "
                                  "shrinking the expert cache", (long long) (free_b >> 20), o.vram_reserve_mib);
             xcache.close();
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             if (!shrink_to(keep_bytes)) break;
         }

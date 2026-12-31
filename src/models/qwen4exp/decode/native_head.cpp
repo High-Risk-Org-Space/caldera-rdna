@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/loader.hpp"
@@ -22,10 +23,10 @@
 namespace basalt::core {
 
 NativeHead::~NativeHead() {
-    if (i8p_) cudaFree(i8p_);
-    if (vproxy_) cudaFree(vproxy_);
-    if (scratch_) cudaFree(scratch_);
-    if (weights_) cudaFree(weights_);
+    if (i8p_) BASALT_GPU_CHECK_QUIET(cudaFree(i8p_));
+    if (vproxy_) BASALT_GPU_CHECK_QUIET(cudaFree(vproxy_));
+    if (scratch_) BASALT_GPU_CHECK_QUIET(cudaFree(scratch_));
+    if (weights_) BASALT_GPU_CHECK_QUIET(cudaFree(weights_));
 }
 
 bool NativeHead::plan_bytes(const std::vector<std::string>& shards, const ModelFile& mf, uint64_t& out,
@@ -93,8 +94,8 @@ bool NativeHead::load(const std::vector<std::string>& shards, const ModelFile& m
         if (status == cudaSuccess)
             status = cudaMalloc(&scratch, basalt::kernels::native_q8_1_bytes((int) n_in, 1));
         if (status != cudaSuccess) {
-            if (scratch) cudaFree(scratch);
-            if (weights) cudaFree(weights);
+            if (scratch) BASALT_GPU_CHECK_QUIET(cudaFree(scratch));
+            if (weights) BASALT_GPU_CHECK_QUIET(cudaFree(weights));
             err = std::string("native head upload: ") + cudaGetErrorString(status);
             return false;
         }
@@ -140,7 +141,7 @@ bool NativeHead::load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadP
     void* p = nullptr;
     if (cudaMalloc(&p, bytes_) != cudaSuccess ||
         cudaMalloc(&scratch_, basalt::kernels::native_q8_1_bytes((int) n_in, 1)) != cudaSuccess) {
-        if (p != nullptr) cudaFree(p);
+        if (p != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         cudaGetLastError();
         err = "native head: no room for the int8 head";
         return false;
@@ -186,7 +187,7 @@ bool NativeHead::finish(std::string& err) {
     if (vproxy_ != nullptr) {   // packed once from the landed rows
         basalt::kernels::q6k_vproxy_pack(weights_, n_in_, n_out_, vproxy_, nullptr);
         if (cudaDeviceSynchronize() != cudaSuccess) {
-            cudaFree(vproxy_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(vproxy_));
             vproxy_ = nullptr;
         }
         cudaGetLastError();
@@ -233,9 +234,9 @@ void set_native_embed(const NativeEmbed* e) { g_embed = e; }
 const NativeEmbed* native_embed() { return g_embed; }
 
 NativeEmbed::~NativeEmbed() {
-    if (hot_) cudaFree(hot_);
-    if (host_) cudaFreeHost(host_);
-    else if (dev_) cudaFree(const_cast<void*>(dev_));   // the VRAM fallback below
+    if (hot_) BASALT_GPU_CHECK_QUIET(cudaFree(hot_));
+    if (host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(host_));
+    else if (dev_) BASALT_GPU_CHECK_QUIET(cudaFree(const_cast<void*>(dev_)));   // the VRAM fallback below
 }
 
 bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, int64_t n_vocab, LoadPlan& reads, std::string& err) {
@@ -278,7 +279,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
                 return false;
             }
             it.dev = d;
-            cudaGetDevice(&it.device);
+            BASALT_GPU_CHECK(cudaGetDevice(&it.device));
             reads.add(it);
             basalt::log::warn("basalt", "native embedding: cannot pin %llu MiB, kept in VRAM instead",
                          (unsigned long long) (bytes_ >> 20));
@@ -296,7 +297,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
             const int64_t n_hot = kHotRows < n_vocab ? kHotRows : n_vocab;
             if (cudaMalloc(&hot_, (size_t) n_hot * row_) == cudaSuccess) {
                 n_hot_ = n_hot;
-                cudaGetDevice(&hot_device_);
+                BASALT_GPU_CHECK(cudaGetDevice(&hot_device_));
                 LoadItem hot;   // copied from the table once it has landed
                 hot.from = (const uint8_t*) host_;
                 hot.bytes = (uint64_t) n_hot * row_;
@@ -305,7 +306,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
                 hot.count = 0;
                 reads.add(hot);
             } else {
-                if (hot_) cudaFree(hot_);
+                if (hot_) BASALT_GPU_CHECK_QUIET(cudaFree(hot_));
                 hot_ = nullptr;
                 cudaGetLastError();
             }
@@ -322,7 +323,7 @@ bool NativeEmbed::load(const std::vector<std::string>& shards, int64_t n_embd, i
 
 void NativeEmbed::gather_dev(const int32_t* tokens, int64_t n_tok, float* out, void* stream) const {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const bool hot = dev == hot_device_;
     basalt::kernels::iq_embed_rows(type_, dev_, row_, tokens, n_tok, n_embd_, out, stream, hot ? hot_ : nullptr,
                                    hot ? n_hot_ : 0);
@@ -330,7 +331,7 @@ void NativeEmbed::gather_dev(const int32_t* tokens, int64_t n_tok, float* out, v
 
 void NativeEmbed::gather_one(int64_t token, float* out, void* stream) const {
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     const uint8_t* table = (const uint8_t*) (token < n_hot_ && dev == hot_device_ ? hot_ : dev_);
     basalt::kernels::iq_dequant_f32(type_, table + (size_t) token * row_, n_embd_, out, stream);
 }

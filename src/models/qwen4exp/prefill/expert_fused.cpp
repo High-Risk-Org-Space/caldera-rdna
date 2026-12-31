@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
@@ -45,7 +46,7 @@ bool Prefill::Run::Chunk::Experts::fused() {
         if (k > k0) {
             // one copy stream, in order: the batch's last blob covers the others
             wait_issued(k - 1);
-            cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(m.cs, m.copied[(k - 1) % (size_t) m.ring], 0));
         }
         if (fused_nat) {
             const auto& f = lay.fmt[(size_t) l];
@@ -56,7 +57,7 @@ bool Prefill::Run::Chunk::Experts::fused() {
             fused::experts(b, (int) m.g->n_expert, T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs);
         }
         for (size_t kk = k0; kk < k; ++kk) {
-            cudaEventRecord(m.used[kk % (size_t) m.ring], m.cs);
+            BASALT_GPU_CHECK(cudaEventRecord(m.used[kk % (size_t) m.ring], m.cs));
             m.used_of[kk % (size_t) m.ring] = (int) (kk % (size_t) m.ring);
         }
         if (k > k0) {

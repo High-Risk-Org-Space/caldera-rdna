@@ -19,6 +19,7 @@
 // input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1
 // MMVQ and FP32 SwiGLU.
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -731,7 +732,7 @@ bool try_launch_hip_i8row_shexp_t1(const NativeSharedWeights& nw, const void* x_
     if (smem > 48 * 1024) return false;
     static int fused_grid[64] = {};
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (dev < 0 || dev >= 64) return false;
     if (fused_grid[dev] == 0) {
         cudaDeviceProp prop{};
@@ -755,7 +756,7 @@ bool try_launch_hip_i8row_shexp_t1(const NativeSharedWeights& nw, const void* x_
     const auto* wd = static_cast<const int8_t*>(nw.down_data);
     const auto* sd = reinterpret_cast<const float*>(wd + (size_t) n_embd * n_ff);
     hip_i8row_shexp_t1_kernel<<<dim3(grid_x), dim3(128), smem, cs>>>(
-        static_cast<const HipShQ81Block*>(x_q8_1), wg, sg, wu, su, wd, sd, gate, up, g, out, n_embd, n_ff);
+        static_cast<const HipShQ81Block*>(x_q8_1), wg, sg, wu, su, wd, sd, gate, up, g, out, n_embd, n_ff); BASALT_GPU_CHECK_LAUNCH();
     return true;
 }
 #endif
@@ -823,7 +824,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
 #endif
     {
         swiglu_down(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
-        if (gate_inp_bf16 == nullptr && g_ready != nullptr) cudaStreamWaitEvent(cs, (cudaEvent_t) g_ready, 0);
+        if (gate_inp_bf16 == nullptr && g_ready != nullptr) BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, (cudaEvent_t) g_ready, 0));
         if (n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
             if (gate_inp_bf16 != nullptr) bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
             launch_pdl(sigmoid_scale_rows_kernel, dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), (unsigned) n_tok),
@@ -860,8 +861,8 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
     native_mmvq(nw.gate_type, nw.gate_data, nw.q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
     if (stream2 != nullptr) {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream2);
-        cudaEventRecord((cudaEvent_t) join, (cudaStream_t) stream2);
-        cudaStreamWaitEvent(cs, (cudaEvent_t) join, 0);
+        BASALT_GPU_CHECK(cudaEventRecord((cudaEvent_t) join, (cudaStream_t) stream2));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cs, (cudaEvent_t) join, 0));
     } else {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
@@ -948,9 +949,9 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
         swiglu_down(*native, gate, up, out, n_ff, n_embd, 1, stream);
     } else {
         if (native_projection)
-            native_swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
+            { native_swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff); BASALT_GPU_CHECK_LAUNCH(); }
         else
-            swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff);
+            { swiglu_kernel<<<g_ff, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, (int) n_ff); BASALT_GPU_CHECK_LAUNCH(); }
 
         // down: (n_ff) -> (n_embd), and THE INTERMEDIATE IS QUANTIZED TO THE DOWN WEIGHT'S OWN CONTRACT - which is
         // what `ggml_mul_mat` does for every matmul in the model.
@@ -977,7 +978,7 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
     // the per-token scalar gate, then the multiply.  Note the gate is computed from `x`, the ORIGINAL hidden
     // state, not from anything the expert produced.  The dot is the FP32-activation BF16 MMVF.
     bf16_gemv_fp32_mmvf(x_f32, gate_inp_bf16, g, n_embd, 1, stream);
-    sigmoid_scale_rows_kernel<<<dim3(g_embd, 1u), THREADS, 0, (cudaStream_t) stream>>>(out, g, (int) n_embd);
+    sigmoid_scale_rows_kernel<<<dim3(g_embd, 1u), THREADS, 0, (cudaStream_t) stream>>>(out, g, (int) n_embd); BASALT_GPU_CHECK_LAUNCH();
 
     if (stream == nullptr) {
         const cudaError_t e = cudaDeviceSynchronize();
@@ -999,7 +1000,7 @@ void moe_combine(const float* parts, const float* weights, const float* shared, 
     }
     const unsigned grid = (unsigned) ((n_embd + THREADS - 1) / THREADS);
     moe_combine_kernel<<<grid, THREADS, 0, (cudaStream_t) stream>>>(parts, weights, shared, y, (int) n_embd,
-                                                                   (int) k, shared != nullptr);
+                                                                   (int) k, shared != nullptr); BASALT_GPU_CHECK_LAUNCH();
     if (stream == nullptr) {
         const cudaError_t e = cudaDeviceSynchronize();
         if (e != cudaSuccess) {

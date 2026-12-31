@@ -72,6 +72,21 @@ def _semi_after_call(text, paren):
     return False
 
 
+def _continuation(lines, i):
+    """True when line i continues an expression from the previous line
+    (assignment, ternary, operator, return...): the call result is used,
+    even though the call starts the line and ends with a semicolon."""
+    j = i - 1
+    while j >= 0 and not lines[j].strip():
+        j -= 1
+    if j < 0:
+        return False
+    prev = lines[j].rstrip()
+    if prev.endswith(("==", "!=", "<=", ">=", "->", "++", "--")):
+        return False
+    return bool(re.search(r"(=|\?|&&|\|\||\+|-|\*|/|%|<|>|!|&|\||\^|~|,|\(|\[|\breturn|\bthrow)\s*$", prev))
+
+
 def classify_file(path, text):
     """Return Counter of categories for one file's text."""
     counts = collections.Counter()
@@ -92,7 +107,8 @@ def classify_file(path, text):
             if path == SHIM:
                 counts["shim"] += 1
             elif re.match(r"\s*(?:\(void\)\s*)?" + re.escape(name) + r"\s*\(", line) and \
-                    _semi_after_call(text, offsets[i] + m.end() - 1):
+                    _semi_after_call(text, offsets[i] + m.end() - 1) and \
+                    not _continuation(lines, i):
                 counts["bare"] += 1
             elif re.match(r"\s*(?:\(void\)\s*)?" + re.escape(name) + r"\s*\(", line):
                 counts["checked"] += 1  # continuation of a condition/assignment: result is used

@@ -33,6 +33,16 @@ class Classify(unittest.TestCase):
         counts = lint.classify_file("src/core/x.cpp", text)
         self.assertEqual(counts.get("bare", 0), 0)
 
+    def test_assignment_continuation_is_checked(self):
+        # Call at line start continuing an assignment: result is used.
+        text = ("void f() {\n"
+                "    const cudaError_t e =\n"
+                "        cudaFuncSetAttribute(k, attr, n);\n"
+                "    if (e != cudaSuccess) return;\n"
+                "}\n")
+        counts = lint.classify_file("src/models/x/k.cu", text)
+        self.assertEqual(counts.get("bare", 0), 0)
+
     def test_launch_checked_and_unchecked(self):
         checked = lint.classify_file("src/kernels/x.cu",
                                      "void f() {\n    k<<<1, 1>>>(x);\n    BASALT_GPU_CHECK_LAUNCH();\n}\n")

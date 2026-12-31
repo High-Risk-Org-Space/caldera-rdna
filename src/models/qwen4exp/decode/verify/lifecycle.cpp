@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "expert_plan.hpp"
@@ -66,7 +67,7 @@ bool route_tally_read(int64_t n, std::vector<uint32_t>& out) {
     std::lock_guard<std::mutex> lock(g_tally_mu);
     if (g_tally.empty() || n <= 0) return false;
     if (g_tally_host_n < n) {
-        if (g_tally_host) cudaFreeHost(g_tally_host);
+        if (g_tally_host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(g_tally_host));
         g_tally_host = nullptr;
         g_tally_host_n = 0;
         if (cudaMallocHost((void**) &g_tally_host, (size_t) n * sizeof(uint32_t)) != cudaSuccess) {
@@ -111,111 +112,111 @@ Verifier::~Verifier() {
 #if defined(BASALT_BACKEND_HIP)
     if (hip_launch_thr_.joinable()) hip_launch_thr_.join();
 #endif
-    if (cs_) cudaStreamSynchronize(cs_);
-    if (cm_) cudaStreamSynchronize(cm_);
-    if (lz_s_) cudaStreamSynchronize(lz_s_);
-    if (ple_s_) cudaStreamSynchronize(ple_s_);
-    if (ple_s2_) cudaStreamSynchronize(ple_s2_);
-    if (sh_cs_) cudaStreamSynchronize(sh_cs_);
-    if (sh_hi_) cudaStreamSynchronize(sh_hi_);
-    if (sh_hi2_) cudaStreamSynchronize(sh_hi2_);
-    if (ring_hi_) cudaStreamSynchronize(ring_hi_);
+    if (cs_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(cs_));
+    if (cm_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(cm_));
+    if (lz_s_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(lz_s_));
+    if (ple_s_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(ple_s_));
+    if (ple_s2_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(ple_s2_));
+    if (sh_cs_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(sh_cs_));
+    if (sh_hi_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(sh_hi_));
+    if (sh_hi2_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(sh_hi2_));
+    if (ring_hi_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(ring_hi_));
     for (cudaStream_t q : qs_)
-        if (q) cudaStreamSynchronize(q);
+        if (q) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(q));
     dm_free();
     for (auto& e : exec_)
-        if (e) cudaGraphExecDestroy(e);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
     for (auto& e : exec_nr_)
-        if (e) cudaGraphExecDestroy(e);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
     for (auto& e : commit_exec_)
-        if (e) cudaGraphExecDestroy(e);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
     for (auto& kv : solo_sets_) {
         for (auto& e : kv.second.exec)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         for (auto& e : kv.second.exec_nr)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         for (auto& e : kv.second.commit)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
     }
     for (auto& kv : exec_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
+        if (kv.second) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(kv.second));
     for (auto& kv : commit_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
+        if (kv.second) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(kv.second));
     for (auto& kv : commit_gm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
-    if (arena_b_) cudaFree(arena_b_);
-    if (logit_bias_device_) cudaFree(logit_bias_device_);
-    if (row_bias_device_) cudaFree(row_bias_device_);
-    if (row_mask_device_) cudaFree(row_mask_device_);
-    if (lp_buf_) cudaFree(lp_buf_);
-    if (h_commitb_) cudaFreeHost(h_commitb_);
-    if (h_segb_) cudaFreeHost(h_segb_);
-    if (h_segf_) cudaFreeHost(h_segf_);
-    if (h_qseg_) cudaFreeHost(h_qseg_);
-    if (cs_) cudaStreamDestroy(cs_);
-    if (cm_) cudaStreamDestroy(cm_);
-    if (ev_commit_go_) cudaEventDestroy(ev_commit_go_);
-    if (commit_ctl_) cudaFree(commit_ctl_);
-    if (lz_s_) cudaStreamDestroy(lz_s_);
-    if (lz_fork_) cudaEventDestroy(lz_fork_);
-    if (lz_join_) cudaEventDestroy(lz_join_);
-    if (df_taps_ev_) cudaEventDestroy(df_taps_ev_);
-    if (sh_cs_) cudaStreamDestroy(sh_cs_);
-    if (sh_hi_) cudaStreamDestroy(sh_hi_);
-    if (sh_hi2_) cudaStreamDestroy(sh_hi2_);
-    if (ev_sh2_) cudaEventDestroy(ev_sh2_);
-    if (ring_hi_) cudaStreamDestroy(ring_hi_);
-    if (ple_s_) cudaStreamDestroy(ple_s_);
-    if (ple_s2_) cudaStreamDestroy(ple_s2_);
-    if (ev_ple_fork_) cudaEventDestroy(ev_ple_fork_);
-    if (ev_ple_join_) cudaEventDestroy(ev_ple_join_);
-    if (ev_ple_val_) cudaEventDestroy(ev_ple_val_);
+        if (kv.second) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(kv.second));
+    if (arena_b_) BASALT_GPU_CHECK_QUIET(cudaFree(arena_b_));
+    if (logit_bias_device_) BASALT_GPU_CHECK_QUIET(cudaFree(logit_bias_device_));
+    if (row_bias_device_) BASALT_GPU_CHECK_QUIET(cudaFree(row_bias_device_));
+    if (row_mask_device_) BASALT_GPU_CHECK_QUIET(cudaFree(row_mask_device_));
+    if (lp_buf_) BASALT_GPU_CHECK_QUIET(cudaFree(lp_buf_));
+    if (h_commitb_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_commitb_));
+    if (h_segb_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_segb_));
+    if (h_segf_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_segf_));
+    if (h_qseg_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_qseg_));
+    if (cs_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs_));
+    if (cm_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cm_));
+    if (ev_commit_go_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_commit_go_));
+    if (commit_ctl_) BASALT_GPU_CHECK_QUIET(cudaFree(commit_ctl_));
+    if (lz_s_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(lz_s_));
+    if (lz_fork_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(lz_fork_));
+    if (lz_join_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(lz_join_));
+    if (df_taps_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(df_taps_ev_));
+    if (sh_cs_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sh_cs_));
+    if (sh_hi_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sh_hi_));
+    if (sh_hi2_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sh_hi2_));
+    if (ev_sh2_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_sh2_));
+    if (ring_hi_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ring_hi_));
+    if (ple_s_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ple_s_));
+    if (ple_s2_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ple_s2_));
+    if (ev_ple_fork_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_ple_fork_));
+    if (ev_ple_join_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_ple_join_));
+    if (ev_ple_val_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_ple_val_));
     for (cudaStream_t q : qs_)
-        if (q) cudaStreamDestroy(q);
+        if (q) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(q));
     for (cudaEvent_t e : qev_)
-        if (e) cudaEventDestroy(e);
-    if (ev_ring_) cudaEventDestroy(ev_ring_);
-    if (ev_ring_join_) cudaEventDestroy(ev_ring_join_);
-    if (commit_done_) cudaEventDestroy(commit_done_);
-    if (ev_fork_) cudaEventDestroy(ev_fork_);
-    if (ev_rg_) cudaEventDestroy(ev_rg_);
-    if (ev_join_) cudaEventDestroy(ev_join_);
-    if (ev_opt_) cudaEventDestroy(ev_opt_);
-    if (fence_ev_) cudaEventDestroy(fence_ev_);
-    if (prof_) cudaFree(prof_);
-    if (link_st_) cudaFree(link_st_);
-    if (skip_) cudaFree(skip_);
-    if (slot_off_d_) cudaFree(slot_off_d_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (ev_ring_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_ring_));
+    if (ev_ring_join_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_ring_join_));
+    if (commit_done_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(commit_done_));
+    if (ev_fork_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_fork_));
+    if (ev_rg_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_rg_));
+    if (ev_join_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_join_));
+    if (ev_opt_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_opt_));
+    if (fence_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(fence_ev_));
+    if (prof_) BASALT_GPU_CHECK_QUIET(cudaFree(prof_));
+    if (link_st_) BASALT_GPU_CHECK_QUIET(cudaFree(link_st_));
+    if (skip_) BASALT_GPU_CHECK_QUIET(cudaFree(skip_));
+    if (slot_off_d_) BASALT_GPU_CHECK_QUIET(cudaFree(slot_off_d_));
     if (tally_) {
         tally_drop(tally_);
-        cudaFree(tally_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(tally_));
     }
-    if (arena_) cudaFree(arena_);
+    if (arena_) BASALT_GPU_CHECK_QUIET(cudaFree(arena_));
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
     for (void* h : hosts)
-        if (h) cudaFreeHost(h);
+        if (h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
 }
 
 void Verifier::give_back() {
     const OnDevice on_device(device_);
-    if (cs_) cudaStreamSynchronize(cs_);
-    if (cm_) cudaStreamSynchronize(cm_);
+    if (cs_) BASALT_GPU_CHECK(cudaStreamSynchronize(cs_));
+    if (cm_) BASALT_GPU_CHECK(cudaStreamSynchronize(cm_));
     for (auto& e : exec_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+        if (e) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e)); e = nullptr; }
     for (auto& e : exec_nr_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+        if (e) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e)); e = nullptr; }
     for (auto& e : commit_exec_)
-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
+        if (e) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e)); e = nullptr; }
     for (auto& kv : exec_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
+        if (kv.second) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(kv.second));
     for (auto& kv : commit_bm_)
-        if (kv.second) cudaGraphExecDestroy(kv.second);
+        if (kv.second) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(kv.second));
     exec_bm_.clear();
     commit_bm_.clear();
     bm_used_.clear();
-    if (arena_b_) { cudaFree(arena_b_); arena_b_ = nullptr; }
-    if (arena_) { cudaFree(arena_); arena_ = nullptr; }
+    if (arena_b_) { BASALT_GPU_CHECK_QUIET(cudaFree(arena_b_)); arena_b_ = nullptr; }
+    if (arena_) { BASALT_GPU_CHECK_QUIET(cudaFree(arena_)); arena_ = nullptr; }
 }
 
 void Verifier::size_window(int64_t n_vocab, const ModelGeometry& g, const SessionState& ss, int max_t) {
@@ -341,7 +342,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (slot.load() == this || slot.compare_exchange_strong(none, this)) break;
     }
     release_gpu_fn().store(&release_live_verifiers);
-    cudaGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));   // a layer split's stage on another GPU: its streams, graphs and buffers live there
     prepare_device();
     wt_ = &wt;
     g_ = &g;
@@ -439,11 +440,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         err = "verify: the device arena (" + std::to_string(arena_b >> 20) + " MiB) does not fit";
         return false;
     }
-    cudaMemset(arena_, 0, arena_b);
+    BASALT_GPU_CHECK(cudaMemset(arena_, 0, arena_b));
     {   // two stamps a layer around the staged copies of a batch window (read between windows to measure the link under load)
         const size_t nst = (size_t) g.n_layers * 2;
         if (cudaMalloc((void**) &link_st_, nst * 8) != cudaSuccess) { link_st_ = nullptr; (void) cudaGetLastError(); }
-        else cudaMemset(link_st_, 0, nst * 8);
+        else BASALT_GPU_CHECK(cudaMemset(link_st_, 0, nst * 8));
     }
     prof_on_ = diagnostics().profile;
     if (prof_on_) decode_gaps().host_on = true;
@@ -451,7 +452,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     if (prof_on_) {
         const size_t np = (size_t) g.n_layers * kProfPer + 8;
         if (cudaMalloc((void**) &prof_, np * 8) != cudaSuccess) { prof_on_ = false; prof_ = nullptr; cudaGetLastError(); }
-        else { cudaMemset(prof_, 0, np * 8); prof_h_.assign(np, 0); }
+        else { BASALT_GPU_CHECK(cudaMemset(prof_, 0, np * 8)); prof_h_.assign(np, 0); }
     }
     carve((uint8_t*) arena_, g, ss, max_t);
     if (v8_descs_ != nullptr) {
@@ -505,7 +506,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     {
         int sms = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_ >= 0 ? device_ : 0);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_ >= 0 ? device_ : 0));
         fin_blocks_ = sms;
         // Qwen4-35B-A3B's windows of five to eight rows take the mid chain on every card (bitwise the three kernels it
         // replaces there, and faster); Flash-Next's keep them at 160 SMs or more
@@ -579,7 +580,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             tally_add(dev, tally_, g.n_layers * g.n_expert);
         } else {
             cudaGetLastError();
-            if (tally_) cudaFree(tally_);
+            if (tally_) BASALT_GPU_CHECK_QUIET(cudaFree(tally_));
             tally_ = nullptr;
         }
     }

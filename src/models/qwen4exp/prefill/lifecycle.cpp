@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -35,31 +36,31 @@ void Prefill::release() {
     if (impl_->warm.fut.valid()) impl_->warm.fut.wait();
     impl_->warm.pending = false;
     const core::OnDevice od(impl_->device);
-    if (impl_->cs) cudaStreamSynchronize(impl_->cs);
-    if (impl_->copy) cudaStreamSynchronize(impl_->copy);
-    if (impl_->cpu_s) cudaStreamSynchronize(impl_->cpu_s);
+    if (impl_->cs) BASALT_GPU_CHECK(cudaStreamSynchronize(impl_->cs));
+    if (impl_->copy) BASALT_GPU_CHECK(cudaStreamSynchronize(impl_->copy));
+    if (impl_->cpu_s) BASALT_GPU_CHECK(cudaStreamSynchronize(impl_->cpu_s));
     impl_->peer_stage.release();
     impl_->stager.reset();
     for (int i = 0; i < RING_MAX; ++i) {
-        if (impl_->copied[i]) { cudaEventDestroy(impl_->copied[i]); impl_->copied[i] = nullptr; }
-        if (impl_->used[i]) { cudaEventDestroy(impl_->used[i]); impl_->used[i] = nullptr; }
+        if (impl_->copied[i]) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(impl_->copied[i])); impl_->copied[i] = nullptr; }
+        if (impl_->used[i]) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(impl_->used[i])); impl_->used[i] = nullptr; }
     }
     for (int b = 0; b < 2; ++b) {
-        if (impl_->hand[b]) { cudaFreeHost(impl_->hand[b]); impl_->hand[b] = nullptr; }
-        if (impl_->ple_copied[b]) { cudaEventDestroy(impl_->ple_copied[b]); impl_->ple_copied[b] = nullptr; }
-        if (impl_->ple_go) { cudaEventDestroy(impl_->ple_go); impl_->ple_go = nullptr; }
-        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) cudaFreeHost(impl_->ple_emb_host[b]);
+        if (impl_->hand[b]) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->hand[b])); impl_->hand[b] = nullptr; }
+        if (impl_->ple_copied[b]) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(impl_->ple_copied[b])); impl_->ple_copied[b] = nullptr; }
+        if (impl_->ple_go) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(impl_->ple_go)); impl_->ple_go = nullptr; }
+        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->ple_emb_host[b]));
         impl_->ple_emb_host[b] = nullptr;
     }
-    if (impl_->copy) { cudaStreamDestroy(impl_->copy); impl_->copy = nullptr; }
-    if (impl_->grp_host) { cudaFreeHost(impl_->grp_host); impl_->grp_host = impl_->grp_dev = nullptr; }
-    if (impl_->cpu_x) { cudaFreeHost(impl_->cpu_x); impl_->cpu_x = nullptr; impl_->cpu_x_n = 0; }
-    if (impl_->cpu_rows) { cudaFreeHost(impl_->cpu_rows); impl_->cpu_rows = nullptr; impl_->cpu_rows_n = 0; }
-    if (impl_->cpu_s) { cudaStreamDestroy(impl_->cpu_s); impl_->cpu_s = nullptr; }
+    if (impl_->copy) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(impl_->copy)); impl_->copy = nullptr; }
+    if (impl_->grp_host) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->grp_host)); impl_->grp_host = impl_->grp_dev = nullptr; }
+    if (impl_->cpu_x) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->cpu_x)); impl_->cpu_x = nullptr; impl_->cpu_x_n = 0; }
+    if (impl_->cpu_rows) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->cpu_rows)); impl_->cpu_rows = nullptr; impl_->cpu_rows_n = 0; }
+    if (impl_->cpu_s) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(impl_->cpu_s)); impl_->cpu_s = nullptr; }
     for (cudaEvent_t* ep : {&impl_->cpu_ev_in, &impl_->cpu_ev_x, &impl_->cpu_gev[0], &impl_->cpu_gev[1], &impl_->ahead_ev})
-        if (*ep) { cudaEventDestroy(*ep); *ep = nullptr; }
-    if (impl_->guess_host) { cudaFreeHost(impl_->guess_host); impl_->guess_host = impl_->guess_host_dev = nullptr; }
-    for (void* p : impl_->owned) cudaFree(p);
+        if (*ep) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(*ep)); *ep = nullptr; }
+    if (impl_->guess_host) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(impl_->guess_host)); impl_->guess_host = impl_->guess_host_dev = nullptr; }
+    for (void* p : impl_->owned) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     impl_->owned.clear();
     impl_->tok_dev = nullptr;
     impl_->hist = nullptr;
@@ -87,7 +88,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || (!g.dense() && g.n_expert < 1) || ss.k != K) {
         err = "prefill: geometry differs from the artifact's"; return false;
     }
-    cudaGetDevice(&m.device);
+    BASALT_GPU_CHECK(cudaGetDevice(&m.device));
     if (stage_le_ < 0) stage_le_ = g.n_layers;
     if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
         err = "prefill: the stage's layer range is wrong";
@@ -128,7 +129,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
     {
         const size_t need = 3 * T * K + (size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2));
         if (m.grp_n < need) {
-            if (m.grp_host) cudaFreeHost(m.grp_host);
+            if (m.grp_host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(m.grp_host));
             m.grp_host = m.grp_dev = nullptr;
             m.grp_n = m.grp_tk = 0;
             void *h = nullptr, *d = nullptr;
@@ -139,7 +140,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
                 m.grp_n = need;
                 m.grp_tk = T * K;
             } else {                              // the copies, as before
-                if (h) cudaFreeHost(h);
+                if (h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
                 cudaGetLastError();
             }
         }

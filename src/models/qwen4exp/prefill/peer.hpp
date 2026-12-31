@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -94,22 +95,22 @@ struct PeerStage {
         ok = false;
         if (dev >= 0) {
             const core::OnDevice od(dev);
-            if (stream) cudaStreamSynchronize(stream);
+            if (stream) BASALT_GPU_CHECK(cudaStreamSynchronize(stream));
             for (int i = 0; i < kBufs; ++i)
-                if (d2h[i]) { cudaEventDestroy(d2h[i]); d2h[i] = nullptr; }
-            if (stream) { cudaStreamDestroy(stream); stream = nullptr; }
+                if (d2h[i]) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(d2h[i])); d2h[i] = nullptr; }
+            if (stream) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream)); stream = nullptr; }
         }
         if (primary_dev >= 0) {
             const core::OnDevice op(primary_dev);
             for (int i = 0; i < kBufs; ++i)
                 if (h2d[i]) {
-                    cudaEventSynchronize(h2d[i]);
-                    cudaEventDestroy(h2d[i]);
+                    BASALT_GPU_CHECK(cudaEventSynchronize(h2d[i]));
+                    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(h2d[i]));
                     h2d[i] = nullptr;
                 }
         }
         for (int i = 0; i < kBufs; ++i) {
-            if (buf[i]) { cudaFreeHost(buf[i]); buf[i] = nullptr; }
+            if (buf[i]) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(buf[i])); buf[i] = nullptr; }
             d2h[i] = h2d[i] = nullptr;
         }
         stream = nullptr;

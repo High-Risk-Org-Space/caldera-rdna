@@ -1,4 +1,5 @@
 #include "state.hpp"
+#include "basalt/gpu/check.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -123,12 +124,12 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         for (int64_t i = 0; i < nb; ++i) tk[(size_t) i] = next_tokens[b0 + i];
         const int32_t bh[4] = {0, (int32_t) nb, 0, (int32_t) (nb * g.hc)};
         if (q8 && cudaMemcpyAsync(bnd, bh, sizeof bh, cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
-            cudaStreamSynchronize(m.cs);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
             err = "prefill: the draft bounds' upload failed";
             return false;
         }
         if (cudaMemcpyAsync(tok, tk.data(), (size_t) nb * 4, cudaMemcpyHostToDevice, m.cs) != cudaSuccess) {
-            cudaStreamSynchronize(m.cs);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
             err = "prefill: the draft tokens' upload failed";
             return false;
         }
@@ -148,7 +149,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
         rms_rows(emb, w_ne, nb, Nn, Nn, EPS, m.cs);
         if (!q8) to_f16(emb, en16, nb * Nn, m.cs);
         proj(emb, en16, w_fe, e2, nb, Nn, Nn, 0);
-        cudaMemcpyAsync(hn, R_rows + (size_t) b0 * HCN, (size_t) nb * HCN * 4, cudaMemcpyDefault, m.cs);   // (or pinned host rows)
+        BASALT_GPU_CHECK(cudaMemcpyAsync(hn, R_rows + (size_t) b0 * HCN, (size_t) nb * HCN * 4, cudaMemcpyDefault, m.cs));   // (or pinned host rows)
         rms_rows(hn, w_nh, nb, HCN, HCN, EPS, m.cs);
         if (!q8) to_f16(hn, hn16, nb * HCN, m.cs);
         proj(hn, hn16, w_fh, h2, nb * g.hc, Nn, Nn, 1);   // every stream through fc_hidden
@@ -168,7 +169,7 @@ bool Prefill::draft_kv(core::MtpDrafter& mtp, const float* R_rows, const int32_t
                 h.inject_out = grs + (size_t) t0 * HC;
                 h.mixed = mixed + (size_t) t0 * Nn;
                 if (!basalt::kernels::hc_fp8_mix_read(h, m.cs)) {
-                    cudaStreamSynchronize(m.cs);
+                    BASALT_GPU_CHECK(cudaStreamSynchronize(m.cs));
                     err = "prefill: the draft layer's FP8 hc read refused its matrices";
                     return false;
                 }

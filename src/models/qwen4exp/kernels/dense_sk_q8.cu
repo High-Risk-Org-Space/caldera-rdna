@@ -7,6 +7,7 @@
 // The super-block visit order and per-block float accumulation reproduce dense_tc's layout tree (one, tile, split1,
 // split2) term for term, so every output column at any window width (> 8) is bitwise identical to dense_tc at T = 1.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
 
@@ -556,10 +557,10 @@ void launch_q8_mma(const void* w0, float* y0, int n0, const void* w1, float* y1,
     constexpr int kMaxDevices = 16;
     static std::atomic<bool> done[kMaxDevices];
     int dev = 0;
-    (void) cudaGetDevice(&dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
     if (bytes > 48 * 1024 && (dev < 0 || dev >= kMaxDevices || !done[dev].load(std::memory_order_acquire))) {
-        (void) cudaFuncSetAttribute(dense_sk_q8_mma_kernel<TREE, BM, BN, WM, WN, ST>,
-                                    cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+        BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(dense_sk_q8_mma_kernel<TREE, BM, BN, WM, WN, ST>,
+                                    cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
         if (dev >= 0 && dev < kMaxDevices) done[dev].store(true, std::memory_order_release);
     }
     const int nt0 = (n0 + BM - 1) / BM;

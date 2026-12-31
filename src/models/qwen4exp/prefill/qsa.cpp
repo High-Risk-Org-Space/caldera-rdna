@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -272,7 +273,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // comparison against another implementation's selected cells
     if (const char* dump = std::getenv("BASALT_QSA_DUMP")) {
         std::vector<int32_t> ids((size_t) (T * m.cap));
-        cudaStreamSynchronize((cudaStream_t) m.cs);
+        BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) m.cs));
         if (cudaMemcpy(ids.data(), m.sel_ids, ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess) {
             if (FILE* f = std::fopen(dump, "ab")) {
                 const int64_t head[4] = {(int64_t) qsa_index, p0, (int64_t) T, (int64_t) m.cap};

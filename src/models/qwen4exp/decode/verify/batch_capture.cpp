@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -20,7 +21,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     cudaGraphExec_t& ex = exec_bm_[key];
     if (ex != nullptr) return true;
     size_t free_before = 0, total_b = 0;
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     basalt::core::gpu_mem_info(&free_before, &total_b);
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
@@ -45,7 +46,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok || ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         if (pdl_try) return retry_plain(!ok ? rerr : cudaGetErrorString(ce));
         err = !ok ? rerr : std::string("verify: end batch capture: ") + cudaGetErrorString(ce);
         return false;
@@ -66,10 +67,10 @@ bool Verifier::capture_batch(int R, std::string& err) {
 bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority) {
     const cudaError_t ie = priority ? cudaGraphInstantiateWithFlags(&ex, graph, cudaGraphInstantiateFlagUseNodePriority)
                                     : cudaGraphInstantiate(&ex, graph, 0);
-    cudaGraphDestroy(graph);
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
     if (ie != cudaSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + cudaGetErrorString(ie); return false; }
-    cudaGraphUpload(ex, cs_);
-    cudaStreamSynchronize(cs_);
+    BASALT_GPU_CHECK(cudaGraphUpload(ex, cs_));
+    BASALT_GPU_CHECK(cudaStreamSynchronize(cs_));
     return true;
 }
 
@@ -125,11 +126,11 @@ bool Verifier::capture_commit_side_batch(int R, std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         return false;
     }
     if (ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = std::string("verify: batch commit capture: ") + cudaGetErrorString(ce);
         return false;
     }
@@ -166,7 +167,7 @@ bool Verifier::capture_commit_gdn_batch(int R, std::string& err) {
     cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (ce != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
         err = std::string("verify: batch GDN commit capture: ") + cudaGetErrorString(ce);
         return false;
     }
@@ -186,13 +187,13 @@ bool Verifier::evict_batch_graph(int keep) {
         if (used < at) { at = used; victim = r; }
     }
     if (victim < 0) return false;
-    (void) cudaDeviceSynchronize();
+    BASALT_GPU_CHECK_QUIET(cudaDeviceSynchronize());
     auto x = exec_bm_.find(bkey(victim));
-    if (x != exec_bm_.end()) { if (x->second != nullptr) cudaGraphExecDestroy(x->second); exec_bm_.erase(x); }
+    if (x != exec_bm_.end()) { if (x->second != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(x->second)); exec_bm_.erase(x); }
     auto gc = commit_gm_.find(victim);
-    if (gc != commit_gm_.end()) { if (gc->second != nullptr) cudaGraphExecDestroy(gc->second); commit_gm_.erase(gc); }
+    if (gc != commit_gm_.end()) { if (gc->second != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(gc->second)); commit_gm_.erase(gc); }
     auto c = commit_bm_.find(victim);
-    if (c != commit_bm_.end()) { if (c->second != nullptr) cudaGraphExecDestroy(c->second); commit_bm_.erase(c); }
+    if (c != commit_bm_.end()) { if (c->second != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(c->second)); commit_bm_.erase(c); }
     bm_used_.erase(victim);
     basalt::log::info("basalt verify", "the device is full: the %d-row batch window's graphs are given up for the %d-row one's", victim, keep);
     return true;

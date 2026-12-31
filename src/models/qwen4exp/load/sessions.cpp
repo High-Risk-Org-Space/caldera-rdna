@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/elastic_kv.hpp"
@@ -25,14 +26,14 @@ bool stage_preflight(int device, std::string& err) {
         err = "CUDA" + std::to_string(device) + ": CUDA device is not visible";
         return false;
     }
-    cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0);
+    BASALT_GPU_CHECK(cudaInitDevice(device, cudaDeviceScheduleSpin | cudaDeviceMapHost, 0));
     cudaGetLastError();
     int previous = -1;
     if (const cudaError_t e = cudaGetDevice(&previous); e != cudaSuccess) return fail("cudaGetDevice", e);
     if (const cudaError_t e = cudaSetDevice(device); e != cudaSuccess) return fail("cudaSetDevice", e);
     size_t free_bytes = 0, total_bytes = 0;
     const cudaError_t e = basalt::core::gpu_mem_info(&free_bytes, &total_bytes);
-    cudaSetDevice(previous);
+    BASALT_GPU_CHECK(cudaSetDevice(previous));
     return e == cudaSuccess ? true : fail("preflight free memory", e);
 }
 } // namespace
@@ -113,7 +114,7 @@ int sessions(Context& context) {
         void* arena_s = nullptr;
         if (cudaMalloc(&arena_s, pool_s) != cudaSuccess ||
             !st.wt.load(pack_files, arena_s, pool_s, err, skip_s.empty() ? nullptr : &skip_s, true, context.reads)) {
-            if (arena_s != nullptr) cudaFree(arena_s);
+            if (arena_s != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(arena_s));
             cudaGetLastError();
             size_t free_b = 0, total_b = 0;   // what that card had free
             basalt::core::gpu_mem_info(&free_b, &total_b);
@@ -325,7 +326,7 @@ int sessions(Context& context) {
         void* sbuf_s = nullptr;
         if (cudaMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != cudaSuccess ||
             basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
-            if (sbuf_s != nullptr) cudaFree(sbuf_s);
+            if (sbuf_s != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(sbuf_s));
             basalt::log::error("basalt generate", "layer split, CUDA%d: the session state failed", st.dev);
             return 1;
         }
@@ -508,7 +509,7 @@ int sessions(Context& context) {
                     cudaGetLastError();
                     basalt::core::qsa_set_kv_lazy(false);
                     if (lazy != nullptr) delete lazy;
-                    else if (buf != nullptr) cudaFree(buf);
+                    else if (buf != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(buf));
                     size_t fb = 0, tb = 0;
                     basalt::core::gpu_mem_info(&fb, &tb);
                     basalt::log::warn("basalt generate", "%d slots: slot %d's session does not fit on CUDA%d "
@@ -531,7 +532,7 @@ int sessions(Context& context) {
                 basalt::log::info("basalt generate", "slots: slot %d on CUDA%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "slots: %d slot sessions on CUDA%d (%.2f GiB in all); %.2f GiB free",
