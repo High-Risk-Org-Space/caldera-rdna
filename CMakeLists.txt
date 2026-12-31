@@ -3449,7 +3449,7 @@ endif()  # BASALT_BACKEND STREQUAL "CUDA" (native_expert_parity..iq1s_parity)
   set_tests_properties(silent_fallback_test PROPERTIES TIMEOUT 60)
   # Phase 4 theme 2 falsifiers (wave32/HIP arch): CPU only, injected values.
   add_executable(arch_guard_test tests/core/arch_guard_test.cpp)
-  target_include_directories(arch_guard_test PRIVATE ${_gpu_include_directories})
+  target_include_directories(arch_guard_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
   target_link_libraries(arch_guard_test PRIVATE ${_gpu_runtime_target} warnings)
   basalt_embed_manifest(arch_guard_test)
   basalt_cpu_test(NAME arch_guard_test COMMAND arch_guard_test)
