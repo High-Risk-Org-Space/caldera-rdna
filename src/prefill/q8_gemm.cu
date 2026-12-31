@@ -4,6 +4,7 @@
 // - Smaller / narrower shapes: 2-CTA/SM warp-specialized 64x64 TMA kernel (35 KiB SMEM, ldmatrix.x4 A & B, 0 spills).
 // - Quantizer: vectorized 128-element warp quantizer (4 blocks of 32 floats per warp via float4/char4).
 #include "basalt/prefill/q8_gemm.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -491,13 +492,13 @@ __global__ __launch_bounds__(256) void q8_gemm_wmma_gfx12_kernel(
 }
 
 bool is_gfx12_device() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    return cached != 0;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
+    }) != 0;
 }
 
 }  // namespace

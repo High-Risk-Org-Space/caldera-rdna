@@ -7,6 +7,7 @@
 #include "basalt/gpu/runtime.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -179,9 +180,12 @@ __global__ void __launch_bounds__(32) sort_scatter_kernel(const int32_t* __restr
 void moe_plan(const int32_t* ids, int rows, int k, int n_expert, const unsigned long long* blobs, unsigned long long* ptr,
               int32_t* start, int32_t* n_groups, int32_t* dst, int32_t* tok, void* stream, uint32_t* tally,
               unsigned long long* rec_blobs, int32_t* rec_n) {
-    const int n = rows * k;
-    if (n <= 0) return;
-    if (n > kPlanMaxPairs) throw std::runtime_error("moe_plan: more pairs than kPlanMaxPairs");
+    if (rows < 0 || !basalt::gpu::expert_plan_shape_ok(k, n_expert))
+        throw std::runtime_error("moe_plan: rows/k/n_expert outside the plan contract (k >= 1, n_expert >= 1)");
+    const int64_t pairs = static_cast<int64_t>(rows) * k;
+    if (pairs == 0) return;
+    if (pairs > kPlanMaxPairs) throw std::runtime_error("moe_plan: more pairs than kPlanMaxPairs");
+    const int n = static_cast<int>(pairs);
     if (n_expert <= 0 || n_expert > kMaxExpert) throw std::runtime_error("moe_plan: expert count outside 1..512");
     const auto smem = [](int threads, int experts, int pairs) {
         return (size_t) experts * (2 * sizeof(unsigned long long) + (2 + threads / 32) * sizeof(int32_t)) +
@@ -212,8 +216,12 @@ size_t moe_sort_scratch(int pairs, int n_expert) { return (size_t) sort_blocks(p
 
 void moe_sort(const int32_t* ids, int rows, int k, int n_expert, void* scratch, int32_t* bounds, int32_t* tok, int32_t* dst,
               int32_t* exp, void* stream) {
-    const int pairs = rows * k;
-    if (pairs <= 0) return;
+    if (rows < 0 || !basalt::gpu::expert_plan_shape_ok(k, n_expert))
+        throw std::runtime_error("moe_sort: rows/k/n_expert outside the plan contract (k >= 1, n_expert >= 1)");
+    const int64_t pairs64 = static_cast<int64_t>(rows) * k;
+    if (pairs64 == 0) return;
+    if (pairs64 > INT32_MAX) throw std::runtime_error("moe_sort: pair count overflows int");
+    const int pairs = static_cast<int>(pairs64);
     if (n_expert > kMaxExpert) throw std::runtime_error("moe_sort: more than 512 experts");
     cudaStream_t s = (cudaStream_t) stream;
     int32_t* counts = static_cast<int32_t*>(scratch);

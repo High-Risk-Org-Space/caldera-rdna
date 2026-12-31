@@ -15,10 +15,28 @@ namespace basalt::core {
 /// waiting; one call for the list does not. The sources are a card's memory or page-locked host memory, the destinations a
 /// card's memory or page-locked host memory (a copy out of a card on that card's own stream included). Returns false,
 /// with nothing queued, when the runtime has no batched copy or refuses this one: the caller copies one by one.
-inline bool memcpy_batch_async([[maybe_unused]] const std::vector<void*>& dsts, [[maybe_unused]] const std::vector<const void*>& srcs,
-                               [[maybe_unused]] const std::vector<size_t>& lens, [[maybe_unused]] cudaStream_t stream) {
-#if CUDART_VERSION >= 13000
+inline bool memcpy_batch_async(const std::vector<void*>& dsts, const std::vector<const void*>& srcs,
+                               const std::vector<size_t>& lens, cudaStream_t stream) {
+    if (dsts.size() != srcs.size() || dsts.size() != lens.size()) return false;   // nothing queued
     if (dsts.empty()) return true;
+#if defined(BASALT_BACKEND_HIP)
+    // HIP has no cudaMemcpyBatchAsync, and the fake CUDART_VERSION (12000)
+    // made this always return false, so peer_copy_verified could never pass
+    // on HIP (engine-core 11). Queue the copies individually with
+    // hipMemcpyDefault (direction inferred, as the CUDA batch API does):
+    // same bytes, same stream order; only the host-call count differs, and
+    // peer verification now actually checks this path. On a mid-list
+    // failure some copies are queued and false is returned; the caller's
+    // one-by-one fallback re-queues the same copies, which is idempotent.
+    for (size_t i = 0; i < dsts.size(); ++i) {
+        if (lens[i] == 0) continue;
+        if (cudaMemcpyAsync(dsts[i], srcs[i], lens[i], cudaMemcpyDefault, stream) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+    }
+    return true;
+#elif CUDART_VERSION >= 13000
     cudaMemcpyAttributes attrs{};
     attrs.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
     size_t attrs_from = 0;

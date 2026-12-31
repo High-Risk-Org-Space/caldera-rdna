@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 
 namespace basalt::vision {
@@ -187,9 +188,11 @@ namespace {
 // FFmpeg build, no memory left).
 ff::AVBufferRef* nvdec_device(const Ffmpeg& F, int gpu, void* cuda_context, std::string& why) {
     static std::mutex m;
-    static std::map<int, ff::AVBufferRef*> devices;
+    // Keyed by (gpu, context): a later call with a different context on the
+    // same GPU must not silently reuse a device bound to the first context.
+    static std::map<std::pair<int, void*>, ff::AVBufferRef*> devices;
     std::lock_guard<std::mutex> l(m);
-    if (auto it = devices.find(gpu); it != devices.end()) return it->second;
+    if (auto it = devices.find({gpu, cuda_context}); it != devices.end()) return it->second;
     ff::AVBufferRef* d = nullptr;
     int r = 0;
     if (cuda_context != nullptr) {
@@ -209,7 +212,7 @@ ff::AVBufferRef* nvdec_device(const Ffmpeg& F, int gpu, void* cuda_context, std:
         why = "FFmpeg cannot open GPU " + std::to_string(gpu) + " for NVDEC: " + F.error_text(r);
         return nullptr;
     }
-    devices[gpu] = d;
+    devices[{gpu, cuda_context}] = d;
     return d;
 }
 
@@ -267,6 +270,13 @@ struct Reader {
         const int pw = par != nullptr ? ff::field<int>(par, F.abi.par_width) : 0;
         const int ph = par != nullptr ? ff::field<int>(par, F.abi.par_height) : 0;
         const int64_t need = pw > 0 && ph > 0 ? nvdec_need((int64_t) pw * ph) : 0;
+#if defined(BASALT_BACKEND_HIP)
+        if (gpu >= 0 && !basalt::gpu::nvdec_allowed_on_backend(true)) {
+            // NVDEC is CUDA-only; on HIP decode on the CPU and say why,
+            // rather than hand FFmpeg a context that does not exist.
+            nvdec_why = "NVDEC is CUDA-only; this is a HIP build, decoding on the CPU";
+        } else
+#endif
         if (gpu >= 0 && spare >= 0 && need > spare) {
             nvdec_why = "NVDEC needs about " + std::to_string((long long) (need >> 20)) + " MiB, GPU " + std::to_string(gpu) +
                         " can spare " + std::to_string((long long) (spare >> 20));

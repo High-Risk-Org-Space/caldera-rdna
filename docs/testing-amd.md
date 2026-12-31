@@ -320,3 +320,26 @@ split must now refuse with "tree-verify windows are not supported on a
 layer split" instead of diverging; load a ZImage pack and generate (a pack
 missing a tensor must fail at load naming it); plan a nemotron_h pack (must
 refuse NotImplemented at plan, not after reserving VRAM).
+
+## Phase 4 theme 2 (wave32/HIP arch): runtime-unproven parts
+
+The 6 theme-2 Highs (docs/review/HIGHS-LEDGER.md,
+docs/review/wave32-inventory.md) are cpu/compile-proven: `arch_guard_test`
+executes in HIP CI with injected wave64/dev-64/mixed-arch values, but CI
+has no AMD GPU. On the RX 9060 XT (gfx1200, wave32), after the
+configure/build above, the legitimate path must be unchanged:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^arch_guard_test$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+# wave64 configure must refuse before building anything:
+cmake -S . -B /tmp/build-wave64 -DBASALT_BACKEND=HIP -DBASALT_HIP_ARCHES=gfx942  # expect FATAL_ERROR
+```
+
+Then, on real hardware: a two-card gfx11+gfx12 pair must dispatch prefill
+per card (run a gfx12-first then gfx11 prefill and compare against
+single-card references); peer_copy_verified must pass on a known-good
+peer link (it could never pass on HIP before); cudaInitDevice(1) must
+leave the caller's current device unchanged while creating device 1's
+context; video decode on HIP must report CPU decode with the NVDEC
+reason, never crash.

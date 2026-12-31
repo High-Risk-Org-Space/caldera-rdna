@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -16,17 +17,16 @@ namespace basalt::prefill {
 namespace {
 bool prefill_is_gfx12() {
 #if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
+    int dev = 0;
         BASALT_GPU_CHECK_QUIET(hipGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
         hipDeviceProp_t prop{};
         if (hipGetDeviceProperties(&prop, dev) == hipSuccess)
-            cached = (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) ? 1 : 0;
+            return (std::strncmp(prop.gcnArchName, "gfx12", 5) == 0) ? 1 : 0;
         else
-            cached = 0;
-    }
-    return cached == 1;
+            return 0;
+    }) != 0;
 #else
     return false;
 #endif
@@ -34,17 +34,16 @@ bool prefill_is_gfx12() {
 
 bool prefill_is_gfx11() {
 #if defined(__HIPCC__) || defined(BASALT_BACKEND_HIP)
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
+    int dev = 0;
         BASALT_GPU_CHECK_QUIET(hipGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
         hipDeviceProp_t prop{};
         if (hipGetDeviceProperties(&prop, dev) == hipSuccess)
-            cached = (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) ? 1 : 0;
+            return (std::strncmp(prop.gcnArchName, "gfx11", 5) == 0) ? 1 : 0;
         else
-            cached = 0;
-    }
-    return cached == 1;
+            return 0;
+    }) != 0;
 #else
     return false;
 #endif

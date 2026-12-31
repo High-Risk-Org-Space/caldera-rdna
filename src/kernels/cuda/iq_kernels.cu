@@ -5,6 +5,7 @@
 // 3cf03257f219afbe7334045ff7c6a06ac68c627d; MIT, Copyright (c) 2023-2026 The ggml authors, see
 // THIRD_PARTY_LICENSES).  The block structs and codebook grids are basalt/ggml/ggml_common.h.
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -3600,11 +3601,20 @@ __global__ void __launch_bounds__(256, 2) native_down_stream_kernel(const unsign
 
 // The SMs of the current device: the persistent grids take as many blocks as fit on every one.
 int sm_count() {
-    static int sms[64] = {};
+    static std::atomic<int> sms[64];
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (sms[dev] == 0) cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
-    return sms[dev];
+    if (!basalt::gpu::device_index_cacheable(dev)) {   // query uncached, never index out of bounds
+        int n = 0;
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
+        return n;
+    }
+    int n = sms[dev].load(std::memory_order_relaxed);
+    if (n == 0) {
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
+        sms[dev].store(n, std::memory_order_relaxed);
+    }
+    return n;
 }
 
 // The shared memory the stream grids take beyond 48 KB, set once a device for every instantiation.
@@ -3618,11 +3628,14 @@ bool stream_smem_one() {
                                 (int) kNvSmemBytes<TY, 1152, false, CT>) == cudaSuccess;
 }
 void stream_smem() {
-    static bool set[64] = {};
+    static std::atomic<bool> set[64];
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (set[dev]) return;
-    set[dev] = stream_smem_one<40, 1>() && stream_smem_one<40, 2>() && stream_smem_one<46, 1>() && stream_smem_one<46, 2>();
+    const bool cacheable = basalt::gpu::device_index_cacheable(dev);
+    if (cacheable && set[dev].load(std::memory_order_acquire)) return;
+    const bool ok = stream_smem_one<40, 1>() && stream_smem_one<40, 2>() && stream_smem_one<46, 1>() &&
+                    stream_smem_one<46, 2>();
+    if (cacheable && ok) set[dev].store(true, std::memory_order_release);
 }
 
 template<int TY, int CT>

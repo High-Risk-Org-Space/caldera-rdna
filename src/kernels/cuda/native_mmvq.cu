@@ -24,6 +24,7 @@
 // SOFTWARE.
 
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
@@ -3236,10 +3237,11 @@ void launch_q8p_chain_as(Q8Planes w, const SegArgs& a, int tiles, int n_in, int 
     static std::atomic<bool> raised[64];   // the shared-memory opt-in is per device
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (!raised[dev].load(std::memory_order_acquire)) {
+    const bool cacheable = basalt::gpu::device_index_cacheable(dev);   // dev >= 64: set every call, never index
+    if (!cacheable || !raised[dev].load(std::memory_order_acquire)) {
         if (cudaFuncSetAttribute(native_q8p_chain_kernel<CT, CG, RW, MT>, cudaFuncAttributeMaxDynamicSharedMemorySize, kQcSmemBytes<CT, CG, RW>) != cudaSuccess)
             throw std::runtime_error("native MMVQ: shared-memory opt-in failed");
-        raised[dev].store(true, std::memory_order_release);
+        if (cacheable) raised[dev].store(true, std::memory_order_release);
     }
     constexpr int COLS = 8 * CT * CG;
     launch_pdl(native_q8p_chain_kernel<CT, CG, RW, MT>, dim3(unsigned((ncols + COLS - 1) / COLS), unsigned(tiles)), dim3(32 * CG * RW / MT),
@@ -3251,6 +3253,11 @@ int sm_count() {
     static std::atomic<int> sms[64];
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    if (!basalt::gpu::device_index_cacheable(dev)) {
+        int n = 0;
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
+        return n;
+    }
     int n = sms[dev].load(std::memory_order_relaxed);
     if (n == 0) {
         BASALT_GPU_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
@@ -3266,15 +3273,13 @@ int sm_count() {
 void launch_q8p_chain(Q8Planes w, const int* row0, const int* n_out, const Q81Block* const* x, float* const* y, int n_seg, int n_in,
                       int ncols, cudaStream_t s, float softcap) {
 #if defined(BASALT_BACKEND_HIP)
-    static std::atomic<int> hip_major[64];
+    static basalt::gpu::PerDeviceIntCache hip_major_cache;
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
-    int maj = hip_major[dev].load(std::memory_order_relaxed);
-    if (maj == 0) {
+    const int maj = hip_major_cache.get(dev, [](int dev) {
         cudaDeviceProp prop{};
-        maj = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
-        hip_major[dev].store(maj, std::memory_order_relaxed);
-    }
+        return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) ? prop.major : -1;
+    });
     const int gemv_max_cols = (maj == 12) ? 8 : 3;
     const bool use_gfx11_small = (maj == 11 && ncols > 3 && ncols <= 8);
     if (n_in % 32 != 0 || (ncols > gemv_max_cols && n_in % 256 != 0))

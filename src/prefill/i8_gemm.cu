@@ -5,6 +5,7 @@
 // k32 steps of a stage and accumulate the whole K in registers; the token and row scales are applied once at the end.
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"
@@ -1363,23 +1364,22 @@ __global__ __launch_bounds__(256) void i8_gemm_hip_fallback_kernel(
 }
 
 int rdna_i8_device_tier() {
-    static int cached = -1;
-    if (cached >= 0) return cached;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
         if (prop.major == 12) {
-            cached = 2;
+            return 2;
         } else if (prop.major == 11 || (prop.major == 10 && prop.minor >= 3)) {
-            cached = 1;
+            return 1;
         } else {
-            cached = 0;
+            return 0;
         }
     } else {
-        cached = 0;
-    }
-    return cached;
+        return 0;
+    }});
 }
 
 }  // namespace

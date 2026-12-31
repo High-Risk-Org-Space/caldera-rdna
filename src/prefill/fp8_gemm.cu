@@ -18,6 +18,7 @@
 // load or a store of its own; the tile's token scales are copied into shared memory at the block's start for the same
 // reason.  FP32 outputs go straight from the accumulators.
 #include "basalt/prefill/fp8_gemm.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -455,19 +456,18 @@ __device__ __forceinline__ uint16_t fp8_e4m3_to_f16_bits(uint8_t b) {
 #endif
 
 static int fp8_prefill_wmma_arch() {
-    static int cached = -1;
-    if (cached >= 0) return cached;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
     if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
-        if (prop.major == 11 || prop.major == 12) cached = prop.major;
-        else if (prop.major == 10 && prop.minor >= 3) cached = 10;
-        else cached = 0;
+        if (prop.major == 11 || prop.major == 12) return prop.major;
+        else if (prop.major == 10 && prop.minor >= 3) return 10;
+        else return 0;
     } else {
-        cached = 0;
-    }
-    return cached;
+        return 0;
+    }});
 }
 
 // Native gfx1200/gfx1201 128x128x64 FP8 WMMA GEMM:

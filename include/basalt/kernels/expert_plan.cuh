@@ -14,10 +14,15 @@ namespace basalt::kernels {
 template <int NT>
 __device__ __forceinline__ void plan_entries(const int32_t* sid, int n, int k, int n_expert, const unsigned long long* blob,
                                              int32_t* first, int32_t* wcnt, int32_t* __restrict__ dst, int32_t* __restrict__ tok) {
+    // 32-lane match_any/warp arithmetic below; wave64 is refused at device
+    // acceptance and compile time (arch_guard.hpp), never run here.
+    static_assert(NT % 32 == 0, "plan_entries: block size must be a multiple of the 32-lane wave");
+    if (!basalt::gpu::expert_plan_shape_ok(k, n_expert)) return;   // host entry points throw on this shape first
     const int tid = threadIdx.x, w = tid >> 5, lane = tid & 31;
     for (int base = 0; base < n; base += NT) {
         const int i = base + tid;
         int x = i < n ? sid[i] : -1;
+        if (!basalt::gpu::expert_id_ok(x, n_expert)) x = -1;   // corrupt route id: dropped, never indexed
         if (x >= 0 && !blob[x]) x = -1;
         const unsigned m = __match_any_sync(0xffffffffu, x);
         const int lower = __popc(m & ((1u << lane) - 1u));

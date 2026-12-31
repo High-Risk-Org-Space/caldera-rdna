@@ -985,7 +985,7 @@ void router_select_plan(const float* logits, const float* bias, int rows, int k,
                         int32_t* start, int32_t* n_groups, int32_t* dst, int32_t* tok, void* stream,
                         uint32_t* tally, unsigned long long* rec_blobs, int32_t* rec_n) {
     if (rows <= 0) return;
-    if (n_expert != 128 || rows * k > kMaxPairs || k > 16)
+    if (n_expert != 128 || k < 1 || k > 16 || rows > kMaxPairs / k)
         throw std::runtime_error("inkling2 router_select_plan: unsupported geometry");
     if (rows == 1) {
         bk::launch_pdl(router_select_plan_kernel, dim3(1), dim3(128), 0, (cudaStream_t) stream, logits, bias, k,

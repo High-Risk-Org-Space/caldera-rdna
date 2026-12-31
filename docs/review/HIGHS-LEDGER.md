@@ -3,7 +3,7 @@
 Every High finding from the batch files (`docs/review/batch*/`), enumerated
 2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
 update the Status column and the counts; the total must always reconcile:
-open = theme 1 + 2 + 3 + 4 + 5 + 6.
+open = theme 1 + 2 + 3 + 4 + 5 + 6 (41 = 10 + 4 + 4 + 23 after theme 2).
 
 Denominator note: the batch files contain **89** Highs. The FINDINGS.md
 batch table sums to 88 because it records batch 5c (models A) as 3 Highs;
@@ -18,8 +18,9 @@ the enumerated count, not the table sum.
 | Closed before phase 4 | 29 |
 | Open at phase 4 start | 60 |
 | Open after theme 1 | 47 |
+| Open after theme 2 | 41 |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
-| Theme 2 — wave32 / HIP arch divergence | 6 |
+| Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 |
 | Theme 4 — request-surface DoS leftovers | 4 |
 | Theme 5 — F-03 / named leftovers | 4 |
@@ -57,12 +58,12 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 
 | ID | Finding | Status |
 |---|---|---|
-| engine-core 11 | Fake CUDART_VERSION disables batched copy and peer verification on HIP | open |
-| engine-core 12 | cudaInitDevice shim does not select/create device context | open |
-| engine-misc F-VIS-1 | HIP current_context fabricates a pointer handed toward FFmpeg NVDEC | open |
-| kernels-a F5 | expert_plan indexes by unvalidated expert id; k==0 divides by zero; 32-lane match_any assumption | open |
-| kernels-b F01 | architecture dispatch cached once for all devices (mixed gfx11+gfx12 silent no-op) | open |
-| kernels-b F02 | unguarded device index into fixed [64] static arrays | open |
+| engine-core 11 | Fake CUDART_VERSION disables batched copy and peer verification on HIP | closed (phase 4 theme 2) |
+| engine-core 12 | cudaInitDevice shim does not select/create device context | closed (phase 4 theme 2) |
+| engine-misc F-VIS-1 | HIP current_context fabricates a pointer handed toward FFmpeg NVDEC | closed (phase 4 theme 2) |
+| kernels-a F5 | expert_plan indexes by unvalidated expert id; k==0 divides by zero; 32-lane match_any assumption | closed (phase 4 theme 2) |
+| kernels-b F01 | architecture dispatch cached once for all devices (mixed gfx11+gfx12 silent no-op) | closed (phase 4 theme 2) |
+| kernels-b F02 | unguarded device index into fixed [64] static arrays | closed (phase 4 theme 2) |
 
 ## Theme 3 — async lifetime (10)
 
