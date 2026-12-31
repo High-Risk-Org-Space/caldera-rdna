@@ -1,6 +1,7 @@
 // tests/kernels/flash_next_i8_parity.cpp - HIP int8-row MMVQ and fused SwiGLU-down parity for Flash-Next shapes
 // (K=640 partial-512 step and K=2560, 1..8 columns), plus negative control on the larger tiled path.
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <basalt/gpu/runtime.hpp>
 
@@ -96,34 +97,34 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
         cudaMalloc(&y_unfused, (std::size_t) kMaxC * n_out * 4) != cudaSuccess)
         return false;
 
-    cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dg, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dg, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
     basalt::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
-    cudaStreamSynchronize(s);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
     std::vector<uint8_t> xh(qbytes);
-    cudaMemcpy(xh.data(), xq, qbytes, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(xh.data(), xq, qbytes, cudaMemcpyDeviceToHost));
 
     bool ok = true;
     for (int ncols = 1; ncols <= kMaxC; ++ncols) {
         std::vector<double> ref = cpu_i8row_ref(w, xh, n_in, n_out, ncols);
         std::vector<float> got((std::size_t) ncols * n_out);
 
-        cudaMemsetAsync(y, 0xff, got.size() * 4, s);
+        BASALT_GPU_CHECK(cudaMemsetAsync(y, 0xff, got.size() * 4, s));
         basalt::kernels::native_i8row_mmvq(dw, xq, y, n_in, n_out, ncols, s);
-        cudaStreamSynchronize(s);
-        cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+        BASALT_GPU_CHECK(cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost));
         char lbl[64];
         std::snprintf(lbl, sizeof(lbl), "i8row_mmvq K=%d N=%d C=%d", n_in, n_out, ncols);
         ok = check_rms(lbl, got, ref, 1e-5) && ok;
 
         // Also test launch_q8p_chain path via native_i8row_mmvq_segments when K%256==0 or C<=3 (or C<=8 on gfx12)
         int major = 0, dev = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
         if (n_in % 256 == 0 || ncols <= (major == 12 ? 8 : 3)) {
             basalt::kernels::Q80Segments seg{};
             seg.n = 1;
@@ -131,25 +132,25 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
             seg.n_out[0] = n_out;
             seg.x[0] = xq;
             seg.y[0] = y;
-            cudaMemsetAsync(y, 0xff, got.size() * 4, s);
+            BASALT_GPU_CHECK(cudaMemsetAsync(y, 0xff, got.size() * 4, s));
             basalt::kernels::native_i8row_mmvq_segments(dw, n_out, seg, n_in, ncols, s);
-            cudaStreamSynchronize(s);
-            cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+            BASALT_GPU_CHECK(cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost));
             std::snprintf(lbl, sizeof(lbl), "q8p_seg    K=%d N=%d C=%d", n_in, n_out, ncols);
             ok = check_rms(lbl, got, ref, 1e-5) && ok;
         }
 
         // Fused SwiGLU-down vs unfused native_swiglu_quantize_q8_1 + native_i8row_mmvq
         if (basalt::kernels::native_i8row_swiglu_down_supported(n_in, ncols, dw)) {
-            cudaMemsetAsync(y, 0xff, got.size() * 4, s);
-            cudaMemsetAsync(y_unfused, 0xaa, got.size() * 4, s);
+            BASALT_GPU_CHECK(cudaMemsetAsync(y, 0xff, got.size() * 4, s));
+            BASALT_GPU_CHECK(cudaMemsetAsync(y_unfused, 0xaa, got.size() * 4, s));
             basalt::kernels::native_i8row_swiglu_down(dg, du, dw, y, n_in, n_out, ncols, s);
             basalt::kernels::native_swiglu_quantize_q8_1(dg, du, xq, n_in, ncols, s);
             basalt::kernels::native_i8row_mmvq(dw, xq, y_unfused, n_in, n_out, ncols, s);
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
             std::vector<float> unf(got.size());
-            cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(unf.data(), y_unfused, unf.size() * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(got.data(), y, got.size() * 4, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(unf.data(), y_unfused, unf.size() * 4, cudaMemcpyDeviceToHost));
             long long diff = 0;
             for (std::size_t i = 0; i < got.size(); ++i)
                 if (std::memcmp(&got[i], &unf[i], 4) != 0) ++diff;
@@ -160,7 +161,7 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
 
             // Restore xq for remaining iterations
             basalt::kernels::native_quantize_q8_1(dx, xq, n_in, kMaxC, s);
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         }
     }
 
@@ -176,13 +177,13 @@ bool test_i8row_shape(int n_in, int n_out, cudaStream_t s) {
         ok = ok && threw;
     }
 
-    cudaFree(dw);
-    cudaFree(xq);
-    cudaFree(dx);
-    cudaFree(dg);
-    cudaFree(du);
-    cudaFree(y);
-    cudaFree(y_unfused);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+    BASALT_GPU_CHECK_QUIET(cudaFree(xq));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dg));
+    BASALT_GPU_CHECK_QUIET(cudaFree(du));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y_unfused));
     (void) qcol;
     return ok;
 }
@@ -193,13 +194,13 @@ int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
     cudaStream_t s;
-    cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking);
+    BASALT_GPU_CHECK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
 
     bool ok = true;
     ok = test_i8row_shape(640, 2560, s) && ok;
     ok = test_i8row_shape(2560, 1024, s) && ok;
 
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

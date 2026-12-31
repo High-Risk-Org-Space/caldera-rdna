@@ -7,6 +7,7 @@
 //   - router and top_k: a token's rows are bitwise the same in a window of 1, 8 and 12 rows and at any position in it.
 //   - a microbench line per kernel: microseconds per call, and the weight bytes the pairs read per second.
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 
@@ -265,7 +266,7 @@ int main() {
         std::memcpy(lg_out, down_(l2, (size_t) n * RR).data(), (size_t) n * RR * 4);
         std::memcpy(tk_out, down_(i2, (size_t) n * K).data(), (size_t) n * K * 4);
         std::memcpy(tw_out, down_(w2, (size_t) n * K).data(), (size_t) n * K * 4);
-        cudaFree(l2); cudaFree(w2); cudaFree(i2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(l2)); BASALT_GPU_CHECK_QUIET(cudaFree(w2)); BASALT_GPU_CHECK_QUIET(cudaFree(i2));
     };
     std::vector<float> l1(RR), w1(K);
     std::vector<int32_t> k1(K);
@@ -312,7 +313,7 @@ int main() {
             hp.assign((size_t) n * K * F, 0.0f);
             for (int en = 0; en < n * K; ++en)
                 for (int r = 0; r < F; ++r) hp[(size_t) dst[(size_t) en] * F + r] = __half2float(__ushort_as_half(h16[(size_t) en * F + basalt::kernels::xt::xh_pos(r)]));
-            cudaFree(dgi);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dgi));
         };
         auto choices = [&](int n, int spread) {
             std::vector<int32_t> gi((size_t) n * K);
@@ -385,24 +386,24 @@ int main() {
             };
             for (int i = 0; i < 5; ++i) fn();
             cudaEvent_t a, b;
-            cudaEventCreate(&a); cudaEventCreate(&b);
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 100; ++i) fn();
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float ms;
-            cudaEventElapsedTime(&ms, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
             std::vector<int> d(gi.begin(), gi.end());
             std::sort(d.begin(), d.end());
             const double distinct = (double) (std::unique(d.begin(), d.end()) - d.begin());
             auto time1 = [&](auto&& f1) {
                 for (int i = 0; i < 5; ++i) f1();
-                cudaEventRecord(a);
+                BASALT_GPU_CHECK(cudaEventRecord(a));
                 for (int i = 0; i < 100; ++i) f1();
-                cudaEventRecord(b);
-                cudaEventSynchronize(b);
+                BASALT_GPU_CHECK(cudaEventRecord(b));
+                BASALT_GPU_CHECK(cudaEventSynchronize(b));
                 float t;
-                cudaEventElapsedTime(&t, a, b);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&t, a, b));
                 return 10.0 * t;
             };
             const double tg = time1([&] { moe::gate_up_tile(ex, tp, dgx, rows, xh, th, nullptr); });
@@ -410,10 +411,10 @@ int main() {
             std::printf("  %3d rows, experts from %3d: %8.1f us  %7.1f GB/s of expert weights (gate_up %.1f us %.0f GB/s, down %.1f us %.0f GB/s)\n",
                         rows, spread, 10.0 * ms, distinct * 3 * mat_bytes / (10.0 * ms) * 1e-3, tg, distinct * 2 * mat_bytes / tg * 1e-3, td,
                         distinct * mat_bytes / td * 1e-3);
-            cudaFree(dgi);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dgi));
         }
-        cudaFree(dtb); cudaFree(dgx); cudaFree(xh); cudaFree(th); cudaFree(ty); cudaFree(tptr); cudaFree(tst); cudaFree(tng);
-        cudaFree(tdst); cudaFree(ttok);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dtb)); BASALT_GPU_CHECK_QUIET(cudaFree(dgx)); BASALT_GPU_CHECK_QUIET(cudaFree(xh)); BASALT_GPU_CHECK_QUIET(cudaFree(th)); BASALT_GPU_CHECK_QUIET(cudaFree(ty)); BASALT_GPU_CHECK_QUIET(cudaFree(tptr)); BASALT_GPU_CHECK_QUIET(cudaFree(tst)); BASALT_GPU_CHECK_QUIET(cudaFree(tng));
+        BASALT_GPU_CHECK_QUIET(cudaFree(tdst)); BASALT_GPU_CHECK_QUIET(cudaFree(ttok));
     }
 
     // ---- microbench: microseconds a call and the weight bytes the pairs read a second
@@ -421,14 +422,14 @@ int main() {
     auto bench = [&](const char* name, int rows, auto&& fn, double bytes) {
         for (int i = 0; i < 5; ++i) fn();
         cudaEvent_t a, b;
-        cudaEventCreate(&a); cudaEventCreate(&b);
-        cudaEventRecord(a);
+        BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
+        BASALT_GPU_CHECK(cudaEventRecord(a));
         const int it = 200;
         for (int i = 0; i < it; ++i) fn();
-        cudaEventRecord(b);
-        cudaEventSynchronize(b);
+        BASALT_GPU_CHECK(cudaEventRecord(b));
+        BASALT_GPU_CHECK(cudaEventSynchronize(b));
         float ms;
-        cudaEventElapsedTime(&ms, a, b);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
         const double us = 1000.0 * ms / it;
         std::printf("  %-10s %2d rows  %8.1f us   %s%7.1f GB/s of expert weights read\n", name, rows, us, bytes > 0 ? "" : "(not weight bound) ", bytes > 0 ? bytes / us * 1e-3 : 0.0);
     };
@@ -438,7 +439,7 @@ int main() {
         CK(cudaMalloc(&i2, (size_t) rows * K * 4)); CK(cudaMalloc(&w2, (size_t) rows * K * 4));
         bench("router", rows, [&] { moe::router(dx, dw, rows, H, RR, l2, RR, nullptr); }, 0);
         bench("top_k", rows, [&] { moe::top_k(l2, RR, rows, E, K, i2, w2, nullptr); }, 0);
-        cudaFree(l2); cudaFree(i2); cudaFree(w2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(l2)); BASALT_GPU_CHECK_QUIET(cudaFree(i2)); BASALT_GPU_CHECK_QUIET(cudaFree(w2));
     }
     std::printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;

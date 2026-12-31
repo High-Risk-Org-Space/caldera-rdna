@@ -1,5 +1,6 @@
 // Q5_1 shared-expert projection: CUDA dequantization vs ggml.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/ggml/ggml.h"
 
@@ -33,14 +34,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "CUDA allocation failed\n");
         return 1;
     }
-    cudaMemcpy(dweight, source, weight_bytes, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(dweight, source, weight_bytes, cudaMemcpyHostToDevice));
     basalt::kernels::dequant_f32(7, dweight, 0, rows, cols, (float*) dfloat, nullptr);
     basalt::kernels::dequant_bf16(7, dweight, 0, rows, cols, (uint16_t*) dbf16, nullptr);
     std::vector<float> got(elements), ref(elements);
     std::vector<uint16_t> got_bf16(elements);
-    cudaMemcpy(got.data(), dfloat, elements * sizeof(float), cudaMemcpyDeviceToHost);
-    cudaMemcpy(got_bf16.data(), dbf16, elements * sizeof(uint16_t), cudaMemcpyDeviceToHost);
-    cudaFree(dweight); cudaFree(dfloat); cudaFree(dbf16);
+    BASALT_GPU_CHECK(cudaMemcpy(got.data(), dfloat, elements * sizeof(float), cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(got_bf16.data(), dbf16, elements * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dweight)); BASALT_GPU_CHECK_QUIET(cudaFree(dfloat)); BASALT_GPU_CHECK_QUIET(cudaFree(dbf16));
     const auto* traits = ggml_get_type_traits(GGML_TYPE_Q5_1);
     for (int64_t r = 0; r < rows; ++r)
         traits->to_float(source + (size_t) r * (size_t) (cols / 32) * 24,

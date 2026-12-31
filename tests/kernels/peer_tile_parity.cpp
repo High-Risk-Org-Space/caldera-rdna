@@ -6,6 +6,7 @@
 //   - at hidden 2048 the rows are bitwise those of the main card's gate_up_tile / down_tile;
 //   - against native_expert_grouped (q8_1 activations) the rows agree within the A8 rounding.
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 
 #include <cuda_runtime.h>
@@ -132,8 +133,8 @@ std::vector<float> run(const Call& c, int dev, Path path) {
     CK(cudaDeviceSynchronize());
     std::vector<float> y((size_t) kRows * K * n_embd);
     CK(cudaMemcpy(y.data(), dy, y.size() * 4, cudaMemcpyDeviceToHost));
-    cudaFree(blobs); cudaFree(dpt); cudaFree(dst); cudaFree(ddst); cudaFree(dtok); cudaFree(dng); cudaFree(dx); cudaFree(dy);
-    cudaFree(xh); cudaFree(scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(blobs)); BASALT_GPU_CHECK_QUIET(cudaFree(dpt)); BASALT_GPU_CHECK_QUIET(cudaFree(dst)); BASALT_GPU_CHECK_QUIET(cudaFree(ddst)); BASALT_GPU_CHECK_QUIET(cudaFree(dtok)); BASALT_GPU_CHECK_QUIET(cudaFree(dng)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
+    BASALT_GPU_CHECK_QUIET(cudaFree(xh)); BASALT_GPU_CHECK_QUIET(cudaFree(scratch));
     return y;
 }
 

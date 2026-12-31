@@ -15,6 +15,7 @@
 // The read's routing (16739 tokens, top 8, uneven expert load) is checked on sampled rows.  `hash` lines give an FNV-1a
 // hash of each case's H and output for comparing builds.  --bench: that routing timed, us a layer.  Exit 77 without a GPU.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 
 #include <cuda_runtime.h>
@@ -54,7 +55,7 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -361,8 +362,8 @@ Run run_layer(const Routing& R, const Dev& x, const Dev& blobs, bool bf16, int r
         float ms = 0.0f;
         ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
         r.us = 1e3f * ms / (float) reps;
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     }
     ck(cudaStreamDestroy(s), "stream");
     r.tile_off = down<int32_t>(tile_off, (size_t) E + 1);

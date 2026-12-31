@@ -13,6 +13,7 @@
 // (c) the prompt path's dequantizer against the original-basis weights in double, within an fp16 rounding;
 // (d) native_expert_layout / native_expert_supported / the scratch sizes agree with native_fmt's layout.
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -136,7 +137,7 @@ struct Gpu {
     ~Gpu() {
         for (void* p : {(void*) blobs, act, scr, (void*) x, (void*) out, (void*) dq_gu, (void*) dq_d, (void*) ptr,
                         (void*) start, (void*) count, (void*) dst, (void*) tok})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     // the plan's tables on the device
     void plan(const Plan& g) {
@@ -509,9 +510,9 @@ void gpu_bench_fmt(const cpu::NativeFmt& f, const std::string& lab, int groups, 
         std::printf("bench %s: fp16 dequantizer %.1f us per expert, %.0f GB/s of fp16 written\n", lab.c_str(), us,
                     3.0 * H * FF * 2 / (us * 1e3));
     }
-    cudaFree(d_tabs);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tabs));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 void gpu_bench(int k2, int groups, int per, cudaStream_t s) {
@@ -738,12 +739,12 @@ int pair_v8_grouped_check(cudaStream_t s) {
     const bool exact_dev = std::memcmp(h_ref.data(), h_dev.data(), h_ref.size() * 4) == 0;
     std::printf("PAIR1 v8 device-planned multi-rate (%d groups) vs separate: %s\n",
                 kG, exact_dev ? "BIT-EXACT ok" : "DIFFER FAIL");
-    cudaFree(d_descs); cudaFree(d_eids); cudaFree(d_out_dev);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_descs)); BASALT_GPU_CHECK_QUIET(cudaFree(d_eids)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out_dev));
 
-    for (auto* p : d_blobs) cudaFree(p);
-    cudaFree(d_x); cudaFree(d_out_ref); cudaFree(d_out_v8); cudaFree(d_scr);
-    cudaFree(d_ptr); cudaFree(d_start); cudaFree(d_ng); cudaFree(d_dst); cudaFree(d_tok);
-    cudaFree(d_vo); cudaFree(d_do); cudaFree(d_gui); cudaFree(d_di);
+    for (auto* p : d_blobs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out_ref)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out_v8)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scr));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_ptr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_start)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ng)); BASALT_GPU_CHECK_QUIET(cudaFree(d_dst)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tok));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_vo)); BASALT_GPU_CHECK_QUIET(cudaFree(d_do)); BASALT_GPU_CHECK_QUIET(cudaFree(d_gui)); BASALT_GPU_CHECK_QUIET(cudaFree(d_di));
     return (exact && exact_dev) ? 0 : 1;
 }
 
@@ -860,9 +861,9 @@ void gpu_bench_pair_v8_dev(int h, int ff, int groups, int per, cudaStream_t s) {
                 "cold over %.0f MB %.1f us (%.0f GB/s) of %.1f MB weights\n",
                 h, ff, groups, per, per > 1 ? "s" : "", warm, mb / warm * 1e3, mb * rot, cold, mb / cold * 1e3, mb);
 
-    cudaEventDestroy(e0); cudaEventDestroy(e1);
-    cudaFree(d_blobs); cudaFree(d_x); cudaFree(d_scr); cudaFree(d_out); cudaFree(d_descs);
-    cudaFree(d_tabs); cudaFree(d_start); cudaFree(d_ng); cudaFree(d_dst); cudaFree(d_tok); cudaFree(d_eids);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_blobs)); BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out)); BASALT_GPU_CHECK_QUIET(cudaFree(d_descs));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tabs)); BASALT_GPU_CHECK_QUIET(cudaFree(d_start)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ng)); BASALT_GPU_CHECK_QUIET(cudaFree(d_dst)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tok)); BASALT_GPU_CHECK_QUIET(cudaFree(d_eids));
 }
 
 }  // namespace

@@ -1,6 +1,7 @@
 // Direct WMMA parity against the scalar kernel and a double CPU oracle at the Mistral 5 shapes: the routed W4A8
 // projections (gfx1101, gfx120x) and the dense blocks' MXFP8 up product with the squared ReLU (gfx120x).
 #include "basalt/gpu/runtime.hpp"
+#include "basalt/gpu/check.hpp"
 #include "prefill/moe_mxfp8_w4_dispatch.hpp"
 
 #include <algorithm>
@@ -34,7 +35,7 @@ template <typename T> struct Device {
     }
     Device(const Device&) = delete;
     Device& operator=(const Device&) = delete;
-    ~Device() { cudaFree(ptr); }
+    ~Device() { BASALT_GPU_CHECK_QUIET(cudaFree(ptr)); }
     std::vector<T> get() const {
         std::vector<T> out(n);
         ck(cudaMemcpy(out.data(), ptr, n * sizeof(T), cudaMemcpyDeviceToHost));

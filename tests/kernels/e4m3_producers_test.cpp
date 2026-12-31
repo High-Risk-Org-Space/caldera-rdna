@@ -2,6 +2,7 @@
 // projection themselves (kernels::attn_gate_e4m3, gdn_recurrence's y8) give prefill::fp8::quantize's codes and scales
 // of the rows they would have written, bitwise; gdn_recurrence's yq gives prefill::i8::quantize's plane of its y16 rows.
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/prefill/fp8_gemm.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
@@ -20,13 +21,13 @@ namespace k = basalt::kernels;
 namespace {
 template <class T> T* dev(const std::vector<T>& v) {
     T* d = nullptr;
-    cudaMalloc(&d, v.size() * sizeof(T));
-    cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d, v.size() * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
 }
 std::vector<uint8_t> host(const void* d, size_t n) {
     std::vector<uint8_t> h(n);
-    cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost));
     return h;
 }
 std::vector<float> randn(size_t n, std::mt19937& rng, float sd, float mean = 0.0f) {
@@ -48,12 +49,12 @@ int main() {
         float* attn = dev(randn((size_t) T * cols, rng, 1.0f));
         float* qf = dev(randn((size_t) T * nh * 512, rng, 2.0f));
         float* out;
-        cudaMalloc(&out, (size_t) T * cols * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) T * cols * 4));
         void *a1, *a2;
-        cudaMalloc(&a1, fp8::act_bytes(T, cols));
-        cudaMalloc(&a2, fp8::act_bytes(T, cols));
-        cudaMemset(a1, 0, fp8::act_bytes(T, cols));
-        cudaMemset(a2, 0, fp8::act_bytes(T, cols));
+        BASALT_GPU_CHECK(cudaMalloc(&a1, fp8::act_bytes(T, cols)));
+        BASALT_GPU_CHECK(cudaMalloc(&a2, fp8::act_bytes(T, cols)));
+        BASALT_GPU_CHECK(cudaMemset(a1, 0, fp8::act_bytes(T, cols)));
+        BASALT_GPU_CHECK(cudaMemset(a2, 0, fp8::act_bytes(T, cols)));
         k::attn_gate(attn, qf, out, T, nh, nullptr);
         fp8::quantize(out, T, cols, cols, a1, nullptr);
         k::attn_gate_e4m3(attn, qf, T, nh, (uint8_t*) a2, fp8::act_scales(a2, T, cols), nullptr);
@@ -78,22 +79,22 @@ int main() {
         float *dg = dev(gate), *db = dev(beta), *z = dev(randn((size_t) T * VD, rng, 1.0f)), *gm = dev(randn(S, rng, 0.2f, 1.0f));
         float *s1 = dev(st0), *s2 = dev(st0), *y, *yn;
         void* work;
-        cudaMalloc(&y, (size_t) T * VD * 4);
-        cudaMalloc(&yn, (size_t) T * VD * 4);
-        cudaMalloc(&work, k::gdn_work_bytes(T));
+        BASALT_GPU_CHECK(cudaMalloc(&y, (size_t) T * VD * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&yn, (size_t) T * VD * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&work, k::gdn_work_bytes(T)));
         void *a1, *a2;
-        cudaMalloc(&a1, fp8::act_bytes(T, VD));
-        cudaMalloc(&a2, fp8::act_bytes(T, VD));
-        cudaMemset(a1, 0, fp8::act_bytes(T, VD));
-        cudaMemset(a2, 0, fp8::act_bytes(T, VD));
+        BASALT_GPU_CHECK(cudaMalloc(&a1, fp8::act_bytes(T, VD)));
+        BASALT_GPU_CHECK(cudaMalloc(&a2, fp8::act_bytes(T, VD)));
+        BASALT_GPU_CHECK(cudaMemset(a1, 0, fp8::act_bytes(T, VD)));
+        BASALT_GPU_CHECK(cudaMemset(a2, 0, fp8::act_bytes(T, VD)));
         bool same = true;
         for (k::GdnGate act : {k::GdnGate::Sigmoid, k::GdnGate::Silu}) {
-            cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice);
-            cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice));
             k::gdn_recurrence(s1, hist, qkv, cw, dg, db, z, gm, 1e-6f, work, y, nullptr, T, nullptr, act, yn);
             fp8::quantize(yn, T, VD, VD, a1, nullptr);
-            cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice);
-            cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice));
             k::gdn_recurrence(s1, hist, qkv, cw, dg, db, z, gm, 1e-6f, work, y, nullptr, T, nullptr, act, nullptr, (uint8_t*) a2,
                               fp8::act_scales(a2, T, VD));
             same = same && cudaDeviceSynchronize() == cudaSuccess && host(a1, fp8::act_bytes(T, VD)) == host(a2, fp8::act_bytes(T, VD));
@@ -103,19 +104,19 @@ int main() {
         uint16_t* y16;
         void *p1, *p2;
         const size_t pb = i8::plane_bytes(T, VD);
-        cudaMalloc(&y16, (size_t) T * VD * 2);
-        cudaMalloc(&p1, pb);
-        cudaMalloc(&p2, pb);
-        cudaMemset(p1, 0, pb);
-        cudaMemset(p2, 0, pb);
+        BASALT_GPU_CHECK(cudaMalloc(&y16, (size_t) T * VD * 2));
+        BASALT_GPU_CHECK(cudaMalloc(&p1, pb));
+        BASALT_GPU_CHECK(cudaMalloc(&p2, pb));
+        BASALT_GPU_CHECK(cudaMemset(p1, 0, pb));
+        BASALT_GPU_CHECK(cudaMemset(p2, 0, pb));
         same = true;
         for (k::GdnGate act : {k::GdnGate::Sigmoid, k::GdnGate::Silu}) {
-            cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice);
-            cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice));
             k::gdn_recurrence(s1, hist, qkv, cw, dg, db, z, gm, 1e-6f, work, y, y16, T, nullptr, act);
             i8::quantize(y16, i8::In::F16, T, VD, VD, p1, nullptr);
-            cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice);
-            cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(s1, s2, st0.size() * 4, cudaMemcpyDeviceToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(hist, hist0.data(), hist0.size() * 4, cudaMemcpyHostToDevice));
             k::gdn_recurrence(s1, hist, qkv, cw, dg, db, z, gm, 1e-6f, work, y, nullptr, T, nullptr, act, nullptr, nullptr, nullptr,
                               (int) HV, (int8_t*) p2, i8::plane_scales(p2, T, VD));
             same = same && cudaDeviceSynchronize() == cudaSuccess && host(p1, pb) == host(p2, pb);

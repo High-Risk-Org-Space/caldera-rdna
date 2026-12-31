@@ -11,6 +11,7 @@
 //      activation is the rival reading, computed and required to differ, because it is what the engine did
 //      before the activation contract settled the question and it produces perfectly plausible output.
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
@@ -138,7 +139,7 @@ int main(int argc, char** argv) {
                         visible ? "yes" : "*** NO ***", r * 100);
             if (!visible) ++bad;
         }
-        cudaFree(d_x); cudaFree(d_w); cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 
     std::printf("\nbf16_gemv: %d failures\n", bad);

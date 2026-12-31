@@ -26,6 +26,7 @@
 // Random bytes are valid codes for every format here (all grid indices are in range); only the fp16 block scales
 // are set, small enough that the grouped path's SwiGLU output keeps a finite fp16 q8_1 scale.
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -190,8 +191,8 @@ void check_mxfp4_edge_scales(cudaStream_t s, std::mt19937& rng) {
     std::printf("MXFP4    E8M0 edge exponents 0,1,2,3,127,128,253,254,255: GPU dequantizer vs host port: %zu of %zu "
                 "values differ\n", diff, got.size());
     if (diff != 0) ++g_fail;
-    cudaFree(dw);
-    cudaFree(dwf);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dwf));
 }
 
 // q8_1 blocks (fp16 scale, fp16 sum, 32 int8) back to floats
@@ -266,7 +267,7 @@ void check_mmvq(int t, int n_in, int n_out, cudaStream_t s, std::mt19937& rng) {
     std::printf("%-8s type %2d  %5d x %5d  iq_mmvq ncols 1..8, 11: %s (ref rel <= %.2e)\n", name_of(t), t, n_out, n_in,
                 bad ? "FAIL" : "bitwise equal to the old kernel", worst);
     g_fail += bad;
-    cudaFree(dw); cudaFree(dwf); cudaFree(dx); cudaFree(dxq); cudaFree(dy_old); cudaFree(dy_new);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dwf)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dy_old)); BASALT_GPU_CHECK_QUIET(cudaFree(dy_new));
 }
 
 // (3) MMVQ_MMA: iq_mmvq's IQ3_S columns on the tensor-core kernel, turned on here where the device has it,
@@ -330,7 +331,7 @@ void check_mmvq_mma(cudaStream_t s, std::mt19937& rng) {
         std::printf("IQ3_S    type 21  %5d x %5d  tensor-core iq_mmvq ncols 2..8%s: %s\n", sh.n_out, sh.n_in,
                     sh.w_off || sh.x_off ? " (off-aligned)" : "", bad ? "FAIL" : "bitwise equal to the old kernel");
         g_fail += bad;
-        cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy_old); cudaFree(dy_new);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dy_old)); BASALT_GPU_CHECK_QUIET(cudaFree(dy_new));
     }
 }
 
@@ -397,9 +398,9 @@ struct Grouped {
         dout = dalloc<float>(out_floats);
     }
     ~Grouped() {
-        for (auto* b : blobs) cudaFree(b);
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dn); cudaFree(ddst); cudaFree(dtok);
-        cudaFree(dx); cudaFree(dxq); cudaFree(dscr); cudaFree(dout);
+        for (auto* b : blobs) BASALT_GPU_CHECK_QUIET(cudaFree(b));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dptr)); BASALT_GPU_CHECK_QUIET(cudaFree(dstart)); BASALT_GPU_CHECK_QUIET(cudaFree(dn)); BASALT_GPU_CHECK_QUIET(cudaFree(ddst)); BASALT_GPU_CHECK_QUIET(cudaFree(dtok));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dscr)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     }
     void run(bool old, cudaStream_t s) {
         k::iq_set_old_kernels(old);
@@ -543,23 +544,23 @@ void check_grouped_ref(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, st
         if (dq_diff != 0) ++g_fail;
     }
     if (!ok) ++g_fail;
-    cudaFree(df);
+    BASALT_GPU_CHECK_QUIET(cudaFree(df));
 }
 
 // ------------------------------------------------------------------------------------------------ --bench
 float time_ms(cudaStream_t s, int it, const auto& fn) {
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     fn();
-    cudaEventRecord(e0, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
     for (int i = 0; i < it; ++i) fn();
-    cudaEventRecord(e1, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
     ck(cudaEventSynchronize(e1), "bench");
     float ms = 0;
-    cudaEventElapsedTime(&ms, e0, e1);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     return ms / it;
 }
 
@@ -587,7 +588,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
         }
         std::printf("\n");
         k::iq_set_old_kernels(false);
-        cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
     }
     if (k::iq_mmvq_mma_available()) {   // the dense gate's shape: decode-once dp4a / tensor-core
         const bool env = k::iq_mmvq_mma();
@@ -612,7 +613,7 @@ void bench(cudaStream_t s, std::mt19937& rng) {
         }
         std::printf("\n");
         k::iq_set_mmvq_mma(env);
-        cudaFree(dw); cudaFree(dx); cudaFree(dxq); cudaFree(dy);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
     }
     // the verify window's shape: 2560 x 640 experts, 16 groups of m entries each
     // (GB/s: the 16 experts' bytes once per call, at the new kernel's time)
@@ -711,8 +712,8 @@ void check_q8_1_finite(cudaStream_t s, std::mt19937& rng) {
                     path == 0 ? "quantize_q8_1_rows" : "native_quantize_q8_1", same, clamped, bad ? "  FAIL" : "");
         g_fail += bad + (clamped != 3);
     }
-    cudaFree(dx);
-    cudaFree(dq);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dq));
 }
 
 }  // namespace
@@ -751,6 +752,6 @@ int main(int argc, char** argv) {
     check_q8_1_finite(s, rng);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     return g_fail ? 1 : 0;
 }

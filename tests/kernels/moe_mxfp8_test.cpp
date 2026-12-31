@@ -1,6 +1,7 @@
 // tests/kernels/moe_mxfp8_test.cpp - prefill::mxfp8 parity against double-precision CPU reference on real Inkling 2
 // Mini expert shapes (E=2304, F=1152) and --bench TOP/s. Exit 77 without a GPU.
 #include "basalt/prefill/moe_mxfp8.hpp"
+#include "basalt/gpu/check.hpp"
 #define GGML_COMMON_DECL_CPP
 #include "basalt/ggml/ggml_common.h"
 
@@ -66,21 +67,21 @@ int main(int argc, char** argv) {
         const size_t d_bytes = (size_t) E * (F / 128) * sizeof(block_mxfp8);
         const size_t blob = gu_bytes + d_bytes;
         const size_t stride = ((blob + 15) / 16) * 16;
-        uint8_t* dw; cudaMalloc(&dw, (size_t) n * stride + 64); cudaMemset(dw, 0x38, (size_t) n * stride);
-        float *dx, *dout; cudaMalloc(&dx, (size_t) rows * E * 4); cudaMalloc(&dout, (size_t) pairs * E * 4);
-        uint16_t* dh16; cudaMalloc(&dh16, (size_t) pairs * F * 2);
+        uint8_t* dw; BASALT_GPU_CHECK(cudaMalloc(&dw, (size_t) n * stride + 64)); BASALT_GPU_CHECK(cudaMemset(dw, 0x38, (size_t) n * stride));
+        float *dx, *dout; BASALT_GPU_CHECK(cudaMalloc(&dx, (size_t) rows * E * 4)); BASALT_GPU_CHECK(cudaMalloc(&dout, (size_t) pairs * E * 4));
+        uint16_t* dh16; BASALT_GPU_CHECK(cudaMalloc(&dh16, (size_t) pairs * F * 2));
         void *da_x, *da_h;
-        cudaMalloc(&da_x, mx::act_bytes(rows, E));
-        cudaMalloc(&da_h, mx::act_bytes(pairs, F));
+        BASALT_GPU_CHECK(cudaMalloc(&da_x, mx::act_bytes(rows, E)));
+        BASALT_GPU_CHECK(cudaMalloc(&da_h, mx::act_bytes(pairs, F)));
         std::vector<int32_t> hb(n + 1), hids(pairs), hdst(pairs);
         for (int j = 0; j <= n; ++j) hb[j] = j * (pairs / n);
         for (int i = 0; i < pairs; ++i) { hids[i] = i % rows; hdst[i] = i; }
         int32_t *db, *dids, *ddst, *dtile, *dblk;
-        cudaMalloc(&db, (n + 1) * 4); cudaMalloc(&dids, pairs * 4); cudaMalloc(&ddst, pairs * 4);
-        cudaMalloc(&dtile, (n + 1) * 4); cudaMalloc(&dblk, (n + 1) * 4);
-        cudaMemcpy(db, hb.data(), (n + 1) * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dids, hids.data(), pairs * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(ddst, hdst.data(), pairs * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc(&db, (n + 1) * 4)); BASALT_GPU_CHECK(cudaMalloc(&dids, pairs * 4)); BASALT_GPU_CHECK(cudaMalloc(&ddst, pairs * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&dtile, (n + 1) * 4)); BASALT_GPU_CHECK(cudaMalloc(&dblk, (n + 1) * 4));
+        BASALT_GPU_CHECK(cudaMemcpy(db, hb.data(), (n + 1) * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dids, hids.data(), pairs * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(ddst, hdst.data(), pairs * 4, cudaMemcpyHostToDevice));
         mx::plan_blocks(db, n, dblk, nullptr);
 
         mx::Product gu{};
@@ -97,14 +98,14 @@ int main(int argc, char** argv) {
         mx::run(gu, nullptr);
         mx::quantize_f16(dh16, pairs, F, F, da_h, nullptr);
         mx::run(dn, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
-        cudaEvent_t a, b; cudaEventCreate(&a); cudaEventCreate(&b);
+        cudaEvent_t a, b; BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
         auto meas = [&](const char* label, double ops, auto fn) {
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 10; ++i) fn();
-            cudaEventRecord(b); cudaEventSynchronize(b);
-            float ms; cudaEventElapsedTime(&ms, a, b); ms /= 10.0f;
+            BASALT_GPU_CHECK(cudaEventRecord(b)); BASALT_GPU_CHECK(cudaEventSynchronize(b));
+            float ms; BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b)); ms /= 10.0f;
             std::printf("%-14s: %7.1f us (%5.1f TOP/s)\n", label, ms * 1e3, ops / (ms * 1e9));
         };
         meas("quant_x", 0.0, [&]{ mx::quantize_tokens(dx, rows, E, E, da_x, nullptr); });

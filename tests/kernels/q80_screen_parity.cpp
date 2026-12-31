@@ -11,6 +11,7 @@
 //   5. Cold microbench: the screen against native_mmvq + the greedy sampler, on a flat and on a planted activation.
 //   q80_screen_parity [head rows] [trials]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 #include "basalt/kernels/sampler.hpp"
 
@@ -90,9 +91,9 @@ Head make_head(int rows, std::mt19937& rng, cudaStream_t s) {
 }
 
 void free_head(Head& h) {
-    cudaFree(h.w);
-    cudaFree(h.screen);
-    cudaFree(h.scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(h.w));
+    BASALT_GPU_CHECK_QUIET(cudaFree(h.screen));
+    BASALT_GPU_CHECK_QUIET(cudaFree(h.scratch));
 }
 
 struct Bufs {
@@ -314,24 +315,24 @@ int main(int argc, char** argv) {
             void* fl = nullptr;
             ck(cudaMalloc(&fl, 512u << 20), "fl");
             cudaEvent_t t0, t1;
-            cudaEventCreate(&t0);
-            cudaEventCreate(&t1);
+            BASALT_GPU_CHECK(cudaEventCreate(&t0));
+            BASALT_GPU_CHECK(cudaEventCreate(&t1));
             std::vector<float> ms;
             for (int rep = 0; rep < 9; ++rep) {
-                cudaMemsetAsync(fl, rep, 512u << 20, s);
-                cudaEventRecord(t0, s);
+                BASALT_GPU_CHECK(cudaMemsetAsync(fl, rep, 512u << 20, s));
+                BASALT_GPU_CHECK(cudaEventRecord(t0, s));
                 k::q80_screen_topk(h.screen, h.w, xq40, n_in, h.rows, TMAX, KK, tscratch, o40, STRIDE, s);
-                cudaEventRecord(t1, s);
+                BASALT_GPU_CHECK(cudaEventRecord(t1, s));
                 ck(cudaEventSynchronize(t1), "time");
                 float m = 0;
-                cudaEventElapsedTime(&m, t0, t1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&m, t0, t1));
                 ms.push_back(m);
             }
             std::sort(ms.begin(), ms.end());
             std::printf("topk %d columns, cold: %.1f us (median of 9)\n", TMAX, ms[4] * 1000.0f);
-            cudaFree(fl);
+            BASALT_GPU_CHECK_QUIET(cudaFree(fl));
         }
-        cudaFree(x40); cudaFree(xq40); cudaFree(tscratch); cudaFree(o40); cudaFree(o1);
+        BASALT_GPU_CHECK_QUIET(cudaFree(x40)); BASALT_GPU_CHECK_QUIET(cudaFree(xq40)); BASALT_GPU_CHECK_QUIET(cudaFree(tscratch)); BASALT_GPU_CHECK_QUIET(cudaFree(o40)); BASALT_GPU_CHECK_QUIET(cudaFree(o1));
     }
     // 5. cold microbench: the screen against native_mmvq + the greedy sampler, on a flat activation (every tile near the
     // best: the overflow path) and on a planted one (a few rows near the best)
@@ -339,8 +340,8 @@ int main(int argc, char** argv) {
         void* flush = nullptr;
         ck(cudaMalloc(&flush, 512u << 20), "flush");
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         k::SamplerParams sp;
         sp.greedy = true;
         sp.temperature = 0.f;
@@ -355,16 +356,16 @@ int main(int argc, char** argv) {
             for (int it = 0; it < reps + 4; ++it)
                 for (int v = 0; v < 2; ++v) {
                     ck(cudaMemsetAsync(flush, it, 512u << 20, s), "flush");
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     if (v == 0) k::q80_screen_top1(h.screen, h.w, b.xq, n_in, rows, h.scratch, b.id, s);
                     else {
                         k::native_mmvq(8, h.w, b.xq, b.y, n_in, rows, 1, s);
                         k::sample_tokens(b.y, 1, rows, nullptr, 0, sp, b.id + 2, s);
                     }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     if (it >= 4) tot[v] += ms;
                 }
             const double u0 = 1e3 * tot[0] / reps, u1 = 1e3 * tot[1] / reps;
@@ -372,7 +373,7 @@ int main(int argc, char** argv) {
                         "sampler %.1f us (%.1f MB, %.0f GB/s) | %.2fx\n",
                         rows, n_in, planted ? "planted" : "flat", u0, mb_sc, mb_sc * 1e3 / u0, u1, mb_hd, mb_hd * 1e3 / u1, u1 / u0);
         }
-        cudaFree(flush);
+        BASALT_GPU_CHECK_QUIET(cudaFree(flush));
     }
     ck(cudaGetLastError(), "end");
     free_head(h);

@@ -19,6 +19,7 @@
 int main() { return 77; }
 #else
 #include "basalt/kernels/fp8_gemm.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/fp8_tma/fp8_gemm.cuh"
 
 #include "basalt/gpu/runtime.hpp"
@@ -356,11 +357,11 @@ int main(int argc, char** argv) {
             ft::launch_fp8_a8_tma_mma<ft::Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>(p, F32Out{dy, ROWS},
                                                                                        ft::LinearIdentityEpilogue{}, s1);
         });
-        cudaFree(d1);
-        cudaFree(d2);
-        cudaFreeHost(host);
-        cudaStreamDestroy(s1);
-        cudaStreamDestroy(s2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d1));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d2));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(host));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s1));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s2));
     }
 
     if (bench) {
@@ -384,11 +385,11 @@ int main(int argc, char** argv) {
             bt.run<Fp8A8TmaMmaSchedule<64, 128, 128, 1, 4, 2, 1, R::RowFast>>("64x128 k128 1x4 row-fast");
         }
     }
-    cudaFree(dx);
-    cudaFree(dw);
-    cudaFree(dxs);
-    cudaFree(dws);
-    cudaFree(dy);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dxs));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dws));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dy));
     if (failures) {
         std::printf("fp8_a8_gemm_test: %d failures\n", failures);
         return 1;

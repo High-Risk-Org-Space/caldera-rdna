@@ -4,6 +4,7 @@
 // Usage:
 //   ./bin/mmvq_wide_parity [--bench]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 
 #include <cuda_runtime.h>
@@ -73,11 +74,11 @@ struct CaseBufs {
     float* y_wide = nullptr;
     float* y_ref = nullptr;
     ~CaseBufs() {
-        cudaFree(w);
-        cudaFree(xq);
-        cudaFree(x);
-        cudaFree(y_wide);
-        cudaFree(y_ref);
+        BASALT_GPU_CHECK_QUIET(cudaFree(w));
+        BASALT_GPU_CHECK_QUIET(cudaFree(xq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(y_wide));
+        BASALT_GPU_CHECK_QUIET(cudaFree(y_ref));
     }
 };
 
@@ -194,8 +195,8 @@ bool test_graph_capture(cudaStream_t s) {
         if (!ck(cudaStreamEndCapture(s, &graph), "end capture") ||
             !ck(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0), "instantiate") ||
             !ck(cudaGraphLaunch(exec, s), "launch graph")) {
-            if (exec) cudaGraphExecDestroy(exec);
-            if (graph) cudaGraphDestroy(graph);
+            if (exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+            if (graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
             return false;
         }
 
@@ -204,12 +205,12 @@ bool test_graph_capture(cudaStream_t s) {
                            b.y_ref + std::size_t(j) * n_out, n_in, n_out, 1, s);
         }
         if (!ck(cudaStreamSynchronize(s), "graph sync")) {
-            cudaGraphExecDestroy(exec);
-            cudaGraphDestroy(graph);
+            BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+            BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
             return false;
         }
-        cudaGraphExecDestroy(exec);
-        cudaGraphDestroy(graph);
+        BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+        BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
 
         std::vector<uint32_t> aw(std::size_t(T) * n_out), ar(std::size_t(T) * n_out);
         if (!ck(cudaMemcpy(aw.data(), b.y_wide, ybytes, cudaMemcpyDeviceToHost), "g d2h w") ||
@@ -318,7 +319,7 @@ bool test_invalid_args(cudaStream_t s) {
     expect_throw("misaligned w", [&] { K::native_mmvq(13, buf + 2, buf, reinterpret_cast<float*>(buf), 256, 32, 16, s); });
     expect_throw("n_out=0", [&] { K::native_mmvq(14, buf, buf, reinterpret_cast<float*>(buf), 256, 0, 16, s); });
     expect_throw("bad n_in", [&] { K::native_mmvq(14, buf, buf, reinterpret_cast<float*>(buf), 128, 32, 16, s); });
-    cudaFree(buf);
+    BASALT_GPU_CHECK_QUIET(cudaFree(buf));
     std::printf("invalid-arg validation: %s\n", ok ? "ok" : "FAIL");
     return ok;
 }
@@ -343,8 +344,8 @@ void run_bench(cudaStream_t s) {
         {"Q8_0 dense   8192->5120",  FORMATS[0], 8192, 5120},
     };
     cudaEvent_t e0 = nullptr, e1 = nullptr;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
 
     for (const BenchCase& bc : cases) {
         const std::size_t wbytes = K::native_mmvq_weight_bytes(bc.fmt.type, bc.n_in, bc.n_out);
@@ -372,17 +373,17 @@ void run_bench(cudaStream_t s) {
             cudaMalloc(&xq, qall) != cudaSuccess ||
             cudaMalloc(&dx, std::size_t(maxT) * bc.n_in * sizeof(float)) != cudaSuccess ||
             cudaMalloc(&dy, std::size_t(maxT) * bc.n_out * sizeof(float)) != cudaSuccess) {
-            for (auto* p : ws) cudaFree(p);
-            cudaFree(xq); cudaFree(dx); cudaFree(dy);
+            for (auto* p : ws) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+            BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
             std::printf("skip %s (OOM)\n", bc.label);
             continue;
         }
         std::vector<float> hx(std::size_t(maxT) * bc.n_in);
         std::normal_distribution<float> nd(0.0f, 1.0f);
         for (float& v : hx) v = nd(rng);
-        cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dx, hx.data(), hx.size() * sizeof(float), cudaMemcpyHostToDevice));
         K::native_quantize_q8_1(dx, xq, bc.n_in, maxT, s);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
 
         std::printf("\n%s (%.1f MiB, %d cold copies):\n", bc.label, double(wbytes) / (1024.0 * 1024.0), n_copies);
         for (int T : {16, 32, 48, 64}) {
@@ -401,12 +402,12 @@ void run_bench(cudaStream_t s) {
                     }
                 };
                 for (int w = 0; w < 6; ++w) launch_one(w);
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int it = 0; it < iters; ++it) launch_one(it);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms = 0.0f;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 return double(ms) * 1000.0 / double(iters);
             };
             const double cold_base = time_us(false, true);
@@ -417,11 +418,11 @@ void run_bench(cudaStream_t s) {
                         T, cold_base, cold_wide, cold_base / cold_wide,
                         warm_base, warm_wide, warm_base / warm_wide);
         }
-        for (auto* p : ws) cudaFree(p);
-        cudaFree(xq); cudaFree(dx); cudaFree(dy);
+        for (auto* p : ws) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 }  // namespace
@@ -487,7 +488,7 @@ int main(int argc, char** argv) {
 
     if (do_bench && failures == 0) run_bench(s);
 
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     std::printf("\nchecked=%d failures=%d: %s\n", checked, failures, failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;
 }

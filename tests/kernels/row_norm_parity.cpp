@@ -11,6 +11,7 @@
 // ULP distance, because the card's compiler and the host's may fuse a multiply and an add differently and one ULP is
 // then the whole story.
 #include "basalt/kernels/row_norm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -102,10 +103,10 @@ int layernorm_section(cudaStream_t s) {
                 std::printf("n %4d, %2d row(s), eps %.0e: %lld of %zu differ from the host loop, worst %lld ULP, %lld "
                             "non-finite  %s\n", n, rows_n, (double) eps, differ, got.size(), worst, nonfinite,
                             ok ? "ok" : "FAIL");
-                cudaFree(dx);
-                cudaFree(dw);
-                cudaFree(db);
-                cudaFree(dy);
+                BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+                BASALT_GPU_CHECK_QUIET(cudaFree(db));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dy));
             }
         }
     }

@@ -7,6 +7,7 @@
 // whatever the window width or the row's place in it; the prompt kernel's rows agree with decode's within fp16 rounding.
 // Exit 77 without a GPU.  Prints one line per check and a microbench line for the decode and prompt kernels.
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 
@@ -142,10 +143,10 @@ basalt::kernels::KvInt8 alloc4(size_t values) {
 }
 
 void free4(const basalt::kernels::KvInt8& f) {
-    cudaFree(f.k);
-    cudaFree(f.v);
-    cudaFree(f.ks);
-    cudaFree(f.vs);
+    BASALT_GPU_CHECK_QUIET(cudaFree(f.k));
+    BASALT_GPU_CHECK_QUIET(cudaFree(f.v));
+    BASALT_GPU_CHECK_QUIET(cudaFree(f.ks));
+    BASALT_GPU_CHECK_QUIET(cudaFree(f.vs));
 }
 
 // the normalized 256-point Hadamard transform (Sylvester order) of one head's values
@@ -412,7 +413,7 @@ int main(int argc, char** argv) {
                         "of 1-%d rows at other cells: %s\n", windows, T - 1, rows_same ? "yes" : "NO");
             if (!rows_same) ++fails;
             free4(w4);
-            cudaFree(d_qw);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_qw));
         }
         // the BF16 form on the same values
         std::vector<uint16_t> qb(qf.size()), kb(k.size()), vb(v.size());
@@ -439,8 +440,8 @@ int main(int argc, char** argv) {
         if (!same) ++fails;
         free4(f4);
         free4(b4);
-        cudaFree(d_qf); cudaFree(d_k); cudaFree(d_v); cudaFree(d_qn); cudaFree(d_kn); cudaFree(d_qo); cudaFree(d_pos);
-        cudaFree(d_qb); cudaFree(d_kb); cudaFree(d_vb); cudaFree(d_qob);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_qf)); BASALT_GPU_CHECK_QUIET(cudaFree(d_k)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v)); BASALT_GPU_CHECK_QUIET(cudaFree(d_qn)); BASALT_GPU_CHECK_QUIET(cudaFree(d_kn)); BASALT_GPU_CHECK_QUIET(cudaFree(d_qo)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_qb)); BASALT_GPU_CHECK_QUIET(cudaFree(d_kb)); BASALT_GPU_CHECK_QUIET(cudaFree(d_vb)); BASALT_GPU_CHECK_QUIET(cudaFree(d_qob));
     }
 
     // ---- attention: a cache of L cells, decode windows and a prompt chunk
@@ -504,7 +505,7 @@ int main(int argc, char** argv) {
         }
         std::printf("gqa tree attention: max abs %.3g rel %.3g vs double\n", tree_error.abs, tree_error.rel);
         if (tree_error.abs > 1e-3) ++fails;
-        cudaFree(d_masks);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_masks));
     }
     {
         // a captured window reads its first cell on the device and loops its blocks over the chunks in use: bitwise the
@@ -537,7 +538,7 @@ int main(int argc, char** argv) {
             const bool same_q = std::memcmp(h1.data(), h2.data(), h1.size() * 4) == 0;
             std::printf("gqa_decode_attn: queries at a 4-byte offset bitwise the aligned launch: %s\n", same_q ? "yes" : "NO");
             if (!same_q) ++fails;
-            cudaFree(d_qo);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_qo));
         }
         {   // two sequences' windows in one launch (a batch window's segments), each bitwise its own launch
             const int TA = 5, TB = 7;
@@ -605,7 +606,7 @@ int main(int argc, char** argv) {
                                                           false, false, d_s2, cap2, d_out, cap_st, nullptr, nullptr, ntl);
                 ck(cudaStreamEndCapture(cap_st, &gr), "end capture");
                 ck(cudaGraphInstantiate(&ge, gr, 0), "instantiate graph");
-                cudaGraphDestroy(gr);
+                BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(gr));
                 basalt::kernels::AttnBatchMeta hswap{};
                 hswap.n = 2;
                 hswap.row0[1] = TB;
@@ -627,12 +628,12 @@ int main(int argc, char** argv) {
                 std::printf("gqa_decode_attn_segs_dev (ntl=%d): captured graph replayed with swapped segments bitwise solo: %s\n",
                             ntl, same_swap ? "yes" : "NO");
                 if (!same_swap) ++fails;
-                cudaGraphExecDestroy(ge);
-                cudaStreamDestroy(cap_st);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge));
+                BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cap_st));
                 if (ntl_plan == 1) break;
             }
-            cudaFree(d_meta);
-            cudaFree(d_kv);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_meta));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_kv));
             ck(cudaMemcpy(d_at, at2, sizeof at2, cudaMemcpyHostToDevice), "copy");
         }
         // its cost at a short context in a large capacity, against the host launch's grid of the chunks in use
@@ -642,24 +643,24 @@ int main(int argc, char** argv) {
         for (int dv = 0; dv < 2; ++dv) {
             for (int i = 0; i < 5; ++i)
                 basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, 2999, 1, d_s2, cap2, d_out, nullptr, dv ? d_at : nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 200; ++i)
                 basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, 2999, 1, d_s2, cap2, d_out, nullptr, dv ? d_at : nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             us[dv] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200;
         }
         std::printf("bench: decode 1 row x 3000 cells in %lld: %.1f us host first cell, %.1f us device first cell\n",
                     (long long) cap2, us[0], us[1]);
         for (int T : {1, 8, 16}) {   // a window of T rows near 12K cells
             for (int i = 0; i < 5; ++i) basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at - 8, T, d_s2, cap2, d_out, nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             const auto t0 = std::chrono::steady_clock::now();
             for (int i = 0; i < 100; ++i) basalt::kernels::gqa_decode_attn(d_q, d_k2, d_v2, NH, NKV, at - 8, T, d_s2, cap2, d_out, nullptr);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             std::printf("bench: decode %d rows x %lld cells: %.1f us\n", T, (long long) at, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 100);
         }
-        cudaFree(d_k2); cudaFree(d_v2); cudaFree(d_s2); cudaFree(d_at);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_k2)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v2)); BASALT_GPU_CHECK_QUIET(cudaFree(d_s2)); BASALT_GPU_CHECK_QUIET(cudaFree(d_at));
     }
     // prompt chunk
     basalt::kernels::gqa_prompt_attn(d_q, d_kc, d_vc, NH, NKV, p0, TP, d_out, nullptr);
@@ -698,10 +699,10 @@ int main(int argc, char** argv) {
         ck(cudaMalloc(&q8.v, v8.size()), "malloc");
         ck(cudaMalloc(&q8.ks, ks.size() * 2), "malloc");
         ck(cudaMalloc(&q8.vs, vs.size() * 2), "malloc");
-        cudaMemcpy(q8.k, k8.data(), k8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.v, v8.data(), v8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.ks, ks.data(), ks.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(q8.vs, vs.data(), vs.size() * 2, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(q8.k, k8.data(), k8.size(), cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(q8.v, v8.data(), v8.size(), cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(q8.ks, ks.data(), ks.size() * 2, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(q8.vs, vs.data(), vs.size() * 2, cudaMemcpyHostToDevice));
         // the prompt kernel rounds the queries to int8 per 64 dims (amax / 127) for its int8 QK: references on the
         // queries as given and on those
         auto ref8 = [&](const float* qrow, int64_t visible, double* w, double* wq) {
@@ -761,9 +762,9 @@ int main(int argc, char** argv) {
             // 64-cell tile (half a step of 1/255 of the tile's largest product each), summed exactly in int32
             if (p8q.abs > 2e-2 || p8.abs > 3e-2) ++fails;
         }
-        cudaFree(d_qb);
-        cudaFree(d_ob);
-        cudaFree(d_split);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_qb));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ob));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_split));
     }
 
     // ---- NVFP4 cache: the same cells as codes and per-16 scales (the write rule), the decode kernel against the reference
@@ -855,8 +856,8 @@ int main(int argc, char** argv) {
                 if (!same_dev) ++fails;
                 if (ntl4 == 1) break;
             }
-            cudaFree(d_meta);
-            cudaFree(d_kv);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_meta));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_kv));
         }
         {
             basalt::kernels::KvInt8 c8;
@@ -878,29 +879,29 @@ int main(int argc, char** argv) {
                         p4.abs, p4.rel);
             // the int8 prompt kernel's own rounding (int8 queries, u8 probabilities) on top of the copy's int8 rounding
             if (p4.abs > 3e-2) ++fails;
-            cudaFree(c8.k); cudaFree(c8.v); cudaFree(c8.ks); cudaFree(c8.vs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(c8.k)); BASALT_GPU_CHECK_QUIET(cudaFree(c8.v)); BASALT_GPU_CHECK_QUIET(cudaFree(c8.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(c8.vs));
         }
         free4(f4);
     }
 
     // ---- microbench: one decode row at 3000 cells, and the 300-row chunk
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
     const int reps = 50;
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < reps; ++i)
         basalt::kernels::gqa_decode_attn(d_q, d_kc, d_vc, NH, NKV, L - 1, 1, d_scr, max_cells, d_out, nullptr);
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
     const double us_dec = 1000.0 * ms / reps, bytes = (double) L * NKV * HD * 2 * 2;
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < 10; ++i) basalt::kernels::gqa_prompt_attn(d_q, d_kc, d_vc, NH, NKV, p0, TP, d_out, nullptr);
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
-    cudaEventElapsedTime(&ms, a, b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
     const double us_pr = 1000.0 * ms / 10;
     double flops = 0;
     for (int t = 0; t < TP; ++t) flops += 4.0 * NH * HD * (double) (p0 + t + 1);
@@ -914,17 +915,17 @@ int main(int argc, char** argv) {
             float* bq = dev<float>((size_t) T2 * NH * HD);
             float* bo = dev<float>((size_t) T2 * NH * HD);
             basalt::kernels::KvInt8 b8;
-            cudaMalloc(&b8.k, (size_t) cells * NKV * HD);
-            cudaMalloc(&b8.v, (size_t) cells * NKV * HD);
-            cudaMalloc(&b8.ks, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMalloc(&b8.vs, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMemset(bk, 0x2A, (size_t) cells * NKV * HD * 2);
-            cudaMemset(bv, 0x2A, (size_t) cells * NKV * HD * 2);
-            cudaMemset(bq, 0x3C, (size_t) T2 * NH * HD * 4);
-            cudaMemset(b8.k, 0x11, (size_t) cells * NKV * HD);
-            cudaMemset(b8.v, 0x11, (size_t) cells * NKV * HD);
-            cudaMemset(b8.ks, 0x20, (size_t) cells * NKV * HD / 64 * 2);
-            cudaMemset(b8.vs, 0x20, (size_t) cells * NKV * HD / 64 * 2);
+            BASALT_GPU_CHECK(cudaMalloc(&b8.k, (size_t) cells * NKV * HD));
+            BASALT_GPU_CHECK(cudaMalloc(&b8.v, (size_t) cells * NKV * HD));
+            BASALT_GPU_CHECK(cudaMalloc(&b8.ks, (size_t) cells * NKV * HD / 64 * 2));
+            BASALT_GPU_CHECK(cudaMalloc(&b8.vs, (size_t) cells * NKV * HD / 64 * 2));
+            BASALT_GPU_CHECK(cudaMemset(bk, 0x2A, (size_t) cells * NKV * HD * 2));
+            BASALT_GPU_CHECK(cudaMemset(bv, 0x2A, (size_t) cells * NKV * HD * 2));
+            BASALT_GPU_CHECK(cudaMemset(bq, 0x3C, (size_t) T2 * NH * HD * 4));
+            BASALT_GPU_CHECK(cudaMemset(b8.k, 0x11, (size_t) cells * NKV * HD));
+            BASALT_GPU_CHECK(cudaMemset(b8.v, 0x11, (size_t) cells * NKV * HD));
+            BASALT_GPU_CHECK(cudaMemset(b8.ks, 0x20, (size_t) cells * NKV * HD / 64 * 2));
+            BASALT_GPU_CHECK(cudaMemset(b8.vs, 0x20, (size_t) cells * NKV * HD / 64 * 2));
             double fl = 0;
             for (int64_t t = 0; t < T2; ++t) fl += 4.0 * NH * HD * (double) (pp + t + 1);
             // fp16, int8, int8 with scratch for three key splits
@@ -934,16 +935,16 @@ int main(int argc, char** argv) {
                 const basalt::kernels::KvInt8 kv = run ? b8 : basalt::kernels::KvInt8{};
                 float* scr = run == 2 ? bs : nullptr;
                 basalt::kernels::gqa_prompt_attn(bq, bk, bv, NH, NKV, pp, T2, bo, nullptr, kv, scr, sf);
-                cudaEventRecord(a);
+                BASALT_GPU_CHECK(cudaEventRecord(a));
                 for (int i = 0; i < 5; ++i) basalt::kernels::gqa_prompt_attn(bq, bk, bv, NH, NKV, pp, T2, bo, nullptr, kv, scr, sf);
-                cudaEventRecord(b);
-                cudaEventSynchronize(b);
-                cudaEventElapsedTime(&ms, a, b);
+                BASALT_GPU_CHECK(cudaEventRecord(b));
+                BASALT_GPU_CHECK(cudaEventSynchronize(b));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
                 std::printf("bench: prompt chunk 2048 rows at %lld cells, %s cache: %.2f ms (%.1f TFLOP/s)\n", (long long) cells,
                             run == 0 ? "fp16" : run == 1 ? "int8" : "int8 split scratch", ms / 5, fl / (ms / 5) / 1e9);
             }
-            cudaFree(bs);
-            cudaFree(bk); cudaFree(bv); cudaFree(bq); cudaFree(bo); cudaFree(b8.k); cudaFree(b8.v); cudaFree(b8.ks); cudaFree(b8.vs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(bs));
+            BASALT_GPU_CHECK_QUIET(cudaFree(bk)); BASALT_GPU_CHECK_QUIET(cudaFree(bv)); BASALT_GPU_CHECK_QUIET(cudaFree(bq)); BASALT_GPU_CHECK_QUIET(cudaFree(bo)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.k)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.v)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.vs));
         }
     }
     // ---- an NVFP4 cache's int8 copy (kv4_to_int8): random codes and scales, every code and scale bit for bit the int8
@@ -1009,26 +1010,26 @@ int main(int argc, char** argv) {
             basalt::kernels::KvInt8 b4, b8;
             b4.fp4 = true;
             const size_t nb = (size_t) big * NKV * HD;
-            cudaMalloc(&b4.k, nb / 2); cudaMalloc(&b4.v, nb / 2); cudaMalloc(&b4.ks, nb / 16); cudaMalloc(&b4.vs, nb / 16);
-            cudaMalloc(&b8.k, nb); cudaMalloc(&b8.v, nb); cudaMalloc(&b8.ks, nb / 32); cudaMalloc(&b8.vs, nb / 32);
-            cudaMemset(b4.k, 0x35, nb / 2); cudaMemset(b4.v, 0x35, nb / 2); cudaMemset(b4.ks, 0x30, nb / 16); cudaMemset(b4.vs, 0x30, nb / 16);
+            BASALT_GPU_CHECK(cudaMalloc(&b4.k, nb / 2)); BASALT_GPU_CHECK(cudaMalloc(&b4.v, nb / 2)); BASALT_GPU_CHECK(cudaMalloc(&b4.ks, nb / 16)); BASALT_GPU_CHECK(cudaMalloc(&b4.vs, nb / 16));
+            BASALT_GPU_CHECK(cudaMalloc(&b8.k, nb)); BASALT_GPU_CHECK(cudaMalloc(&b8.v, nb)); BASALT_GPU_CHECK(cudaMalloc(&b8.ks, nb / 32)); BASALT_GPU_CHECK(cudaMalloc(&b8.vs, nb / 32));
+            BASALT_GPU_CHECK(cudaMemset(b4.k, 0x35, nb / 2)); BASALT_GPU_CHECK(cudaMemset(b4.v, 0x35, nb / 2)); BASALT_GPU_CHECK(cudaMemset(b4.ks, 0x30, nb / 16)); BASALT_GPU_CHECK(cudaMemset(b4.vs, 0x30, nb / 16));
             basalt::kernels::kv4_to_int8(b4, b8, big, NKV, nullptr);
             cudaEvent_t a2, b2;
-            cudaEventCreate(&a2);
-            cudaEventCreate(&b2);
-            cudaEventRecord(a2);
+            BASALT_GPU_CHECK(cudaEventCreate(&a2));
+            BASALT_GPU_CHECK(cudaEventCreate(&b2));
+            BASALT_GPU_CHECK(cudaEventRecord(a2));
             for (int i = 0; i < 10; ++i) basalt::kernels::kv4_to_int8(b4, b8, big, NKV, nullptr);
-            cudaEventRecord(b2);
-            cudaEventSynchronize(b2);
+            BASALT_GPU_CHECK(cudaEventRecord(b2));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b2));
             float ms2 = 0;
-            cudaEventElapsedTime(&ms2, a2, b2);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms2, a2, b2));
             const double bytes2 = (double) nb * 2 * (0.5 + 1.0 / 16 + 1.0 + 1.0 / 32);
             std::printf("bench: kv4_to_int8 %lld cells: %.3f ms (%.0f GB/s)\n", (long long) big, ms2 / 10, bytes2 / (ms2 / 10) / 1e6);
             // decode windows at the end of the same cells, int8 against NVFP4
             constexpr int TWB = basalt::kernels::kGqaMaxWindow;
             float* dsb = dev<float>(basalt::kernels::gqa_decode_scratch_floats(big, TWB, NH));
             float *dqb = dev<float>((size_t) TWB * NH * HD), *dob = dev<float>((size_t) TWB * NH * HD);
-            cudaMemset(dqb, 0x3C, (size_t) TWB * NH * HD * 4);
+            BASALT_GPU_CHECK(cudaMemset(dqb, 0x3C, (size_t) TWB * NH * HD * 4));
             for (int T : {1, 16})
                 for (int fmt = 0; fmt < 2; ++fmt) {
                     const basalt::kernels::KvInt8 kv = fmt ? b4 : b8;
@@ -1036,11 +1037,11 @@ int main(int argc, char** argv) {
                         basalt::kernels::gqa_decode_attn(dqb, nullptr, nullptr, NH, NKV, big - T, T, dsb, big, dob, nullptr, nullptr, kv);
                     };
                     for (int i = 0; i < 3; ++i) run();
-                    cudaEventRecord(a2);
+                    BASALT_GPU_CHECK(cudaEventRecord(a2));
                     for (int i = 0; i < 50; ++i) run();
-                    cudaEventRecord(b2);
-                    cudaEventSynchronize(b2);
-                    cudaEventElapsedTime(&ms2, a2, b2);
+                    BASALT_GPU_CHECK(cudaEventRecord(b2));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(b2));
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms2, a2, b2));
                     const double kvb = (double) big * NKV * HD * 2 * (fmt ? 0.5 + 1.0 / 16 : 1.0 + 1.0 / 32);
                     std::printf("bench: decode %d rows x %lld cells, %s cache: %.1f us (%.0f GB/s of K/V)\n", T, (long long) big,
                                 fmt ? "nvfp4" : "int8", 1000.0 * ms2 / 50, kvb / (ms2 / 50) / 1e6);
@@ -1092,11 +1093,11 @@ int main(int argc, char** argv) {
                                                                           true, fmt != 0, dsb, big, dob, nullptr, nullptr, nullptr, ntl);
                             };
                             for (int i = 0; i < 2; ++i) run();
-                            cudaEventRecord(a2);
+                            BASALT_GPU_CHECK(cudaEventRecord(a2));
                             for (int i = 0; i < 10; ++i) run();
-                            cudaEventRecord(b2);
-                            cudaEventSynchronize(b2);
-                            cudaEventElapsedTime(&ms2, a2, b2);
+                            BASALT_GPU_CHECK(cudaEventRecord(b2));
+                            BASALT_GPU_CHECK(cudaEventSynchronize(b2));
+                            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms2, a2, b2));
                             us[ntl - 1] = 1000.0f * ms2 / 10.0f;
                         }
                         if (max_ntl == 2) {
@@ -1106,15 +1107,15 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                cudaFree(dmb);
-                cudaFree(dkb);
+                BASALT_GPU_CHECK_QUIET(cudaFree(dmb));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dkb));
             }
-            cudaFree(dsb); cudaFree(dqb); cudaFree(dob);
-            cudaFree(b4.k); cudaFree(b4.v); cudaFree(b4.ks); cudaFree(b4.vs);
-            cudaFree(b8.k); cudaFree(b8.v); cudaFree(b8.ks); cudaFree(b8.vs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dsb)); BASALT_GPU_CHECK_QUIET(cudaFree(dqb)); BASALT_GPU_CHECK_QUIET(cudaFree(dob));
+            BASALT_GPU_CHECK_QUIET(cudaFree(b4.k)); BASALT_GPU_CHECK_QUIET(cudaFree(b4.v)); BASALT_GPU_CHECK_QUIET(cudaFree(b4.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(b4.vs));
+            BASALT_GPU_CHECK_QUIET(cudaFree(b8.k)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.v)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.vs));
         }
-        cudaFree(f4.k); cudaFree(f4.v); cudaFree(f4.ks); cudaFree(f4.vs);
-        cudaFree(o8.k); cudaFree(o8.v); cudaFree(o8.ks); cudaFree(o8.vs);
+        BASALT_GPU_CHECK_QUIET(cudaFree(f4.k)); BASALT_GPU_CHECK_QUIET(cudaFree(f4.v)); BASALT_GPU_CHECK_QUIET(cudaFree(f4.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(f4.vs));
+        BASALT_GPU_CHECK_QUIET(cudaFree(o8.k)); BASALT_GPU_CHECK_QUIET(cudaFree(o8.v)); BASALT_GPU_CHECK_QUIET(cudaFree(o8.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(o8.vs));
     }
     // ---- the decode kernel's bits are frozen: random fp16 and int8 caches, many (pos0, T), a device pos0, two windows in one launch.
     // The hashes below are those of the kernel before its next-chunk fetch; a change that must not move a bit leaves them as they are.
@@ -1229,8 +1230,8 @@ int main(int argc, char** argv) {
                                                           cap, dout, nullptr, nullptr, nullptr, ntl);
                 fold(pass == 0 ? hash_dev : hash_dev2, (size_t) 12 * NH * HD);
             }
-            cudaFree(dmeta);
-            cudaFree(dkv);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dmeta));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dkv));
         }
         // std::normal_distribution's draws are the standard library's own, so the inputs differ between libraries: the
         // first set is the hashes with libstdc++'s draws, the second the same kernel's with MSVC's (first draw 0x3f6d9ae4)

@@ -12,6 +12,7 @@
 //   - --bench: a chunk of 8192 tokens x 8 over 256 experts in two batches of 128, TOP/s.
 // Exit 77 without a GPU.
 #include "basalt/prefill/moe_mxfp8.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -161,13 +162,13 @@ int bench() {
     layer();
     ck(cudaDeviceSynchronize(), "warm");
     cudaEvent_t a, b;
-    cudaEventCreate(&a); cudaEventCreate(&b);
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < 10; ++i) layer();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms;
-    cudaEventElapsedTime(&ms, a, b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
     ms /= 10.0f;
     const double ops = 2.0 * P * 3.0 * F * H;
     std::printf("MXFP8 experts, %d tokens x %d over %d experts (two batches): %.2f ms per layer, %.1f TOP/s\n", T, K, E, ms,
@@ -335,7 +336,7 @@ int main(int argc, char** argv) {
         const bool same = !std::memcmp(&dm[(size_t) row0 * H], &dmb[(size_t) row0 * H], (size_t) rows * H * 4);
         std::printf("  two batches (3 + 2) vs one: Dm rows %s\n", same ? "bitwise equal" : "DIFFER");
         fails += !same;
-        cudaFree(dm2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dm2));
     }
     std::printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;

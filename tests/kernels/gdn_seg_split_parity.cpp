@@ -4,6 +4,7 @@
 // norm in place (a.o == a.y), and tree segments (a parent per row).  dec_gdn_rec_seg is itself bitwise to dec_gdn_rec per segment (dec_gdn_parity).
 // Exit 77 without a GPU.
 #include "basalt/kernels/gdn_window.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -23,8 +24,8 @@ int fails = 0;
 
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, h.size() * sizeof(T));
-    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d, h.size() * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
 }
 std::vector<float> randn(size_t n, float sd) {
@@ -44,15 +45,15 @@ std::vector<uint16_t> randbf(size_t n, float sd) {
 }
 void* zeros(size_t bytes) {
     void* d = nullptr;
-    cudaMalloc(&d, bytes);
-    cudaMemset(d, 0xff, bytes);   // unwritten bytes compare too
+    BASALT_GPU_CHECK(cudaMalloc(&d, bytes));
+    BASALT_GPU_CHECK(cudaMemset(d, 0xff, bytes));   // unwritten bytes compare too
     return d;
 }
 bool same(const char* what, const void* a, const void* b, size_t bytes) {
     std::vector<unsigned char> x(bytes), y(bytes);
-    cudaStreamSynchronize(S0);
-    cudaMemcpy(x.data(), a, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(y.data(), b, bytes, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(S0));
+    BASALT_GPU_CHECK(cudaMemcpy(x.data(), a, bytes, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(y.data(), b, bytes, cudaMemcpyDeviceToHost));
     size_t d = 0;
     for (size_t i = 0; i < bytes; ++i) d += x[i] != y[i];
     if (d) std::printf("  %s: %zu bytes differ\n", what, d);
@@ -148,15 +149,15 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     std::printf("%s%s%s%s: %s\n", use_dst ? ", dst" : "", gate == GdnGate::Silu ? ", silu" : "", in_place ? ", in place" : "",
                 tree ? ", tree" : "", ok ? "bitwise" : "FAIL");
     if (!ok) ++fails;
-    for (float* p : states) cudaFree(p);
-    for (int32_t* p : parents) cudaFree(p);
+    for (float* p : states) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (int32_t* p : parents) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     for (const void* p : {(const void*) d_rows, (const void*) a.qkv, (const void*) a.conv_w, (const void*) a.x, (const void*) a.w_alpha,
                           (const void*) a.w_beta, (const void*) a.dt, (const void*) a.ssm_a, (const void*) a.z, (const void*) a.gamma,
                           (const void*) dd[0], (const void*) dd[1], (const void*) gates})
-        cudaFree(const_cast<void*>(p));
+        BASALT_GPU_CHECK_QUIET(cudaFree(const_cast<void*>(p)));
     for (Out& x : o) {
-        for (void* p : {(void*) x.h, (void*) x.gate, (void*) x.beta, (void*) x.qkv, (void*) x.y, (void*) x.y16, x.yq}) cudaFree(p);
-        if (!in_place) cudaFree(x.o);
+        for (void* p : {(void*) x.h, (void*) x.gate, (void*) x.beta, (void*) x.qkv, (void*) x.y, (void*) x.y16, x.yq}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        if (!in_place) BASALT_GPU_CHECK_QUIET(cudaFree(x.o));
     }
 }
 
@@ -165,7 +166,7 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
-    cudaStreamCreate(&S0);
+    BASALT_GPU_CHECK(cudaStreamCreate(&S0));
     const Geo big{5120, 16, 48}, small{2560, 16, 32};
     const std::vector<std::vector<int>> mixes = {{1, 1}, {5, 3}, {8, 8}, {2, 14}, {16}, {4, 4, 4}, {9, 7}};
     for (const Geo& g : {big, small})

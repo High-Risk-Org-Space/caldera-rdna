@@ -3,6 +3,7 @@
 // each row the same whatever the chunk's length, and a segmented product against separate products.  --bench: TFLOP/s (random data) at the Qwen3.8-27B projection shapes,
 // 2048 rows, and the segmented products.  Exit 77 without a GPU.
 #include "basalt/prefill/fp8_gemm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -65,41 +66,41 @@ int main(int argc, char** argv) {
             uint8_t* w;
             float *x, *y;
             void* act;
-            cudaMalloc(&w, (size_t) M * K);
+            BASALT_GPU_CHECK(cudaMalloc(&w, (size_t) M * K));
             fill_w(w, (size_t) M * K, 1);
-            cudaMalloc(&x, (size_t) T * K * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) T * K * 4));
             fill_x(x, (size_t) T * K, 2);
-            cudaMalloc(&y, (size_t) T * M * 4);
-            cudaMalloc(&act, fp8::act_bytes(T, K));
+            BASALT_GPU_CHECK(cudaMalloc(&y, (size_t) T * M * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&act, fp8::act_bytes(T, K)));
             fp8::quantize(x, T, K, K, act, nullptr);
             fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Store, nullptr);
             cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventCreate(&a));
+            BASALT_GPU_CHECK(cudaEventCreate(&b));
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 10; ++i) fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Store, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float ms;
-            cudaEventElapsedTime(&ms, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
             ms /= 10;
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 10; ++i) fp8::gemm(w, M, K, nullptr, act, T, y, M, fp8::Epilogue::Add, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float ma;
-            cudaEventElapsedTime(&ma, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ma, a, b));
             ma /= 10;
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 10; ++i) fp8::quantize(x, T, K, K, act, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float mq;
-            cudaEventElapsedTime(&mq, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&mq, a, b));
             std::printf("fp8 gemm [%lld x %lld] x %lld rows: %.3f ms (%.0f TFLOP/s), Add %.3f ms (%.0f); quantize %.3f ms\n",
                         (long long) M, (long long) K, (long long) T, ms, 2.0 * M * K * T / ms / 1e9, ma,
                         2.0 * M * K * T / ma / 1e9, mq / 10);
-            cudaFree(w); cudaFree(x); cudaFree(y); cudaFree(act);
+            BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(x)); BASALT_GPU_CHECK_QUIET(cudaFree(y)); BASALT_GPU_CHECK_QUIET(cudaFree(act));
         }
         {   // the output projection with cold weights and a cold residual: 8 copies of each, rotated
             const int64_t M = 5120, K = 6144, C = 8;
@@ -108,26 +109,26 @@ int main(int argc, char** argv) {
             float* x;
             void* act;
             for (int i = 0; i < C; ++i) {
-                cudaMalloc(&ws[i], (size_t) M * K);
+                BASALT_GPU_CHECK(cudaMalloc(&ws[i], (size_t) M * K));
                 fill_w(ws[i], (size_t) M * K, 10 + i);
-                cudaMalloc(&ys[i], (size_t) T * M * 4);
-                cudaMemset(ys[i], 0, (size_t) T * M * 4);
+                BASALT_GPU_CHECK(cudaMalloc(&ys[i], (size_t) T * M * 4));
+                BASALT_GPU_CHECK(cudaMemset(ys[i], 0, (size_t) T * M * 4));
             }
-            cudaMalloc(&x, (size_t) T * K * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) T * K * 4));
             fill_x(x, (size_t) T * K, 2);
-            cudaMalloc(&act, fp8::act_bytes(T, K));
+            BASALT_GPU_CHECK(cudaMalloc(&act, fp8::act_bytes(T, K)));
             fp8::quantize(x, T, K, K, act, nullptr);
             cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
+            BASALT_GPU_CHECK(cudaEventCreate(&a));
+            BASALT_GPU_CHECK(cudaEventCreate(&b));
             for (int e = 0; e < 2; ++e) {
-                cudaEventRecord(a);
+                BASALT_GPU_CHECK(cudaEventRecord(a));
                 for (int i = 0; i < 4 * C; ++i)
                     fp8::gemm(ws[i % C], M, K, nullptr, act, T, ys[i % C], M, e ? fp8::Epilogue::Add : fp8::Epilogue::Store, nullptr);
-                cudaEventRecord(b);
-                cudaEventSynchronize(b);
+                BASALT_GPU_CHECK(cudaEventRecord(b));
+                BASALT_GPU_CHECK(cudaEventSynchronize(b));
                 float ms;
-                cudaEventElapsedTime(&ms, a, b);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
                 ms /= 4 * C;
                 std::printf("fp8 gemm [%lld x %lld] cold weights and outputs, %s: %.3f ms (%.0f TFLOP/s)\n", (long long) M, (long long) K,
                             e ? "Add" : "Store", ms, 2.0 * M * K * T / ms / 1e9);
@@ -143,12 +144,12 @@ int main(int argc, char** argv) {
             void* act;
             int64_t tot = 0;
             for (int i = 0; i < ns; ++i) tot += sg[i];
-            cudaMalloc(&w, (size_t) tot * K);
+            BASALT_GPU_CHECK(cudaMalloc(&w, (size_t) tot * K));
             fill_w(w, (size_t) tot * K, 3);
-            cudaMalloc(&x, (size_t) T2 * K * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) T2 * K * 4));
             fill_x(x, (size_t) T2 * K, 4);
-            cudaMalloc(&y, (size_t) T2 * tot * 4);
-            cudaMalloc(&act, fp8::act_bytes(T2, K));
+            BASALT_GPU_CHECK(cudaMalloc(&y, (size_t) T2 * tot * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&act, fp8::act_bytes(T2, K)));
             fp8::quantize(x, T2, K, K, act, nullptr);
             fp8::Segment sv[3];
             int64_t wo = 0;
@@ -158,19 +159,19 @@ int main(int argc, char** argv) {
             }
             fp8::gemm_segmented(sv, ns, K, act, T2, fp8::Epilogue::Store, nullptr);
             cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaEventCreate(&a));
+            BASALT_GPU_CHECK(cudaEventCreate(&b));
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < 10; ++i) fp8::gemm_segmented(sv, ns, K, act, T2, fp8::Epilogue::Store, nullptr);
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float ms;
-            cudaEventElapsedTime(&ms, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
             ms /= 10;
             std::printf("fp8 gemm segmented [%lld + %lld%s x %lld] x %lld rows: %.3f ms (%.0f TFLOP/s)\n", (long long) sg[0],
                         (long long) sg[1], ns == 3 ? " + 1024" : "", (long long) K, (long long) T2, ms,
                         2.0 * tot * K * T2 / ms / 1e9);
-            cudaFree(w); cudaFree(x); cudaFree(y); cudaFree(act);
+            BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(x)); BASALT_GPU_CHECK_QUIET(cudaFree(y)); BASALT_GPU_CHECK_QUIET(cudaFree(act));
         }
         return 0;
     }
@@ -294,9 +295,9 @@ int main(int argc, char** argv) {
                 segbad += !all_fin || std::memcmp(a.data(), b.data(), a.size() * 4) != 0;
             }
         }
-        for (int i = 0; i < 3; ++i) { cudaFree(o1[i]); cudaFree(o2[i]); }
-        cudaFree(sc3);
-        cudaFree(dw_seg);
+        for (int i = 0; i < 3; ++i) { BASALT_GPU_CHECK_QUIET(cudaFree(o1[i])); BASALT_GPU_CHECK_QUIET(cudaFree(o2[i])); }
+        BASALT_GPU_CHECK_QUIET(cudaFree(sc3));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw_seg));
         std::printf("fp8 gemm segmented (3 matrices, Store and Add) bitwise against separate products: %s\n", segbad ? "NO" : "yes");
         fails += segbad;
     }
@@ -333,7 +334,7 @@ int main(int argc, char** argv) {
         const bool same = a1 == a2;
         std::printf("fp8 rms_norm_quantize: normed rows rel %.3g, codes and scales %s\n", nerr, same ? "bitwise quantize's" : "DIFFER");
         if (!std::isfinite(nerr) || nerr > 1e-5 || !same) ++fails;
-        cudaFree(d_nw); cudaFree(d_xn); cudaFree(act2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_nw)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xn)); BASALT_GPU_CHECK_QUIET(cudaFree(act2));
     }
     {   // tiny normal row (448 / amax overflows to +inf): must not emit E4M3 NaN (0x7f) or poison MMA outputs
         std::vector<float> tiny((size_t) K, 0.0f);
@@ -353,9 +354,9 @@ int main(int argc, char** argv) {
         for (float v : ty) tiny_ok &= std::isfinite(v);
         std::printf("fp8 tiny normal row (1e-37): finite codes and output %s\n", tiny_ok ? "ok" : "FAIL");
         if (!tiny_ok) ++fails;
-        cudaFree(d_tiny);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_tiny));
     }
-    cudaFree(dw); cudaFree(dx); cudaFree(dy); cudaFree(dy2); cudaFree(dws); cudaFree(act);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy)); BASALT_GPU_CHECK_QUIET(cudaFree(dy2)); BASALT_GPU_CHECK_QUIET(cudaFree(dws)); BASALT_GPU_CHECK_QUIET(cudaFree(act));
     if (cudaGetLastError() != cudaSuccess) ++fails;
     std::printf("%s\n", fails ? "FAILED" : "PASS");
     return fails ? 1 : 0;

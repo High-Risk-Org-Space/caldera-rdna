@@ -10,6 +10,7 @@
 // `--bench`: a decode row and an 8-row window over 128K cells with none, half and all of them in host memory (the bus
 // reads they cost).  Exit 77 without a GPU.
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
@@ -63,9 +64,10 @@ struct Cache {
     ~Cache() {
         for (void* p : {(void*) k, (void*) v, (void*) nk, (void*) nv, (void*) q8.k, (void*) q8.v, (void*) q8.ks, (void*) q8.vs,
                         (void*) n8.k, (void*) n8.v, (void*) n8.ks, (void*) n8.vs})
-            if (p) cudaFree(p);
+            if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         for (void* p : {(void*) far_kv.k, (void*) far_kv.v, (void*) far_kv.q8.k, (void*) far_kv.q8.v, (void*) far_kv.q8.ks, (void*) far_kv.q8.vs})
-            if (p) (void) (on_host ? cudaFreeHost(p) : cudaFree(p));
+            if (p && on_host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
+    else if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     Cache(bool i8, int64_t n, int64_t split, bool far_on_host, std::mt19937& rng) : int8(i8), cells(n), at(split), on_host(far_on_host) {
         far_kv.at = split;
@@ -279,20 +281,20 @@ int main(int argc, char** argv) {
                 Cache b(int8, N, split, true, rng);
                 for (const int T : {1, 8}) {
                     cudaEvent_t e0, e1;
-                    cudaEventCreate(&e0);
-                    cudaEventCreate(&e1);
+                    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+                    BASALT_GPU_CHECK(cudaEventCreate(&e1));
                     for (int i = 0; i < 3; ++i)
                         basalt::kernels::gqa_decode_attn(d_q, b.nk, b.nv, NH, NKV, N - T, T, d_s, N, d_o2, nullptr, nullptr, b.n8,
                                                          nullptr, nullptr, b.far_kv);
-                    cudaEventRecord(e0);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0));
                     const int reps = 20;
                     for (int i = 0; i < reps; ++i)
                         basalt::kernels::gqa_decode_attn(d_q, b.nk, b.nv, NH, NKV, N - T, T, d_s, N, d_o2, nullptr, nullptr, b.n8,
                                                          nullptr, nullptr, b.far_kv);
-                    cudaEventRecord(e1);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     const double us = 1000.0 * ms / reps, far_b = (double) b.bytes(N - b.at, false) * 2 * (int8 ? 1 + 1.0 / 32 : 1);
                     std::printf("bench: %s decode %d row(s) x %lld cells, %lld in host memory: %.1f us (%.1f GB/s of far K/V)\n",
                                 int8 ? "int8" : "fp16", T, (long long) N, (long long) (N - b.at), us, far_b / us / 1e3);

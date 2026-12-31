@@ -1,5 +1,6 @@
 // tests/kernels/q8_gemm_test.cpp - parity, invariance, and microbench for prefill::q8 (2-CTA TMA block-32 Q8_0 GEMM).
 #include "basalt/prefill/q8_gemm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -112,8 +113,8 @@ struct GpuWeight {
     const int8_t* codes() const { return static_cast<const int8_t*>(planes); }
 
     void destroy() {
-        if (planes) cudaFree(planes);
-        if (scales_t) cudaFree(scales_t);
+        if (planes) BASALT_GPU_CHECK_QUIET(cudaFree(planes));
+        if (scales_t) BASALT_GPU_CHECK_QUIET(cudaFree(scales_t));
         planes = nullptr;
         scales_t = nullptr;
     }
@@ -186,9 +187,9 @@ void test_case(std::mt19937& rng, int64_t ntok, int64_t rows, int64_t cols, bool
     std::printf("PASS [%4lld x %4lld x %4lld add=%d pad=%lld]: max_abs=%.2e rel=%.2e\n", (long long) ntok,
                 (long long) rows, (long long) cols, (int) add, (long long) ld_pad, max_abs, rel);
 
-    cudaFree(d_x);
-    cudaFree(d_act);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_act));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     gw.destroy();
 }
 
@@ -263,16 +264,16 @@ void test_invariance_and_segmented(std::mt19937& rng) {
     check_eq(y1b, y1seg, (size_t) (n_big * r1), "segmented[1] (K 1056) vs standalone");
     check_eq(y2b, y2seg, (size_t) (n_big * r2), "segmented[2] (V 1056) vs standalone");
 
-    cudaFree(d_x);
-    cudaFree(d_act_s);
-    cudaFree(d_act_b);
-    cudaFree(y0s);
-    cudaFree(y0b);
-    cudaFree(y1b);
-    cudaFree(y2b);
-    cudaFree(y0seg);
-    cudaFree(y1seg);
-    cudaFree(y2seg);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_act_s));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_act_b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y0s));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y0b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y1b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y2b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y0seg));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y1seg));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y2seg));
     w0.destroy();
     w1.destroy();
     w2.destroy();
@@ -324,9 +325,9 @@ void test_i8row_window_invariance(std::mt19937& rng) {
             }
         }
         std::printf("PASS native_i8row_mmvq %s T up to %d: bitwise one column each\n", s.name, TMAX);
-        cudaFree(dw); cudaFree(dxq); cudaFree(dx); cudaFree(y1);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(y1));
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 void test_q8_planes_mmvq_parity(std::mt19937& rng) {
@@ -451,9 +452,9 @@ void test_q8_planes_mmvq_parity(std::mt19937& rng) {
             }
             std::printf("PASS native_q8_planes_mmvq_segments [6552,1056,1056]x2304 T=1..128: bitwise row-invariant & matches (rel <= 1e-5)\n");
         }
-        cudaFree(draw); cudaFree(dpl); cudaFree(dx); cudaFree(dxq); cudaFree(y0); cudaFree(y1);
+        BASALT_GPU_CHECK_QUIET(cudaFree(draw)); BASALT_GPU_CHECK_QUIET(cudaFree(dpl)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(y0)); BASALT_GPU_CHECK_QUIET(cudaFree(y1));
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 void run_bench(std::mt19937& rng) {
@@ -572,17 +573,17 @@ void run_bench(std::mt19937& rng) {
         std::printf("%-34s  q8=%6.1f us (%5.1f TOP/s)  mmq=%6.1f us (%5.1f TOP/s)  speedup=%.2fx  quant=%.1f us\n",
                     s.name, ms_q8 * 1000.0, tops_q8, ms_mmq * 1000.0, tops_mmq, ms_mmq / ms_q8, ms_quant * 1000.0);
 
-        cudaFree(d_raw);
-        cudaFree(d_x);
-        cudaFree(d_act);
-        cudaFree(d_q81);
-        cudaFree(d_y);
-        cudaFree(d_bounds);
-        cudaFree(d_ids);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_raw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_act));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_q81));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_bounds));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_ids));
         gw.destroy();
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 // Decode-window projections through Q8_0 planes (native_q8_planes_mmvq) at the batch round's row counts.
@@ -629,11 +630,11 @@ void run_bench_planes(std::mt19937& rng) {
             std::printf("  T=%d %.1f us", T, ms * 1000.0f / 50);
         }
         std::printf("\n");
-        cudaFree(draw); cudaFree(dpl); cudaFree(dx); cudaFree(dxq); cudaFree(y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(draw)); BASALT_GPU_CHECK_QUIET(cudaFree(dpl)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dxq)); BASALT_GPU_CHECK_QUIET(cudaFree(y));
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 }  // namespace
@@ -670,7 +671,7 @@ void test_native_entry(std::mt19937& rng) {
         std::printf("FAIL: from_q8_0 differs from q8_planes + transpose_scales\n");
         std::exit(1);
     }
-    cudaFree(d_raw); cudaFree(d_codes); cudaFree(d_sc);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_raw)); BASALT_GPU_CHECK_QUIET(cudaFree(d_codes)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sc));
     gw.destroy();
 
     const int64_t tok = 37, k = 448;
@@ -708,12 +709,12 @@ void test_native_entry(std::mt19937& rng) {
         q8::quantize_h(d_hp, bf != 0, tok, k, k + 1, d_a3, nullptr);
         std::vector<uint8_t> x3(ab);
         ck(cudaMemcpy(x3.data(), d_a3, ab, cudaMemcpyDeviceToHost), "d2h");
-        cudaFree(d_hp); cudaFree(d_a3);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_hp)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a3));
         if (x1 != x2 || x3 != x2) {
             std::printf("FAIL: quantize_h (%s) differs from quantize of the widened rows\n", bf ? "bf16" : "fp16");
             std::exit(1);
         }
-        cudaFree(d_h); cudaFree(d_w); cudaFree(d_a1); cudaFree(d_a2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_h)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a2));
     }
     std::printf("PASS native entry: from_q8_0 rows [%lld, %lld) and quantize_h fp16/bf16 bitwise\n", (long long) row0,
                 (long long) (row0 + n));
@@ -758,7 +759,7 @@ void test_store_bf16(std::mt19937& rng) {
             std::printf("FAIL: StoreBF16 T=%lld: %d values differ from Store rounded to BF16\n", (long long) ntok, bad);
             std::exit(1);
         }
-        cudaFree(d_x); cudaFree(d_y); cudaFree(d_act); cudaFree(d_b);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y)); BASALT_GPU_CHECK_QUIET(cudaFree(d_act)); BASALT_GPU_CHECK_QUIET(cudaFree(d_b));
         gw.destroy();
         std::printf("PASS StoreBF16 [%lld x %lld x %lld]: Store's FP32 rounded to BF16, bitwise\n", (long long) ntok,
                     (long long) rows, (long long) cols);
