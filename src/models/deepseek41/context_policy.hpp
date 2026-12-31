@@ -51,8 +51,33 @@ inline std::vector<int> split_cuts(int n_layers) {
     return cuts;
 }
 
-/// Rows a cache holds for `positions` positions at a compression ratio.
-inline uint64_t cache_rows(int64_t positions, int ratio) { return (uint64_t) positions / (uint64_t) ratio + 1; }
+/// Rows a cache holds for `positions` positions at a compression ratio; 0 for a shape no cache
+/// can hold (negative positions, a non-positive ratio), never a wrapped huge count.
+inline uint64_t cache_rows(int64_t positions, int ratio) {
+    return positions < 0 || ratio <= 0 ? 0 : (uint64_t) positions / (uint64_t) ratio + 1;
+}
+
+/// save_cells may read only cells that were run: positions inside [0, valid].
+inline bool save_positions_ok(int64_t positions, int64_t valid) { return positions >= 0 && positions <= valid; }
+
+/// One parked cache entry's stated shape, for restore validation without the buffers.
+struct KvEntryShape {
+    int format = 0;
+    int64_t page_size = 0, cells = 0;
+    uint64_t k_bytes = 0, v_bytes = 0;
+};
+
+/// A parked entry restores into a cache of `ratio` at `positions` only when every stated field is
+/// exactly what save_cache wrote for that shape: format, page size, cell count and both buffer
+/// sizes. Anything else (oversized included) is refused before a byte is copied, so a crafted
+/// parked conversation cannot write past the device cache allocation.
+inline bool kv_entry_ok(int64_t positions, int ratio, CacheFormat f, const KvEntryShape& e) {
+    const uint64_t rows = cache_rows(positions, ratio);
+    if (rows == 0 || e.format != cell_format(f) || e.page_size != ratio) return false;
+    if (rows > (uint64_t) INT64_MAX / (uint64_t) ratio || e.cells != (int64_t) (rows * (uint64_t) ratio)) return false;
+    const uint64_t lat = latent_row_bytes(f), idx = index_row_bytes(f);
+    return rows <= UINT64_MAX / lat && rows <= UINT64_MAX / idx && e.k_bytes == rows * lat && e.v_bytes == rows * idx;
+}
 
 /// The card the drafter of a two-card split runs on: 1 (the head card, where it shares its output matrix in place and
 /// stages beside the window), or 0 when that feeds both cards' expert tiers better. `room` is what each card had for
@@ -96,7 +121,9 @@ inline uint64_t cache_bytes(int64_t positions, const std::vector<int>& ratios, C
 }
 
 /// Device bytes of the decode indexer's score workspace (scores, block scores, block flags) at `positions`.
-inline uint64_t workspace_bytes(int64_t positions) { return (uint64_t) kDecodeTokens * ((uint64_t) positions + 1) * 9; }
+inline uint64_t workspace_bytes(int64_t positions) {
+    return positions < 0 ? 0 : (uint64_t) kDecodeTokens * ((uint64_t) positions + 1) * 9;
+}
 
 /// Everything that grows with the context.
 inline uint64_t context_bytes(int64_t positions, const std::vector<int>& ratios, CacheFormat f) {

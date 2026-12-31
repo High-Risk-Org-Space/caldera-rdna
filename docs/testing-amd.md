@@ -349,3 +349,25 @@ peer link (it could never pass on HIP before); cudaInitDevice(1) must
 leave the caller's current device unchanged while creating device 1's
 context; video decode on HIP must report CPU decode with the NVDEC
 reason, never crash.
+
+## Phase 4 theme 5 (F-03/named leftovers): runtime-unproven parts
+
+The 4 theme-5 Highs (docs/review/HIGHS-LEDGER.md) are cpu/compile-proven:
+`gguf_reader_test`, `context_policy_test` and `arch_guard_test` execute in
+HIP CI and the images suite runs in the serve job, but CI has no AMD GPU, so
+the deepseek41 save/restore device copies and the moe_sort/moe_ffn group
+kernels with dropped expert ids have not run on AMD hardware. On the
+RX 9060 XT, after the configure/build above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^(gguf_reader_test|context_policy_test|arch_guard_test)$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then, with real packs: park and restore a deepseek41 conversation (must
+round-trip byte-identically; a parked image with an oversized or trailing
+cache entry must now refuse with "a parked conversation has other caches"
+and leave the running cache untouched); serve a MoE model through prefill
+(moe_sort) and decode (moe group) and compare against the pre-theme-5 build
+on the same prompts (legitimate router ids are unchanged, so outputs must
+match exactly).

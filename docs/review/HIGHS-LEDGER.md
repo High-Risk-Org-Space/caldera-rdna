@@ -3,8 +3,9 @@
 Every High finding from the batch files (`docs/review/batch*/`), enumerated
 2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
 update the Status column and the counts; the total must always reconcile:
-open = theme 1 + 2 + 3 + 4 + 5 + 6 (27 = 4 + 23 after theme 4; theme 6 lists 23
-with kernels-a F3 already closed, so 26 distinct open).
+open = theme 1 + 2 + 3 + 4 + 5 + 6 (27 listed = 4 + 23 after theme 4; theme 6
+lists 23 with kernels-a F3 already closed, so 26 distinct open then, and 22
+distinct open after theme 5: theme 6 only).
 
 Denominator note: the batch files contain **89** Highs. The FINDINGS.md
 batch table sums to 88 because it records batch 5c (models A) as 3 Highs;
@@ -21,12 +22,13 @@ the enumerated count, not the table sum.
 | Open after theme 1 | 47 |
 | Open after theme 2 | 41 |
 | Open after theme 3 | 31 |
-| Open after theme 4 | 27 |
+| Open after theme 4 | 27 listed (26 distinct) |
+| Open after theme 5 | 23 listed (22 distinct, all theme 6) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
 | Theme 4 — request-surface DoS leftovers | 4 (closed) |
-| Theme 5 — F-03 / named leftovers | 4 |
+| Theme 5 — F-03 / named leftovers | 4 (closed) |
 | Theme 6 — fits no theme (listed individually below) | 23 (22 open; kernels-a F3 closed with theme 1) |
 | Check: 13 + 6 + 10 + 4 + 4 + 23 | 60 at start; 47 open after theme 1 |
 
@@ -92,16 +94,21 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 | native-parsing F-31 | Serve request surface: atoi/atoll overflow UB, skipped validation, 2 GiB payloads | closed (phase 4 theme 4) |
 | engine-core 23 | capture_output has no timeout/output cap, ignores exit status | closed (phase 4 theme 4) |
 
-## Theme 5 — F-03 / named leftovers (4)
+## Theme 5 — F-03 / named leftovers (4, closed)
 
 | ID | Finding | Status |
 |---|---|---|
-| native-parsing F-03 | GGUF elements() overflow fixed by pack bounds; tensor_data() still forms an unchecked pointer from a pack offset | open (residual) |
-| models-a F4 | deepseek41 save/restore KV cells unvalidated (FINDINGS top-10 #8) | open |
-| kernels-b F04 | expert ids used as shared-memory indices without an upper bound (FINDINGS top-10 #9) | open |
-| tests-serve F-03 | /v1/images/generations has zero tests | open |
+| native-parsing F-03 | GGUF elements() overflow fixed by pack bounds; tensor_data() still forms an unchecked pointer from a pack offset | closed (phase 4 theme 5) |
+| models-a F4 | deepseek41 save/restore KV cells unvalidated (FINDINGS top-10 #8) | closed (phase 4 theme 5) |
+| kernels-b F04 | expert ids used as shared-memory indices without an upper bound (FINDINGS top-10 #9) | closed (phase 4 theme 5) |
+| tests-serve F-03 | /v1/images/generations has zero tests | closed (phase 4 theme 5) |
 
-## Theme 6 — fits no theme (23), with recommended disposition
+## Theme 6 — fits no theme (23 listed, 22 open), with recommended disposition
+
+Dispositions re-confirmed current at theme 5 close (2026-12-31): none of the
+theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
+with theme 1, noted in its row). Phase 4 ends here; theme 6 is the remaining
+work, taken item by item against these dispositions.
 
 | ID | Finding | Recommended disposition |
 |---|---|---|

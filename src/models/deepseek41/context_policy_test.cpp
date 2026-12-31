@@ -140,6 +140,34 @@ int main() {
     p = plan_context_f(kNative, kNative, 4 * GiB, ratios);
     CHECK(p.error.empty() && p.note.empty());
 
+    // save/restore KV validation (models-a F4): only run positions save, and a parked entry
+    // restores only at exactly the shape save wrote for those positions.
+    CHECK(save_positions_ok(0, 0) && save_positions_ok(100, 100));
+    CHECK(!save_positions_ok(-1, 100) && !save_positions_ok(101, 100));
+    CHECK(cache_rows(-1, 2) == 0 && cache_rows(100, 0) == 0 && cache_rows(100, -2) == 0);
+    CHECK(cache_rows(100, 2) == 51 && cache_rows(0, 1) == 1);
+    CHECK(cache_bytes(-5, ratios, F8) == 0 && workspace_bytes(-5) == 0);
+    {
+        // positions 100, ratio 2: 51 rows, 102 cells, fp8 rows of 288 + 80 bytes
+        const KvEntryShape good{cell_format(F8), 2, 102, 51 * 288, 51 * 80};
+        CHECK(kv_entry_ok(100, 2, F8, good));
+        KvEntryShape e = good;
+        e.k_bytes += 288;   // oversized: would write past the device cache
+        CHECK(!kv_entry_ok(100, 2, F8, e));
+        e = good; e.v_bytes -= 80;   // undersized
+        CHECK(!kv_entry_ok(100, 2, F8, e));
+        e = good; e.cells = 100;
+        CHECK(!kv_entry_ok(100, 2, F8, e));
+        e = good; e.page_size = 1;
+        CHECK(!kv_entry_ok(100, 2, F8, e));
+        e = good; e.format = cell_format(F16);
+        CHECK(!kv_entry_ok(100, 2, F8, e));
+        CHECK(!kv_entry_ok(-1, 2, F8, good) && !kv_entry_ok(100, 0, F8, good));
+        CHECK(!kv_entry_ok(99, 2, F8, good));   // a different position count is another shape
+        // ratio 1, fp16: 101 rows of 1024 + 256
+        CHECK(kv_entry_ok(100, 1, F16, KvEntryShape{cell_format(F16), 1, 101, 101 * 1024, 101 * 256}));
+    }
+
     if (g_fail == 0) std::printf("context_policy_test: ok\n");
     return g_fail ? 1 : 0;
 }

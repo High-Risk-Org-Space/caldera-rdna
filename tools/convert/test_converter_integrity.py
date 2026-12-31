@@ -203,6 +203,19 @@ class TrustRemoteCode(unittest.TestCase):
             self.assertNotIn("trust_remote_code=True", py.read_text(),
                              f"{py.name} hardcodes trust_remote_code=True")
 
+    def test_quality_suite_needs_explicit_opt_in(self):
+        # Same mechanism in tools/quality_suite: a checkpoint whose config claims
+        # qwen4 must not get its code executed without --trust-remote-code.
+        qs = HERE.parent / "quality_suite"
+        for name in ("gen.py", "extract.py"):
+            text = (qs / name).read_text()
+            self.assertIn('"--trust-remote-code"', text, f"{name} has no explicit opt-in flag")
+            self.assertNotIn("trust_remote_code=True", text, f"{name} hardcodes trust_remote_code=True")
+            self.assertNotIn('trust_remote_code=FAMILY == "qwen4"', text,
+                             f"{name} auto-enables trust_remote_code for qwen4")
+            self.assertNotIn("trust_remote_code=QWEN4", text,
+                             f"{name} auto-enables trust_remote_code for qwen4")
+
 
 @unittest.skipUnless(
     __import__("importlib").util.find_spec("safetensors"),

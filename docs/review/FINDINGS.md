@@ -176,6 +176,32 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    capture_output half (no Windows runner) and a live engine under a
    crafted request stream (no AMD GPU in CI); the caps and parsers are
    CPU paths proven by the suites above.
+6b. **F-03 / named leftovers.** The four Highs that fit no earlier theme.
+   Status 2026-12-31 (phase 4 theme 5, final theme): the 4 named leftovers
+   are closed (ledger: 27 listed / 26 distinct open after theme 4, 23 listed /
+   22 distinct after theme 5, all theme 6; phase 4 total 60 open at start,
+   themes 1-5 closed 13+6+10+4+4=37, plus kernels-a F3 closed inside theme 1
+   and counted in theme 6's list). native-parsing F-03 residual:
+   `GgufFile::tensor_data()` now bounds offset+payload itself (caller-built
+   TensorInfo included) and a registered virtual view is bound at open like a
+   parsed GGUF. models-a F4: deepseek41 save refuses positions past the valid
+   KV cells; restore refuses negative/past-context positions, a wrong entry
+   count (trailing entries included), and any entry whose format/page/cells/
+   buffer sizes are not exactly what save wrote for those positions, all
+   validated before any copy on either card. kernels-b F04: moe_sort
+   count/scatter and moe_ffn group drop expert ids outside [0, n_expert)
+   (id == n_expert and id == 512 included) instead of indexing shared
+   histograms with them; group/top_k refuse non-positive shapes.
+   tests-serve F-03: `serve/tests/test_images_api.py` pins
+   /v1/images/generations happy path (mocked engine), every validation
+   refusal, GET 405, no-engine 400, key-set 401 and foreign-Origin 403.
+   Same-mechanism extra: tools/quality_suite gen/extract no longer
+   auto-enable trust_remote_code for qwen4 checkpoints; both need the
+   explicit `--trust-remote-code` flag (converter-integrity scan extended).
+   Proof: gguf_reader_test, context_policy_test and arch_guard_test in HIP
+   CI, the images suite in the serve job. No AMD GPU in CI: the deepseek41
+   device copies and the expert kernels are compile/skip-proven only,
+   runtime-unproven; 9060 XT commands in docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias
@@ -203,8 +229,8 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    (crafted `../victim` rejected and not deleted, legitimate fixtures
    convert). Exempt/residual: operator-supplied `--out` paths (operator's
    own choice), symlink-swap TOCTOU between check and use,
-   tools/quality_suite trust_remote_code (not a converter; qwen4 tokenizer
-   is checkpoint code there).
+   tools/quality_suite trust_remote_code (closed in phase 4 theme 5: explicit
+   `--trust-remote-code` opt-in in gen/extract, same as the converter).
 8. **Test execution gaps.** Assertion quality is high where tests run; the
    risk is tests not running: dead web suites, silent-skip-as-pass, orphan
    files, CUDA-only registration, real-pack gating, golden fixtures with no

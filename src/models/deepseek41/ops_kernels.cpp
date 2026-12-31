@@ -304,7 +304,7 @@ public:
     void each_cache(int64_t positions, Fn fn) const {
         for (int il = 0; il < g_.n_layers; ++il) {
             if (pk_[(size_t) il].empty()) continue;
-            const uint64_t rows = (uint64_t) positions / (uint64_t) g_.compress_ratio[(size_t) il] + 1;
+            const uint64_t rows = ctxp::cache_rows(positions, g_.compress_ratio[(size_t) il]);
             fn(comp_kv_[(size_t) il], rows * lat_b_);
             fn(comp_ik_[(size_t) il], rows * idx_b_);
         }
@@ -319,13 +319,14 @@ public:
     // Each kv-source layer as a K/V entry: its latents and index keys by row, a row being `ratio` cells, tagged with
     // the rows' format.
     bool save_cache(void* stream, int64_t positions, std::vector<core::ConversationKv>& kv, std::string& err) override {
+        if (positions < 0) { err = "deepseek41: positions that were never run"; return false; }
         core::OnDevice here(dev_);
         BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) stream));
         kv.clear();
         for (int il = 0; il < g_.n_layers; ++il) {
             if (pk_[(size_t) il].empty()) continue;
             const int64_t ratio = g_.compress_ratio[(size_t) il];
-            if (lat_b_ % (uint64_t) ratio || idx_b_ % (uint64_t) ratio) {
+            if (ratio <= 0 || lat_b_ % (uint64_t) ratio || idx_b_ % (uint64_t) ratio) {
                 err = "deepseek41: compress ratio " + std::to_string(ratio) + " does not divide a cache row";
                 return false;
             }
@@ -350,16 +351,30 @@ public:
         return true;
     }
 
-    bool restore_cache(void* stream, const std::vector<core::ConversationKv>& kv, std::string& err) override {
-        core::OnDevice here(dev_);
-        BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) stream));
+    bool restore_cache(void* stream, const std::vector<core::ConversationKv>& kv, int64_t positions,
+                       std::string& err) override {
+        if (positions < 0) { err = "deepseek41: positions past the context"; return false; }
+        // Validate every entry this card owns before copying any: a failure mid-restore must not
+        // leave a partially restored cache, and an oversized parked buffer must never reach the
+        // device copy (it would write past the cache allocation).
         size_t i = 0;
         for (int il = 0; il < g_.n_layers; ++il) {
             if (pk_[(size_t) il].empty()) continue;
-            if (i >= kv.size() || kv[i].page_size != g_.compress_ratio[(size_t) il] || kv[i].format != ctxp::cell_format(fmt_)) {
+            const ctxp::KvEntryShape shape = i < kv.size()
+                ? ctxp::KvEntryShape{kv[i].format, kv[i].page_size, kv[i].cells, (uint64_t) kv[i].k.size(),
+                                     (uint64_t) kv[i].v.size()}
+                : ctxp::KvEntryShape{};
+            if (i >= kv.size() || !ctxp::kv_entry_ok(positions, g_.compress_ratio[(size_t) il], fmt_, shape)) {
                 err = "deepseek41: a parked conversation has other caches";
                 return false;
             }
+            ++i;
+        }
+        core::OnDevice here(dev_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) stream));
+        i = 0;
+        for (int il = 0; il < g_.n_layers; ++il) {
+            if (pk_[(size_t) il].empty()) continue;
             const auto up = [&](uint8_t* dev, const core::ConversationBuffer& from) {
                 return from.visit(0, from.size(), [&](const uint8_t* p, size_t n, size_t at) {
                     return basalt::core::device_copy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;

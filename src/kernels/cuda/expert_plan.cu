@@ -111,7 +111,9 @@ __global__ void __launch_bounds__(256) sort_count_kernel(const int32_t* __restri
     __syncthreads();
     const int lo = blockIdx.x * kSortPairs, hi = min(pairs, lo + kSortPairs);
     for (int i = lo + threadIdx.x; i < hi; i += blockDim.x)
-        if (ids[i] >= 0) atomicAdd(&hist[ids[i]], 1);   // a pair another card computes has no expert here
+        // a pair another card computes has no expert here (-1); an id past n_expert is dropped the
+        // same way, never used as a shared-memory index
+        if (basalt::gpu::expert_id_ok(ids[i], n_expert)) atomicAdd(&hist[ids[i]], 1);
     __syncthreads();
     for (int e = threadIdx.x; e < n_expert; e += blockDim.x) counts[(size_t) blockIdx.x * n_expert + e] = hist[e];
 }
@@ -160,7 +162,8 @@ __global__ void __launch_bounds__(32) sort_scatter_kernel(const int32_t* __restr
     const int lo = blockIdx.x * kSortPairs, hi = min(pairs, lo + kSortPairs);
     for (int i0 = lo; i0 < hi; i0 += 32) {
         const int i = i0 + lane;
-        const int e = i < hi ? ids[i] : -1;
+        const int raw = i < hi ? ids[i] : -1;
+        const int e = basalt::gpu::expert_id_ok(raw, n_expert) ? raw : -1;   // dropped, never indexed
         const unsigned same = __match_any_sync(0xffffffffu, e);
         const int rank = __popc(same & ((1u << lane) - 1u));
         if (e >= 0) {

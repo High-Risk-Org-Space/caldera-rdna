@@ -18,6 +18,8 @@ ap.add_argument("--smoke", action="store_true", help="2 conversations per kind (
 ap.add_argument("--offload-gb", type=int, default=0, help="vLLM cpu_offload_gb")
 ap.add_argument("--max-model-len", type=int, default=34000)
 ap.add_argument("--max-seqs", type=int, default=320, help="vLLM max_num_seqs")
+ap.add_argument("--trust-remote-code", action="store_true",
+                help="execute the checkpoint's own tokenizer/model code (required for qwen4 checkpoints)")
 ap.add_argument("--moe-backend", default=None, help="vLLM moe_backend for a mixture-of-experts model (for example triton)")
 args = ap.parse_args()
 for what, path in (("--model", args.model), ("--data", args.data)):
@@ -27,7 +29,9 @@ MODEL_DIR, D = args.model, args.data
 rng = random.Random(1234)
 FAMILY = chat_family(MODEL_DIR)
 QWEN4 = FAMILY == "qwen4"
-tok = AutoTokenizer.from_pretrained(MODEL_DIR, trust_remote_code=QWEN4)  # Qwen4's tokenizer is the checkpoint's own code
+if QWEN4 and not args.trust_remote_code:
+    ap.error("qwen4 checkpoints carry their own tokenizer/model code; pass --trust-remote-code to execute it")
+tok = AutoTokenizer.from_pretrained(MODEL_DIR, trust_remote_code=args.trust_remote_code)
 S = qwen4_special_ids(tok) if QWEN4 else special_ids(tok)
 N = {"chat": 150, "code": 80, "reason": 60, "multi": 70, "tools": 50, "long": 7}
 SMOKE = args.smoke
@@ -128,7 +132,7 @@ if N["long"]:
 
 from vllm import LLM, SamplingParams
 _kw = dict(moe_backend=args.moe_backend) if args.moe_backend else {}
-if QWEN4: _kw["trust_remote_code"] = True
+if args.trust_remote_code: _kw["trust_remote_code"] = True
 llm = LLM(MODEL_DIR, dtype="bfloat16", cpu_offload_gb=args.offload_gb, max_model_len=args.max_model_len, max_num_seqs=args.max_seqs, gpu_memory_utilization=0.92,
           max_num_batched_tokens=4096, enable_prefix_caching=False, seed=0, disable_log_stats=False, **_kw)
 END = S["<|im_end|>"] if QWEN4 else S["<turn|>"]  # end of the assistant turn

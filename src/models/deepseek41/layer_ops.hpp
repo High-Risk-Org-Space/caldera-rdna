@@ -79,7 +79,7 @@ public:
     /// The compressed caches below `positions`, to and from the host; ensure_positions backs them first.
     virtual size_t cache_bytes(int64_t positions) const { (void) positions; return 0; }
     virtual bool save_cache(void* stream, int64_t positions, std::vector<core::ConversationKv>& kv, std::string& err) { (void) stream; (void) positions; (void) kv; (void) err; return true; }
-    virtual bool restore_cache(void* stream, const std::vector<core::ConversationKv>& kv, std::string& err) { (void) stream; (void) kv; (void) err; return true; }
+    virtual bool restore_cache(void* stream, const std::vector<core::ConversationKv>& kv, int64_t positions, std::string& err) { (void) stream; (void) kv; (void) positions; (void) err; return true; }
     /// The rolling attention state (window rings, compressor partial groups): its bytes and where it lives.
     virtual size_t turn_bytes() const { return 0; }
     virtual void turn_regions(std::vector<core::DeviceRegion>& out) const { (void) out; }

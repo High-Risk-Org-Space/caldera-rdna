@@ -823,6 +823,8 @@ public:
 
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override {
         if (!ops_) return {model::Status::Error, "no state yet"};
+        if (!ctxp::save_positions_ok(positions, kv_valid_))
+            return {model::Status::Error, "deepseek41: positions that were never run"};
         std::string e;
         std::vector<core::ConversationKv> part;
         if (!op_[(size_t) 0]->save_cache(stream_on(0), positions, kv, e)) return {model::Status::Error, e};
@@ -836,16 +838,36 @@ public:
     // The tokens below `positions` come back with them, so the n-gram history is the caller's `tokens`.
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override {
         if (!ops_) return {model::Status::Error, "no state yet"};
+        if (positions < 0 || positions > m_.context())
+            return {model::Status::Error, "deepseek41: positions past the context"};
+        // Exactly one entry per kv-source layer, in save order (card 0's sources, then the head
+        // card's): trailing entries are another conversation's caches, not spare capacity. Every
+        // entry's shape is validated here, before either card copies, so a bad head entry cannot
+        // leave card 0 already restored.
+        std::vector<int> ratios;
+        for (int card = 0; card < (split_ ? 2 : 1); ++card)
+            for (int il = 0; il < g_.n_layers; ++il)
+                if ((!split_ || m_.card_of(il) == (card == 0 ? 0 : head_)) &&
+                    ctxp::owns_cache(il, g_.compress_ratio[(size_t) il]))
+                    ratios.push_back(g_.compress_ratio[(size_t) il]);
+        if (kv.size() != ratios.size())
+            return {model::Status::Error, "deepseek41: a parked conversation has other caches"};
+        for (size_t i = 0; i < kv.size(); ++i) {
+            const ctxp::KvEntryShape shape{kv[i].format, kv[i].page_size, kv[i].cells,
+                                           (uint64_t) kv[i].k.size(), (uint64_t) kv[i].v.size()};
+            if (!ctxp::kv_entry_ok(positions, ratios[i], m_.cache_format(), shape))
+                return {model::Status::Error, "deepseek41: a parked conversation has other caches"};
+        }
         std::string e;
         if (!ensure_positions(positions, e)) return {model::Status::Error, e};
-        if (!op_[(size_t) 0]->restore_cache(stream_on(0), kv, e)) return {model::Status::Error, e};
+        if (!op_[(size_t) 0]->restore_cache(stream_on(0), kv, positions, e)) return {model::Status::Error, e};
         if (split_) {
             size_t n0 = 0;
             for (int il = 0; il < g_.n_layers; ++il)
                 if (m_.card_of(il) == 0 && ctxp::owns_cache(il, g_.compress_ratio[(size_t) il])) ++n0;
             const size_t at = std::min(n0, kv.size());
             const std::vector<core::ConversationKv> head_kv(kv.begin() + (ptrdiff_t) at, kv.end());
-            if (!op_[(size_t) head_]->restore_cache(stream_on(head_), head_kv, e)) return {model::Status::Error, e};
+            if (!op_[(size_t) head_]->restore_cache(stream_on(head_), head_kv, positions, e)) return {model::Status::Error, e};
         }
         kv_valid_ = positions;
         feat_n_ = 0;

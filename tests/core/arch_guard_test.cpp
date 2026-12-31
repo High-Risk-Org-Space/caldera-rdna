@@ -64,6 +64,10 @@ int main() {
     // expert_plan contract (kernels-a F5).
     check(expert_id_ok(0, 128) && expert_id_ok(127, 128), "expert id in range");
     check(!expert_id_ok(128, 128) && !expert_id_ok(-1, 128) && !expert_id_ok(0, 0), "expert id out of range");
+    // kernels-b F04: the shared-memory histogram shapes - id == n_expert and id == 512 (the
+    // moe_ffn cnt/cur array size) are dropped by sort_count/sort_scatter/group, never indexed.
+    check(!expert_id_ok(512, 512) && !expert_id_ok(512, 128) && expert_id_ok(511, 512),
+          "expert id at/past the shared histogram bound refused");
     check(expert_plan_shape_ok(8, 128), "plan shape ok");
     check(!expert_plan_shape_ok(0, 128) && !expert_plan_shape_ok(-1, 128) && !expert_plan_shape_ok(8, 0),
           "k==0 / n_expert==0 refused");

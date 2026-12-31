@@ -94,7 +94,8 @@ __global__ void __launch_bounds__(1024) group_kernel(const int32_t* __restrict__
     __shared__ int32_t cnt[kMaxExperts], cur[kMaxExperts];
     for (int e = threadIdx.x; e < n_expert; e += blockDim.x) cnt[e] = 0;
     __syncthreads();
-    for (int i = threadIdx.x; i < pairs; i += blockDim.x) atomicAdd(&cnt[idx[i]], 1);
+    for (int i = threadIdx.x; i < pairs; i += blockDim.x)
+        if (basalt::gpu::expert_id_ok(idx[i], n_expert)) atomicAdd(&cnt[idx[i]], 1);   // dropped, never indexed
     __syncthreads();
     if (threadIdx.x == 0) {
         int run = 0;
@@ -107,7 +108,9 @@ __global__ void __launch_bounds__(1024) group_kernel(const int32_t* __restrict__
     }
     __syncthreads();
     for (int i = threadIdx.x; i < pairs; i += blockDim.x) {
-        const int e = idx[i], at = atomicAdd(&cur[e], 1);
+        const int e = idx[i];
+        if (!basalt::gpu::expert_id_ok(e, n_expert)) continue;   // dropped, never indexed
+        const int at = atomicAdd(&cur[e], 1);
         tok[at] = i / n_used;
         dst[at] = i;
         exp[at] = e;
@@ -196,7 +199,7 @@ void router(const float* x, const uint16_t* w, int T, int hidden, int rows, floa
 
 void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t* idx, float* wgt, void* stream) {
     if (T <= 0) return;
-    if (n_expert > kMaxExperts || n_used > kMaxUsed || n_used > n_expert) {
+    if (n_expert < 1 || n_expert > kMaxExperts || n_used < 1 || n_used > kMaxUsed || n_used > n_expert) {
         basalt::log::error("basalt", "moe top_k: %d experts, %d used", n_expert, n_used);
         std::abort();
     }
@@ -206,7 +209,7 @@ void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t
 
 void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds, int32_t* tok, int32_t* dst, int32_t* exp, void* stream) {
     if (T <= 0) return;
-    if (n_expert > kMaxExperts || (size_t) T * n_used > 32768) {
+    if (n_expert < 1 || n_expert > kMaxExperts || n_used < 1 || (size_t) T * (size_t) n_used > 32768) {
         basalt::log::error("basalt", "moe group: %d experts, %d pairs", n_expert, T * n_used);
         std::abort();
     }
