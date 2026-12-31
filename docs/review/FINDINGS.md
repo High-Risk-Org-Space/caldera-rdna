@@ -145,6 +145,37 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 6. **Request-surface DoS.** Embeddings `dimensions` unbounded (~8 GB from one
    request); GBNF recursion + repetition expansion; monitor dumps whole
    256 MiB request before truncating; unbounded queues/threads.
+   Status 2026-12-31 (phase 4 theme 4): the four remaining Highs closed
+   (embeddings and GBNF were closed earlier). One shared header
+   (`include/basalt/program/request_limits.hpp`) carries the safety caps and
+   strict parsers. F-05: pack-controlled vocab ids/n_vocab capped at
+   4194304 entries (largest vocabulary in the tree is 248320) before any
+   per-id allocation in the tokenizer and the grammar guard, sparse id
+   spaces and token types past the GGML kinds (1..6) refused, and the JSON
+   scanner's integer overflow (same-site medium F-06) refused instead of
+   wrapping. F-11: trigger patterns capped (16 patterns/words, 4096 bytes,
+   64 nested groups), quantified-group/backreference/lookaround shapes
+   refused before std::regex, unbounded patterns search and retain only
+   the last 65536 tail bytes, and the inactive mask fill has a work budget
+   past which it allows every token (accept() still refuses a triggering
+   token that fails the grammar; an anchored pattern longer than the
+   retained tail no longer fires). F-31: every known request key parsed
+   strictly (whole-string, no atoi overflow or partial values), sampling
+   validation checks each range independently (relax/logprobs no longer
+   skipped), GENT/PROMPT payloads capped at 256 MiB before reading (the
+   HTTP layer's own default body cap), request lines at 64 MiB, the input
+   queue at 4096 lines / 256 MiB with backpressure, held prompts and
+   unclaimed results capped by held id bytes, prompt token counts capped;
+   unknown request keys stay ignored for protocol forward compatibility
+   (they cannot size anything). engine-core 23: capture_output has a
+   30 s deadline and a 4 MiB output cap (largest legitimate capture is the
+   engine --help, tens of KiB) and refuses a non-zero exit. Proof:
+   tokenizer_test, grammar_tests, protocol_lines_test and
+   platform_process_pipe_test in HIP CI, each with crafted-input rejection
+   and legitimate-request acceptance. Runtime-unproven: the Windows
+   capture_output half (no Windows runner) and a live engine under a
+   crafted request stream (no AMD GPU in CI); the caps and parsers are
+   CPU paths proven by the suites above.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias

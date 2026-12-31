@@ -390,6 +390,7 @@ public:
     std::atomic<bool> reader_stop_{};
     std::mutex in_mu{};
     std::condition_variable in_cv{};
+    std::condition_variable in_room_cv{};   // the reader waits here when the line queue is at its safety cap
     std::deque<std::string> in_lines{};
     bool in_eof{};
     std::atomic<bool> ram_stop{};

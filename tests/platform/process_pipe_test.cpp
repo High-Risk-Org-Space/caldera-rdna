@@ -63,6 +63,22 @@ int main(int argc, char** argv) {
         std::fputs(argv[2], stdout);
         return 0;
     }
+    if (argc > 1 && std::strcmp(argv[1], "--sleep") == 0) {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        std::fputs("late\n", stdout);
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--flood") == 0) {
+        const std::string block(8192, 'x');
+        for (int i = 0; i < 256; ++i) std::fwrite(block.data(), 1, block.size(), stdout);
+        std::fflush(stdout);
+        return 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--fail-with-output") == 0) {
+        std::fputs("partial\n", stdout);
+        std::fflush(stdout);
+        return 3;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--crash-terminate") == 0) {
         basalt::platform::install_crash_handler();
         basalt::core::progress_at("decode", 17, 64);
@@ -186,6 +202,23 @@ int main(int argc, char** argv) {
     check(lit.has_value() && *lit == tricky, "capture_output passes shell metacharacters literally");
     const auto missing = capture_output({temp_dir() + "/basalt_no_such_program_xyz"}, false);
     check(!missing.has_value(), "capture_output returns nullopt for missing program");
+    // Crafted children are bounded (phase 4 theme 4): a hang hits the timeout, a flood hits the output cap,
+    // and a non-zero exit is a failure, not an empty success. The legitimate captures above still pass.
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto hung = capture_output({self, "--sleep"}, false, 300, 4096);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - t0)
+                                 .count();
+        check(!hung.has_value() && elapsed < 10000, "capture_output times out a hung child");
+    }
+    check(!capture_output({self, "--flood"}, false, 10000, 4096).has_value(),
+          "capture_output refuses output past the cap");
+    check(!capture_output({self, "--fail-with-output"}, false).has_value(),
+          "capture_output refuses a non-zero exit");
+    const auto capped_ok = capture_output({self, "--both"}, true, 10000, 4096);
+    check(capped_ok && capped_ok->find("to stdout") != std::string::npos,
+          "capture_output within the caps still captures");
 
     const std::string crash_log = temp_dir() + "/basalt_process_crash_test.err";
     PipedChild crashed;

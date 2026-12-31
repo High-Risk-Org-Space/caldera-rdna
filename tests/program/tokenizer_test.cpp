@@ -157,6 +157,27 @@ void synthetic() {
     CHECK((ids == std::vector<int32_t>{'x', 261, 'y'}));
     std::string bad;
     CHECK(!t.load("{\"a\":1", "", "[]", bad));
+    // Crafted vocabularies are refused before the per-id tables are allocated (phase 4 theme 4): a huge id, a
+    // sparse id space, an id that overflows the JSON scanner, and a token type that would wrap to control.
+    // The legitimate vocabulary above (263 dense entries, types 1/3/4) loads, as does a holed one within the
+    // sparse bound.
+    {
+        Tokenizer crafted;
+        crafted.set_pretokenize(kQwen35);
+        CHECK(!crafted.load("{\"a\":2000000000}", "", "[1]", bad) && !bad.empty());
+        CHECK(!crafted.load("{\"a\":4000000}", "", "[1]", bad) && !bad.empty());
+        CHECK(!crafted.load("{\"a\":99999999999999999999999}", "", "[1]", bad) && !bad.empty());
+        CHECK(!crafted.load("{\"a\":0}", "", "[259]", bad) && !bad.empty());
+        CHECK(!crafted.load("{\"a\":0}", "", "[7]", bad) && !bad.empty());
+        Tokenizer holed;
+        holed.set_pretokenize(kQwen35);
+        CHECK(holed.load("{\"a\":0,\"b\":100}", "", "[1,1]", bad));
+        CHECK(holed.vocab_size() == 101);
+        // encode refuses past the caller's token cap instead of expanding without bound
+        std::vector<int32_t> capped;
+        CHECK(!holed.encode("abab", false, {}, {}, capped, bad, 2) && !bad.empty());
+        CHECK(holed.encode("ab", false, {}, {}, capped, bad, 2) && capped.size() == 2);
+    }
     // a merges.txt saved with CRLF line ends reads like the LF one
     Tokenizer crlf;
     crlf.set_pretokenize(kQwen35);

@@ -3,7 +3,8 @@
 Every High finding from the batch files (`docs/review/batch*/`), enumerated
 2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
 update the Status column and the counts; the total must always reconcile:
-open = theme 1 + 2 + 3 + 4 + 5 + 6 (31 = 4 + 4 + 23 after theme 3).
+open = theme 1 + 2 + 3 + 4 + 5 + 6 (27 = 4 + 23 after theme 4; theme 6 lists 23
+with kernels-a F3 already closed, so 26 distinct open).
 
 Denominator note: the batch files contain **89** Highs. The FINDINGS.md
 batch table sums to 88 because it records batch 5c (models A) as 3 Highs;
@@ -20,10 +21,11 @@ the enumerated count, not the table sum.
 | Open after theme 1 | 47 |
 | Open after theme 2 | 41 |
 | Open after theme 3 | 31 |
+| Open after theme 4 | 27 |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
-| Theme 4 — request-surface DoS leftovers | 4 |
+| Theme 4 — request-surface DoS leftovers | 4 (closed) |
 | Theme 5 — F-03 / named leftovers | 4 |
 | Theme 6 — fits no theme (listed individually below) | 23 (22 open; kernels-a F3 closed with theme 1) |
 | Check: 13 + 6 + 10 + 4 + 4 + 23 | 60 at start; 47 open after theme 1 |
@@ -81,14 +83,14 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 | native-parsing F-14 | Batch serve: stale tree_accepted pointer after SlotWin move; RoundArms key -1; decode_batch n<=0 | closed (phase 4 theme 3) |
 | models-b glm5next | async pageable-host copy from a local vector destroyed on return | closed (phase 4 theme 3) |
 
-## Theme 4 — request-surface DoS leftovers (4)
+## Theme 4 — request-surface DoS leftovers (4, closed)
 
 | ID | Finding | Status |
 |---|---|---|
-| native-parsing F-05 | Pack-controlled vocabulary size drives multi-GB allocations (tokenizer + guard) | open |
-| native-parsing F-11 | Grammar trigger regex: recursive pattern parse, unbounded tail, std::regex per token | open |
-| native-parsing F-31 | Serve request surface: atoi/atoll overflow UB, skipped validation, 2 GiB payloads | open |
-| engine-core 23 | capture_output has no timeout/output cap, ignores exit status | open |
+| native-parsing F-05 | Pack-controlled vocabulary size drives multi-GB allocations (tokenizer + guard) | closed (phase 4 theme 4) |
+| native-parsing F-11 | Grammar trigger regex: recursive pattern parse, unbounded tail, std::regex per token | closed (phase 4 theme 4) |
+| native-parsing F-31 | Serve request surface: atoi/atoll overflow UB, skipped validation, 2 GiB payloads | closed (phase 4 theme 4) |
+| engine-core 23 | capture_output has no timeout/output cap, ignores exit status | closed (phase 4 theme 4) |
 
 ## Theme 5 — F-03 / named leftovers (4)
 

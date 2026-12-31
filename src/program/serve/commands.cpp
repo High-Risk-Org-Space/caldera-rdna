@@ -3,6 +3,7 @@
 #include "sleep_order.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
+#include "basalt/program/request_limits.hpp"
 
 namespace basalt::program::serve {
 
@@ -41,9 +42,8 @@ void drop_gent_ref(Runtime& rt, const char* tail) {
     if (tail == nullptr) return;
     const char* at = std::strrchr(tail, '@');
     if (at == nullptr) return;
-    char* end = nullptr;
-    const unsigned long long seq = std::strtoull(at + 1, &end, 10);
-    if (end == at + 1) return;
+    uint64_t seq = 0;
+    if (!parse_int_strict(std::string_view(at + 1), seq)) return;
     std::lock_guard<std::mutex> lk(rt.gent_mu);
     rt.gent_ids.erase((uint64_t) seq);
 }
@@ -317,9 +317,13 @@ Flow Runtime::dispatch() {
     solo_slot = -1;
     if (line.rfind("SGEN ", 0) == 0 || line.rfind("SGENI ", 0) == 0) {   // SGEN <slot> <max_new> ...: a GEN in that slot
         const bool simg = line.rfind("SGENI ", 0) == 0;
-        char* e1 = nullptr;
-        const long b = std::strtol(line.c_str() + (simg ? 6 : 5), &e1, 10);
-        if (!slot0_solo() || bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || e1 == line.c_str() + (simg ? 6 : 5)) {
+        const char* slot_at = line.c_str() + (simg ? 6 : 5);
+        const char* slot_gap = std::strchr(slot_at, ' ');
+        int64_t b = -1;
+        char* e1 = const_cast<char*>(slot_gap ? slot_gap : line.c_str() + line.size());
+        if (!slot0_solo() || bs.empty() ||
+            !parse_int_strict(std::string_view(slot_at, (size_t) (e1 - slot_at)), b) || b < 0 ||
+            b >= (int64_t) bs.size() || bs[(size_t) b].active) {
             drop_gent_ref(*this, e1);
             std::printf("ERR SGEN: no such free slot or slot 0 is not the solo session\n");
             std::fflush(stdout);
@@ -330,11 +334,16 @@ Flow Runtime::dispatch() {
     }
     if (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0) {
         const bool bimg = line.rfind("BGENI ", 0) == 0;
-        char* e1 = nullptr;
-        const long b = std::strtol(line.c_str() + (bimg ? 6 : 5), &e1, 10);
-        char* e2 = nullptr;
-        const long long mn = std::strtoll(e1, &e2, 10);
-        if (bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || mn < 1 || e2 == e1) {
+        const char* slot_at = line.c_str() + (bimg ? 6 : 5);
+        const char* slot_gap = std::strchr(slot_at, ' ');
+        int64_t b = -1, mn = 0;
+        const char* mn_at = slot_gap ? slot_gap + 1 : line.c_str() + line.size();
+        const char* mn_gap = std::strchr(mn_at, ' ');
+        char* e2 = const_cast<char*>(mn_gap ? mn_gap : line.c_str() + line.size());
+        if (bs.empty() || !parse_int_strict(std::string_view(slot_at, (size_t) ((slot_gap ? slot_gap : e2) - slot_at)), b) ||
+            b < 0 || b >= (int64_t) bs.size() || bs[(size_t) b].active ||
+            !parse_int_strict(std::string_view(mn_at, (size_t) (e2 - mn_at)), mn) || mn < 1 ||
+            mn > kMaxRequestNewTokens) {
             drop_gent_ref(*this, e2);
             std::printf("ERR BGEN: no such free slot (%d slots) or a bad max_new\n", o.batch);
             std::fflush(stdout);

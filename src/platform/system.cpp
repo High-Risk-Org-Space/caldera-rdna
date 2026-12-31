@@ -5,6 +5,7 @@
 #include "basalt/platform/process.hpp"
 
 #include <cctype>
+#include <chrono>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,8 @@
 #include <psapi.h>   // K32GetProcessMemoryInfo
 #else
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -30,8 +33,15 @@ extern "C" { extern char** environ; }
 
 namespace basalt::platform {
 
-std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr) {
-    if (argv.empty()) return std::nullopt;
+std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr,
+                                          int timeout_ms, size_t max_bytes) {
+    if (argv.empty() || timeout_ms <= 0) return std::nullopt;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    auto remaining_ms = [&]() -> int {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline -
+                                                                                 std::chrono::steady_clock::now());
+        return left.count() > 0 ? (int) left.count() : 0;
+    };
 #if defined(_WIN32)
     // Start the program directly with CreateProcessW rather than cmd.exe (_popen), so UTF-8 paths and shell
     // metacharacters (&, |, <, >, ^, %) pass literally without shell interpretation.
@@ -74,12 +84,37 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
     }
     CloseHandle(pi.hThread);
 
+    // Read in slices against the deadline and the output cap; a child past either is stopped, not waited on.
     std::string raw;
-    char buf[4096];
-    for (DWORD got = 0; ReadFile(rd, buf, (DWORD) sizeof buf, &got, nullptr) && got > 0;) raw.append(buf, got);
-    CloseHandle(rd);
+    bool failed = false;
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr)) break;   // the write end is gone: EOF
+        if (avail > 0) {
+            char buf[4096];
+            DWORD got = 0;
+            if (!ReadFile(rd, buf, (DWORD) sizeof buf, &got, nullptr) || got == 0) break;
+            if (raw.size() + got > max_bytes) { failed = true; break; }
+            raw.append(buf, got);
+            continue;
+        }
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            // The child ended; drain what the pipe still holds, then stop.
+            if (!PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) break;
+            continue;
+        }
+        const int left = remaining_ms();
+        if (left <= 0) { failed = true; break; }
+        (void) WaitForSingleObject(pi.hProcess, (DWORD) (left < 10 ? left : 10));
+    }
+    if (!failed && WaitForSingleObject(pi.hProcess, (DWORD) remaining_ms()) != WAIT_OBJECT_0) failed = true;
+    if (failed) (void) TerminateProcess(pi.hProcess, 1);
     (void) WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    (void) GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(rd);
     CloseHandle(pi.hProcess);
+    if (failed || exit_code != 0) return std::nullopt;
 
     // Match text-mode line endings (\r\n -> \n) without exposing output to CRT EOF translation.
     std::string out;
@@ -114,15 +149,20 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
         close(devnull);
         return std::nullopt;
     }
+    // Its own session, so stopping a hung or flooding child reaches its whole process group, not just it.
+    posix_spawnattr_t attr;
+    const bool have_attr = posix_spawnattr_init(&attr) == 0 &&
+                           posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID) == 0;
 
     std::vector<std::string> args = argv;
     std::vector<char*> av;
     av.reserve(args.size() + 1);
-    for (std::string& s : args) av.push_back(s.data());
+    for (std::string& a : args) av.push_back(a.data());
     av.push_back(nullptr);
 
     pid_t pid = -1;
-    const int err = posix_spawnp(&pid, args[0].c_str(), &fa, nullptr, av.data(), environ);
+    const int err = posix_spawnp(&pid, args[0].c_str(), &fa, have_attr ? &attr : nullptr, av.data(), environ);
+    if (have_attr) (void) posix_spawnattr_destroy(&attr);
     (void) posix_spawn_file_actions_destroy(&fa);
     close(pfd[1]);
     close(devnull);
@@ -132,19 +172,45 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
     }
 
     std::string out;
+    bool failed = false;
     char buf[4096];
     for (;;) {
+        const int left = remaining_ms();
+        if (left <= 0) { failed = true; break; }
+        pollfd pfd_poll{pfd[0], POLLIN, 0};
+        const int ready = poll(&pfd_poll, 1, left);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) { failed = true; break; }   // timeout (0) or a poll failure: never wait unbounded
         const ssize_t n = ::read(pfd[0], buf, sizeof buf);
         if (n < 0) {
             if (errno == EINTR) continue;
+            failed = true;
             break;
         }
         if (n == 0) break;
+        if (out.size() + (size_t) n > max_bytes) { failed = true; break; }
         out.append(buf, (size_t) n);
     }
     close(pfd[0]);
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    bool reaped = false;
+    if (!failed) {
+        // EOF only means the output ended; the child itself must still end inside the deadline.
+        for (;;) {
+            const pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) { reaped = true; break; }
+            if (w < 0 && errno != EINTR) break;
+            if (remaining_ms() <= 0) { failed = true; break; }
+            poll(nullptr, 0, 5);
+        }
+    }
+    if (failed) {
+        (void) kill(-pid, SIGKILL);   // the group (its own session); harmless when already gone
+        (void) kill(pid, SIGKILL);
+    }
+    if (!reaped)
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    if (failed || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
     return out;
 #endif
 }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -47,9 +48,11 @@ public:
     /// Tokenizes UTF-8 `text` into `out`. Type-4 literals always become their token, type-3 ones only with
     /// `parse_special`; a literal that starts inside a `plain` span is text. At each byte offset of `cuts` (ascending)
     /// pre-tokenizing starts afresh, as if the text on each side were tokenized on its own (an encoder's segments).
-    /// False with `err` if a piece cannot be built from the vocabulary.
+    /// False with `err` if a piece cannot be built from the vocabulary, or if the ids would pass `max_out`
+    /// (a request payload must not expand into unbounded ids; checked as pieces are encoded).
     bool encode(std::string_view text, bool parse_special, const std::vector<Span>& plain,
-                const std::vector<size_t>& cuts, std::vector<int32_t>& out, std::string& err);
+                const std::vector<size_t>& cuts, std::vector<int32_t>& out, std::string& err,
+                size_t max_out = std::numeric_limits<size_t>::max());
 
     /// Encode a short ordinary proposal from immutable byte BPE tables, even while another thread calls encode().
     bool encode_proposal(std::string_view text, std::vector<int32_t>& out) const;
@@ -105,7 +108,7 @@ private:
     int32_t find_merge(int32_t left, int32_t right, uint32_t& rank) const;
     void merge_scan(int32_t* sym, size_t count, std::vector<int32_t>& out) const;
     bool merge_piece(const uint8_t* p, size_t n, std::vector<int32_t>& out, std::string& err);
-    bool encode_plain(std::string_view text, std::vector<int32_t>& out, std::string& err);
+    bool encode_plain(std::string_view text, std::vector<int32_t>& out, std::string& err, size_t max_out);
     void memo_grow();
     static void build_literals(LiteralSet& set, const std::vector<Literal>& all);
 

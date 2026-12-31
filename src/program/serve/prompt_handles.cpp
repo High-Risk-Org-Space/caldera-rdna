@@ -1,6 +1,7 @@
 // src/program/serve/prompt_handles.cpp - prompts held by handle, and what the idle slots hold of them (the slots).
 #include "prefix_anchor.hpp"
 #include "state.hpp"
+#include "basalt/program/request_limits.hpp"
 
 namespace basalt::program::serve {
 
@@ -40,8 +41,14 @@ std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& p
 uint64_t Runtime::hold_prompt(HeldPrompt&& p) {
     std::lock_guard<std::mutex> lk(gent_mu);
     const uint64_t handle = ++gent_seq;
-    while (prompts.size() >= prompts_cap()) prompts.erase(prompts.begin());   // a request that never freed its prompt
     prompts[handle] = std::move(p);
+    // Cap held prompts by count and by held id bytes (a request that never freed its prompt): oldest first.
+    for (;;) {
+        size_t held = 0;
+        for (const auto& [held_handle, held_prompt] : prompts) held += held_prompt.ids.size() * sizeof(int32_t);
+        if (prompts.size() <= 1 || (prompts.size() <= prompts_cap() && held <= kMaxHeldPromptIdBytes)) break;
+        prompts.erase(prompts.begin());
+    }
     return handle;
 }
 
@@ -60,6 +67,11 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
         std::fflush(stdout);
         return;
     }
+    if (v.size() > kMaxRequestTokens) {
+        std::printf("PROMPT ERR bad request: prompt has too many tokens\n");
+        std::fflush(stdout);
+        return;
+    }
     p.ids.assign(v.begin(), v.end());
     const size_t n = p.ids.size();
     const uint64_t handle = hold_prompt(std::move(p));
@@ -68,7 +80,15 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
 }
 
 void Runtime::prompt_command(const std::string& cmd) {
-    const uint64_t handle = std::strtoull(cmd.c_str() + 6, nullptr, 10);
+    uint64_t handle = 0;
+    const size_t handle_at = cmd.rfind("PMATCH ", 0) == 0 ? 7 : 6;   // "PMATCH " / "PFREE "
+    if (!parse_int_strict(std::string_view(cmd).substr(handle_at), handle)) {
+        if (cmd.rfind("PMATCH ", 0) == 0) {
+            std::printf("ERR the held prompt is gone\n");
+            std::fflush(stdout);
+        }
+        return;
+    }
     if (cmd.rfind("PFREE ", 0) == 0) {
         std::lock_guard<std::mutex> lk(gent_mu);
         prompts.erase(handle);

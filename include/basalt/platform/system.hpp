@@ -4,6 +4,7 @@
 // its return value (an empty path, -1, a zero count) rather than the caller testing which OS it is on.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -83,8 +84,13 @@ ThreadWaits threads_in_disk_wait();
 
 /// What a program writes to its standard output, run with `argv` (argv[0] found on PATH) and read to the end. With
 /// `include_stderr` its standard error is mixed in, otherwise it is thrown away. nullopt when the program cannot be
-/// started.
-std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr);
+/// started, ends non-zero or by a signal, writes more than `max_bytes`, or is still running at `timeout_ms`
+/// (it is then stopped, with its process group where the platform has one): a child must not hang the caller
+/// forever, exhaust memory with unbounded output, or look like an empty success when it failed. The defaults
+/// are safety caps, not measured limits: the largest legitimate capture in the tree is an engine `--help` text
+/// (tens of KiB; the other callers read a few bytes), and none of them may legitimately run for half a minute.
+std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr,
+                                          int timeout_ms = 30000, size_t max_bytes = size_t{4} << 20);
 
 /// Current PCIe link generation (1..6) and lane width (>= 1) for `pci_bus_id` (e.g. "0000:03:00.0").
 /// Returns false when unavailable (including on Windows or for integrated devices without a PCIe link).

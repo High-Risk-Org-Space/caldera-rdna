@@ -80,7 +80,12 @@ struct Scan {
         ws();
         const size_t b = i;
         v = 0;
-        while (i < s.size() && s[i] >= '0' && s[i] <= '9') v = v * 10 + (s[i++] - '0');
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            const int64_t d = s[i] - '0';
+            if (v > (INT64_MAX - d) / 10) return false;   // a crafted id must not wrap to a small trusted value
+            v = v * 10 + d;
+            ++i;
+        }
         return i > b;
     }
 };

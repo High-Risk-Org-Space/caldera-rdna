@@ -126,6 +126,12 @@ int run_grammar_guard_test() {
         std::string err;
         CHECK(!vocab_from_pack("[1]", kTypes, 14, {}, bad, err));
         CHECK(!vocab_from_pack(kVocab, "{}", 14, {}, bad, err));
+        // Crafted pack geometry/types are refused before the per-id tables are allocated (phase 4 theme 4):
+        // a vocabulary size past the safety cap, and a token type that would wrap through int8_t to control.
+        // The legitimate 14-entry vocabulary above loads.
+        CHECK(!vocab_from_pack(kVocab, kTypes, size_t{1} << 40, {}, bad, err) && !err.empty());
+        CHECK(!vocab_from_pack(kVocab, "[259]", 14, {}, bad, err) && !err.empty());
+        CHECK(!vocab_from_pack("{\"a\":99999999999999999999999}", "[1]", 14, {}, bad, err) && !err.empty());
     }
 
     const std::string jo = R"({"kind":"json_object"})";

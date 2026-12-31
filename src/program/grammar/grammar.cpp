@@ -11,6 +11,8 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "basalt/log.hpp"
+
 namespace basalt::program::grammar {
 
 namespace {
@@ -22,6 +24,15 @@ constexpr uint32_t kMaxRepetition = 2000;
 constexpr int kMaxGrammarDepth = 256;              // nested groups
 constexpr size_t kMaxGrammarRules = 100000;        // named and generated rules together
 constexpr size_t kMaxGrammarElements = 16777216;   // rule elements after expansion, all rules together
+// Safety caps for lazy trigger patterns (not measured product limits): the patterns in the tree are one tool-form
+// regex of 21 bytes ("<\\|message_model\\|>[^<]") and test patterns under 20 bytes. A crafted pattern must not
+// recurse the pattern parser or std::regex without bound, backtrack catastrophically, or retain and re-search
+// the whole inactive output for every token.
+constexpr size_t kMaxTriggerPatterns = 16;         // patterns (and trigger words) on one state
+constexpr size_t kMaxTriggerPatternBytes = 4096;   // bytes in one pattern or trigger word
+constexpr size_t kMaxTriggerPatternDepth = 64;     // nested groups in one pattern
+constexpr size_t kMaxTriggerTailBytes = 65536;     // inactive output retained/searched for an unbounded pattern
+constexpr size_t kMaxTriggerMaskWork = size_t{32} << 20;   // vocab x search-window bytes in one mask fill
 
 bool is_digit(char c) { return c >= '0' && c <= '9'; }
 bool is_word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || is_digit(c); }
@@ -1081,6 +1092,7 @@ static size_t pattern_max_match_bytes(std::string_view p) {
     struct Parser {
         std::string_view s;
         size_t i = 0;
+        size_t depth = 0;
 
         bool disj(size_t& out) {
             size_t best = 0;
@@ -1173,7 +1185,10 @@ static size_t pattern_max_match_bytes(std::string_view p) {
                     if (i + 1 >= s.size() || s[i + 1] != ':') return false;
                     i += 2;
                 }
-                if (!disj(out)) return false;
+                if (++depth > kMaxTriggerPatternDepth) return false;   // unbounded, never a stack overflow
+                const bool ok = disj(out);
+                --depth;
+                if (!ok) return false;
                 if (i >= s.size() || s[i] != ')') return false;
                 ++i;
                 return true;
@@ -1235,9 +1250,12 @@ struct GrammarState::PatternSet {
     std::vector<size_t> max_bytes;   ///< 0: unbounded; else any match has length <= max_bytes[i]
     bool all_bounded = true;
     size_t max_keep = 0;             ///< max(max_bytes[i] - 1) across bounded patterns
+    std::vector<bool> anchored;      ///< pattern i is wrapped in ^...$ (matched against the whole output)
 
     // Where the grammar starts in `input` for pattern i: the first non-empty capture group, else the match itself.
-    size_t find(size_t i, const std::string& input, size_t lo) const {
+    // `whole_output` is false once the retained tail has been trimmed: an anchored pattern can then no longer
+    // match the whole output within the safety cap, so it does not fire (and ^ never matches a trim point).
+    size_t find(size_t i, const std::string& input, size_t lo, bool whole_output = true) const {
         auto start_of = [lo](const std::smatch& m) {
             for (size_t g = 1; g < m.size(); ++g) {
                 if (m.length(g) > 0) return lo + (size_t) m.position(g);
@@ -1246,16 +1264,104 @@ struct GrammarState::PatternSet {
         };
         const std::string& p = src[i];
         std::smatch m;
-        if (lo == 0 && !p.empty() && p.front() == '^' && p.back() == '$' && std::regex_match(input, m, re[i]))
-            return start_of(m);
+        if (anchored[i]) {
+            if (!whole_output || lo != 0) return std::string::npos;
+            if (std::regex_match(input, m, re[i])) return start_of(m);
+            return std::string::npos;
+        }
         if (std::regex_search(input.cbegin() + (std::ptrdiff_t) lo, input.cend(), m, re[i]))
             return start_of(m);
         return std::string::npos;
     }
 };
 
+namespace {
+
+// Why a trigger pattern is refused before std::regex ever sees it, or nullptr when it may be constructed.
+// std::regex (ECMAScript, backtracking) has no match budget, so the shapes that make it recurse or backtrack
+// without bound are refused here: nesting past the depth cap, a quantified group whose body already carries a
+// quantifier ("(a+)+$"), backreferences, and lookarounds. Ordinary tool-form patterns use none of these.
+const char* trigger_pattern_error(std::string_view p) {
+    if (p.size() > kMaxTriggerPatternBytes) return "trigger pattern too long";
+    struct Frame {
+        bool has_quantifier = false;
+    };
+    std::vector<Frame> groups;
+    bool in_class = false;
+    auto quantifier_at = [&](size_t at) {
+        if (at >= p.size()) return false;
+        const char c = p[at];
+        if (c == '*' || c == '+' || c == '?') return true;
+        if (c != '{') return false;
+        size_t j = at + 1;
+        if (j >= p.size() || p[j] < '0' || p[j] > '9') return false;   // a literal '{'
+        while (j < p.size() && ((p[j] >= '0' && p[j] <= '9') || p[j] == ',')) ++j;
+        return j < p.size() && p[j] == '}';
+    };
+    for (size_t i = 0; i < p.size(); ++i) {
+        const char c = p[i];
+        if (c == '\\') {
+            if (i + 1 >= p.size()) return nullptr;   // std::regex reports the syntax error
+            const char e = p[i + 1];
+            if (!in_class && e >= '1' && e <= '9') return "trigger pattern uses a backreference";
+            if (!in_class && e == 'k') return "trigger pattern uses a backreference";
+            ++i;
+            continue;
+        }
+        if (in_class) {
+            if (c == ']') in_class = false;
+            continue;
+        }
+        if (c == '[') {
+            in_class = true;
+            if (i + 1 < p.size() && p[i + 1] == '^') ++i;
+            if (i + 1 < p.size() && p[i + 1] == ']') ++i;   // a ']' first in a class is literal
+            continue;
+        }
+        if (c == '(') {
+            if (i + 1 < p.size() && p[i + 1] == '?') {
+                if (i + 2 >= p.size() || p[i + 2] != ':') return "trigger pattern uses a lookaround or group flag";
+                i += 2;
+            }
+            groups.push_back({});
+            if (groups.size() > kMaxTriggerPatternDepth) return "trigger pattern nests too deeply";
+            continue;
+        }
+        if (c == ')') {
+            if (groups.empty()) return nullptr;   // std::regex reports the syntax error
+            const Frame frame = groups.back();
+            groups.pop_back();
+            if (quantifier_at(i + 1)) {
+                if (frame.has_quantifier) return "trigger pattern quantifies a group that already quantifies";
+                if (!groups.empty()) groups.back().has_quantifier = true;
+            } else if (frame.has_quantifier && !groups.empty()) {
+                groups.back().has_quantifier = true;
+            }
+            continue;
+        }
+        if (quantifier_at(i) && !groups.empty()) groups.back().has_quantifier = true;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
 bool Triggers::valid(std::string& err) const {
+    if (patterns.size() > kMaxTriggerPatterns || words.size() > kMaxTriggerPatterns) {
+        err = "too many trigger patterns";
+        return false;
+    }
+    for (const std::string& w : words) {
+        if (w.size() > kMaxTriggerPatternBytes) {
+            err = "trigger word too long";
+            return false;
+        }
+    }
     for (const std::string& p : patterns) {
+        if (const char* why = trigger_pattern_error(p)) {
+            err = why;
+            return false;
+        }
         try {
             std::regex re(p);
         } catch (const std::regex_error& e) {
@@ -1271,19 +1377,22 @@ GrammarState::GrammarState(std::shared_ptr<const Grammar> g, Triggers triggers)
     size_t longest = 0;
     for (const std::string& w : triggers_.words) longest = (std::max)(longest, w.size());
     tail_keep_ = longest > 0 ? longest - 1 : 0;
-    if (!triggers_.patterns.empty()) {
+    if (!triggers_.patterns.empty() || !triggers_.words.empty()) {
         std::string err;
         if (!triggers_.valid(err)) throw std::invalid_argument(err);
-        auto set = std::make_shared<PatternSet>();
-        for (const std::string& p : triggers_.patterns) {
-            set->re.emplace_back(p);
-            set->src.push_back(p);
-            const size_t mb = pattern_max_match_bytes(p);
-            set->max_bytes.push_back(mb);
-            if (mb == 0) set->all_bounded = false;
-            else set->max_keep = (std::max)(set->max_keep, mb - 1);
+        if (!triggers_.patterns.empty()) {
+            auto set = std::make_shared<PatternSet>();
+            for (const std::string& p : triggers_.patterns) {
+                set->re.emplace_back(p);
+                set->src.push_back(p);
+                const size_t mb = pattern_max_match_bytes(p);
+                set->max_bytes.push_back(mb);
+                set->anchored.push_back(p.size() >= 2 && p.front() == '^' && p.back() == '$');
+                if (mb == 0) set->all_bounded = false;
+                else set->max_keep = (std::max)(set->max_keep, mb - 1);
+            }
+            patterns_ = std::move(set);
         }
-        patterns_ = std::move(set);
     }
     reset();
 }
@@ -1322,6 +1431,7 @@ void GrammarState::reset() {
     active_ = !triggers_.lazy();
     utf8_ = Utf8{};
     tail_.clear();
+    tail_dropped_ = false;
     pieces_.clear();
     set_id_ = root_set();
 }
@@ -1429,6 +1539,7 @@ bool GrammarState::fire(size_t from, bool by_token, int32_t token_id, std::strin
     utf8_ = u;
     active_ = true;
     tail_.clear();
+    tail_dropped_ = false;
     pieces_.clear();
     if (arena_->set_only_empty(set_id_) && utf8_.n_remain == 0) reset();
     return true;
@@ -1463,8 +1574,11 @@ bool GrammarState::accept(std::string_view bytes, int32_t token_id) {
         pieces_.push_back({token_id, prev_tail, tail_.size()});
         for (size_t i = 0; i < patterns_->src.size(); ++i) {
             const size_t mb = patterns_->max_bytes[i];
-            const size_t lo = mb > 0 && prev_tail >= mb - 1 ? prev_tail - (mb - 1) : 0;
-            size_t p = patterns_->find(i, tail_, lo);
+            // A bounded pattern can only match inside its bound; an unbounded one is searched over the last
+            // kMaxTriggerTailBytes retained bytes, so one token never re-searches the whole output.
+            const size_t window = mb > 0 ? mb - 1 : kMaxTriggerTailBytes;
+            const size_t lo = prev_tail > window ? prev_tail - window : 0;
+            size_t p = patterns_->find(i, tail_, lo, !tail_dropped_);
             if (p != std::string::npos) {
                 from = (std::min)(from, p);
                 break;
@@ -1473,12 +1587,19 @@ bool GrammarState::accept(std::string_view bytes, int32_t token_id) {
     }
     if (from == std::string::npos) {
         if (!patterns_) {
-            if (tail_.size() > tail_keep_) tail_.erase(0, tail_.size() - tail_keep_);
-        } else if (patterns_->all_bounded) {
-            const size_t keep = (std::max)(tail_keep_, patterns_->max_keep);
+            if (tail_.size() > tail_keep_) {
+                tail_.erase(0, tail_.size() - tail_keep_);
+                tail_dropped_ = true;
+            }
+        } else {
+            // Bounded patterns keep only their match bound; unbounded ones keep the safety cap. Either way the
+            // retained tail (and the pieces replayed from it) is bounded, trimmed amortized at twice the keep.
+            const size_t keep = patterns_->all_bounded ? (std::max)(tail_keep_, patterns_->max_keep)
+                                                       : (std::max)(tail_keep_, kMaxTriggerTailBytes);
             if (tail_.size() > keep * 2 + 256) {
                 const size_t drop = tail_.size() - keep;
                 tail_.erase(0, drop);
+                tail_dropped_ = true;
                 size_t first = 0;
                 while (first < pieces_.size() && pieces_[first].end <= drop) ++first;
                 if (first > 0) pieces_.erase(pieces_.begin(), pieces_.begin() + (std::ptrdiff_t) first);
@@ -2059,6 +2180,24 @@ const uint32_t* GrammarState::fill_bitmask_view(const Vocab& vocab, std::vector<
                 scratch[(size_t) t >> 5] &= ~(1u << ((uint32_t) t & 31u));
         }
         if (!patterns_) return scratch.data();
+        // Safety work budget: testing every vocabulary token appends it to the tail and regex-searches, so the
+        // cost is vocabulary x search window. Past the budget the mask allows every token (accept() still
+        // refuses a triggering token that fails the grammar) rather than searching without bound. Legitimate
+        // bounded patterns search a window of their match bound (19 bytes for the tool-form pattern), far
+        // under the budget at any vocabulary in the tree.
+        size_t window = 0;
+        for (size_t i = 0; i < patterns_->src.size(); ++i) {
+            const size_t mb = patterns_->max_bytes[i];
+            window = (std::max)(window, mb > 0 ? mb : kMaxTriggerTailBytes);
+        }
+        window = (std::min)(window, tail_.size() + 64);
+        if (window > 0 && n > kMaxTriggerMaskWork / window) {
+            static std::atomic<bool> warned{false};
+            if (!warned.exchange(true))
+                basalt::log::warn("basalt grammar",
+                                  "trigger mask work past the safety budget; allowing every token this step");
+            return scratch.data();
+        }
         std::string buf = tail_;
         const size_t prev_tail = buf.size();
         for (size_t id = 0; id < n; ++id) {
@@ -2079,8 +2218,9 @@ const uint32_t* GrammarState::fill_bitmask_view(const Vocab& vocab, std::vector<
             }
             for (size_t i = 0; i < patterns_->src.size(); ++i) {
                 const size_t mb = patterns_->max_bytes[i];
-                const size_t lo = mb > 0 && prev_tail >= mb - 1 ? prev_tail - (mb - 1) : 0;
-                const size_t p = patterns_->find(i, buf, lo);
+                const size_t win = mb > 0 ? mb - 1 : kMaxTriggerTailBytes;
+                const size_t lo = prev_tail > win ? prev_tail - win : 0;
+                const size_t p = patterns_->find(i, buf, lo, !tail_dropped_);
                 if (p != std::string::npos) {
                     from = (std::min)(from, p);
                     break;
