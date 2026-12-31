@@ -21,7 +21,11 @@ import struct
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import path_guard  # noqa: E402
 
 # fixed checkpoint commit so every install reads the same tensors; --revision overrides it, and resolve_repo falls
 # back to the current files with a message when the commit is gone
@@ -33,6 +37,8 @@ REPO = HF_ENDPOINT + "/Qwen/Qwen3.8-Flash-Next/resolve/%s/" % REVISION
 PINNED = HF_ENDPOINT + "/Qwen/Qwen3.8-Flash-Next/resolve/%s/" % PINNED_REVISION   # the revision SHA256 covers
 DTYPE_BYTES = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "I64": 8, "I32": 4}
 BAD = 3                                             # `verify`'s exit code: a tensor is missing or corrupt
+MAX_BODY = 64 << 20                                # cap for non-range reads (the index) and shard headers
+ALLOW_UNPINNED = False                              # --allow-unpinned: fall back to main, dropping hash checks
 
 # sha256 of every MTP tensor at PINNED_REVISION: catches a mirror that ignored Range and corrupted installs
 SHA256 = {
@@ -110,7 +116,14 @@ def get(url, start=None, end=None, retries=4):
             with urllib.request.urlopen(req, timeout=120) as r:
                 if start is not None:
                     check_range(r.status, r.headers.get("Content-Range"), start, end)
-                data = r.read()
+                    want = end - start + 1
+                    data = r.read(want + 1)          # never buffer more than was asked for
+                    if len(data) > want:
+                        raise IOError("range read sent more than the %d bytes asked for" % want)
+                else:
+                    data = r.read(MAX_BODY + 1)
+                    if len(data) > MAX_BODY:
+                        raise IOError("response body over the %d-byte cap" % MAX_BODY)
             if start is not None and len(data) != end - start + 1:
                 raise IOError("short range read: %d of %d" % (len(data), end - start + 1))
             return data
@@ -144,17 +157,31 @@ def sha256_of(path):
     return h.hexdigest()
 
 
+def check_endpoint():
+    """HF_ENDPOINT must be https (hash checks are the only integrity left on plain http,
+    and they do not cover an unpinned fetch); localhost mirrors may be http."""
+    u = urllib.parse.urlparse(HF_ENDPOINT)
+    if u.scheme != "https" and u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        sys.exit("HF_ENDPOINT %r is not https; refusing to fetch tensors over it" % HF_ENDPOINT)
+
+
 def resolve_repo():
-    """REPO, or the repository's current files when the pinned revision is gone from it (a 404 on its index)."""
+    """REPO. A 404 on the pinned revision fails closed: falling back to main would drop
+    every SHA256 check, so it needs the explicit --allow-unpinned opt-in."""
     global REPO
+    check_endpoint()
     try:
         req = urllib.request.Request(REPO + "model.safetensors.index.json", method="HEAD",
                                      headers={"User-Agent": "mtp-fetch"})
         urllib.request.urlopen(req, timeout=120).close()
     except urllib.error.HTTPError as e:
         if e.code == 404 and "/resolve/main/" not in REPO:
-            print("the checkpoint's pinned revision %s is gone: reading its current files (main)" % REVISION,
-                  file=sys.stderr)
+            if not ALLOW_UNPINNED:
+                sys.exit("the checkpoint's pinned revision %s is gone (404); refusing to fall back to "
+                         "main without hash verification (pass --allow-unpinned to accept unverified "
+                         "tensors, or --revision to name another revision)" % REVISION)
+            print("WARNING: --allow-unpinned: pinned revision %s is gone; reading main with NO "
+                  "hash verification" % REVISION, file=sys.stderr)
             REPO = REPO.replace("/resolve/%s/" % REVISION, "/resolve/main/")
     except OSError:
         pass                                        # get() retries and reports it
@@ -162,23 +189,52 @@ def resolve_repo():
 
 
 def shard_header(shard):
-    url = REPO + shard
+    url = REPO + path_guard.safe_url_relative(shard)
     n = struct.unpack("<Q", get(url, 0, 7))[0]
+    if not 0 < n <= MAX_BODY:
+        raise IOError("%s: safetensors header length %d is not sane" % (shard, n))
     header = json.loads(get(url, 8, 8 + n - 1))
+    if not isinstance(header, dict):
+        raise IOError("%s: safetensors header is not a JSON object" % shard)
     return 8 + n, header
+
+
+def check_row(r):
+    """A tensor row (from the remote index/header, or a cached inventory): safe name and
+    shard, known dtype, and byte count exactly shape x dtype size."""
+    path_guard.safe_tensor_name(r["name"])
+    path_guard.safe_url_relative(r["shard"])
+    if r["dtype"] not in DTYPE_BYTES:
+        raise IOError("%s: unknown dtype %r" % (r["name"], r["dtype"]))
+    shape = r["shape"]
+    if not isinstance(shape, list) or any(not isinstance(d, int) or isinstance(d, bool) or d < 0 for d in shape):
+        raise IOError("%s: bad shape %r" % (r["name"], shape))
+    elems = 1
+    for d in shape:
+        elems *= d
+    if r["bytes"] != elems * DTYPE_BYTES[r["dtype"]] or r["bytes"] < 0:
+        raise IOError("%s: %d bytes does not match shape %s of %s" % (r["name"], r["bytes"], shape, r["dtype"]))
+    if r["end"] - r["start"] + 1 != r["bytes"] or r["start"] < 0:
+        raise IOError("%s: bad byte range %d..%d for %d bytes" % (r["name"], r["start"], r["end"], r["bytes"]))
+    return r
 
 
 def inventory(out):
     index = json.loads(get(REPO + "model.safetensors.index.json"))["weight_map"]
-    mtp = {k: v for k, v in index.items() if k.startswith("mtp.")}
+    mtp = {}
+    for k, v in index.items():
+        if k.startswith("mtp."):
+            path_guard.safe_tensor_name(k)       # becomes a local filename under tensors/
+            path_guard.safe_url_relative(v)      # becomes part of the fetched URL
+            mtp[k] = v
     rows, total = [], 0
     for shard in sorted(set(mtp.values())):
         base, header = shard_header(shard)
         for name, meta in header.items():
             if name in mtp and mtp[name] == shard:
                 a, b = meta["data_offsets"]
-                rows.append(dict(name=name, shard=shard, dtype=meta["dtype"], shape=meta["shape"],
-                                 start=base + a, end=base + b - 1, bytes=b - a))
+                rows.append(check_row(dict(name=name, shard=shard, dtype=meta["dtype"], shape=meta["shape"],
+                                           start=base + a, end=base + b - 1, bytes=b - a)))
                 total += b - a
     missing = sorted(set(mtp) - set(r["name"] for r in rows))
     if missing:
@@ -222,15 +278,16 @@ def fetch(out, only):
                 row_names = {r["name"] for r in rows}
                 for entry in old:
                     if isinstance(entry, dict) and entry.get("name") in row_names and isinstance(entry.get("file"), str):
-                        if os.path.isfile(os.path.join(out, entry["file"])):
+                        if os.path.isfile(path_guard.contained_path(out, entry["file"])):
                             existing[entry["name"]] = entry
         except (OSError, ValueError):
             existing = {}
     chunk = 64 << 20
     for r in rows:
+        check_row(r)                                # a cached inventory is untrusted too
         if only and only not in r["name"]:
             continue
-        path = os.path.join(tdir, r["name"] + ".bin")
+        path = str(path_guard.contained_path(tdir, r["name"] + ".bin"))
         want = SHA256.get(r["name"]) if pinned() else None
         if os.path.exists(path) and not same and (
                 want is None or os.path.getsize(path) != r["bytes"] or sha256_of(path) != want):
@@ -263,36 +320,24 @@ def fetch(out, only):
         json.dump(manifest, f, indent=1)
 
 
-def verify(out):
-    """Names of fetched tensors that are missing or wrong against SHA256 ([] if right or nothing to check).
-    Verdicts are cached in tensors/verified.json by size and mtime."""
+def verify_status(out):
+    """(state, bad): state is "ok", "bad", or "nothing-checked" (unpinned revision or no
+    tensors directory -- automation must not read that as verified). Every file is hashed;
+    a size/mtime stamp is not evidence, since both can be restored after corruption."""
     tdir = os.path.join(out, "tensors")
     if not pinned() or not os.path.isdir(tdir):
-        return []
-    stamp_path = os.path.join(tdir, "verified.json")
-    try:
-        with open(stamp_path, encoding="utf-8") as f:
-            stamps = json.load(f)
-    except (OSError, ValueError):
-        stamps = {}
-    bad, good = [], {}
+        return "nothing-checked", []
+    bad = []
     for name, want in sorted(SHA256.items()):
-        path = os.path.join(tdir, name + ".bin")
-        if not os.path.exists(path):
+        path = str(path_guard.contained_path(tdir, name + ".bin"))
+        if not os.path.isfile(path) or sha256_of(path) != want:
             bad.append(name)
-            continue
-        st = os.stat(path)
-        key = [st.st_size, st.st_mtime_ns, want]
-        if stamps.get(name) != key and sha256_of(path) != want:
-            bad.append(name)
-            continue
-        good[name] = key
-    try:
-        with open(stamp_path, "w", encoding="utf-8") as f:
-            json.dump(good, f, indent=1)
-    except OSError:
-        pass
-    return bad
+    return ("bad" if bad else "ok"), bad
+
+
+def verify(out):
+    """Names of fetched tensors that are missing or wrong against SHA256."""
+    return verify_status(out)[1]
 
 
 def main():
@@ -302,16 +347,22 @@ def main():
     ap.add_argument("--only")
     ap.add_argument("--revision", help="read this revision of the checkpoint instead of the pinned one (e.g. main); "
                                        "its tensors are not hash-checked")
+    ap.add_argument("--allow-unpinned", action="store_true",
+                    help="if the pinned revision 404s, fall back to main with NO hash verification")
     a = ap.parse_args()
+    global REVISION, REPO, ALLOW_UNPINNED
+    ALLOW_UNPINNED = a.allow_unpinned
     if a.revision:
-        global REVISION, REPO
         REVISION = a.revision
         REPO = REPO.replace("/resolve/%s/" % PINNED_REVISION, "/resolve/%s/" % a.revision)
+        print("WARNING: --revision %s: tensors are not hash-checked" % a.revision, file=sys.stderr)
     if a.cmd == "verify":                           # offline
-        bad = verify(a.out)
+        state, bad = verify_status(a.out)
         for name in bad:
             print("MTP tensor missing or corrupt: %s" % name, file=sys.stderr)
-        sys.exit(BAD if bad else 0)
+        if state == "nothing-checked":
+            print("nothing checked: %s is not the pinned revision's tensors" % a.out, file=sys.stderr)
+        sys.exit(0 if state == "ok" else BAD)
     resolve_repo()
     inventory(a.out) if a.cmd == "inventory" else fetch(a.out, a.only)
 

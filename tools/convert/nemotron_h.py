@@ -17,6 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 
@@ -111,7 +112,8 @@ def map_hf_tensor_name(hf_name: str) -> str | None:
 
 
 def _load_hf_tensors(ckpt_dir: pathlib.Path):
-    shards = sorted(ckpt_dir.glob("*.safetensors"))
+    shards = [path_guard.check_contained(ckpt_dir, p, S.ConvertError)
+              for p in sorted(ckpt_dir.glob("*.safetensors"))]
     if not shards:
         raise S.ConvertError(f"no .safetensors files in {ckpt_dir}")
     index = {}

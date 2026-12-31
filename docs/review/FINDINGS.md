@@ -83,6 +83,31 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias
    offset shifting silently corrupting whole packs.
+   Status 2026-12-31 (phase 3 stage 3): fixed, 9/9 in-scope findings
+   (batch2 convert-a F-01/F-02/F-04/F-05/F-06/F-07/F-09, convert-b
+   B-01/B-03). One shared containment helper
+   (`tools/convert/path_guard.py`: rejects absolute/Windows-drive/UNC/
+   backslash/`..` names and symlink escapes, re-validated before unlink)
+   applied at every converter entry point that joins checkpoint-controlled
+   names -- weight_map loaders (deepseek41 incl. stream-delete, glm5next,
+   flux, kokoro, qwen3_tts, llama_qwen3, qwen3_moe, zimage,
+   verify_museglimmer_stq, qwen4_expert_stats), MTP manifest files/names,
+   dspark undo deletion, and glob-discovered shards (symlink escape).
+   trust_remote_code is off by default behind `--trust-remote-code` with a
+   warning; mtp_fetch fails closed on pinned-revision 404 (fallback only
+   via `--allow-unpinned`, https endpoint required off localhost), bounds
+   response reads, validates remote tensor/shard names and shape-vs-bytes,
+   and verify hashes unconditionally with a distinct nothing-checked exit;
+   duplicate mapped tensor names refuse in zimage/llama_qwen3/qwen3_moe
+   instead of shifting offsets. Related audits: no pickle/torch.load or
+   archive extraction in tools/convert (0 sites); the one np.load now
+   passes allow_pickle=False explicitly. Proof:
+   `tools/convert/test_converter_integrity.py` + `test_mtp_fetch.py` in CI
+   (crafted `../victim` rejected and not deleted, legitimate fixtures
+   convert). Exempt/residual: operator-supplied `--out` paths (operator's
+   own choice), symlink-swap TOCTOU between check and use,
+   tools/quality_suite trust_remote_code (not a converter; qwen4 tokenizer
+   is checkpoint code there).
 8. **Test execution gaps.** Assertion quality is high where tests run; the
    risk is tests not running: dead web suites, silent-skip-as-pass, orphan
    files, CUDA-only registration, real-pack gating, golden fixtures with no
@@ -170,6 +195,8 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    `ngram_rows` no longer divides by a zero vocab. Proof limits: cpu tests only; no AMD GPU runtime proof.
 6. GBNF parser recursion/expansion DoS from request grammar. Status 2026-12-29: fixed in PR #10 (https://github.com/High-Risk-Org-Space/caldera-rdna/pull/10) — request GBNF capped at 64 KiB, 256 nested groups, 4096 rules and an estimated 1,048,576 expanded rule elements (`serve/api/grammar.py` `check_gbnf`, regression test `serve/tests/test_gbnf_bounds.py`); native parser backstop caps (256 depth, 100,000 rules, 16,777,216 elements, repetition charged the elements copied) with cases in `tests/program/grammar_test.cpp`; native compile/run proof landed with test wiring (item 10, PR #11: `grammar_tests` built and passed in the HIP CI job).
 7. weight_map traversal + delete; trust_remote_code in converters.
+   Status 2026-12-31 (phase 3 stage 3): fixed -- see theme 7 above for the
+   9/9 denominator, proof tests, and exempt/residual items.
 8. deepseek41 KV restore OOB device write from oversized parked conversation.
 9. Kernel arch-dispatch caching across mixed gfx11+gfx12 devices; unguarded
    device index into [64] arrays; expert ids as unchecked smem atomic indices.

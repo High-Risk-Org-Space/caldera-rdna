@@ -157,18 +157,47 @@ class Ranges(FetchCase):
         self.assertEqual(fetched, [("model-2.safetensors",) + Mirror.span("model-2.safetensors", "mtp.b")],
                          "mtp.a was right and is kept; mtp.b is fetched whole")
 
-    def test_verify_keeps_its_verdict_and_skips_other_revisions(self):
+    def test_verify_hashes_every_time_and_nothing_checked_is_distinct(self):
+        # F-07: a size/mtime stamp must not stand in for hashing, and
+        # "nothing checked" must not read as verified.
         self.fetch(Mirror())
-        self.assertEqual(M.verify(str(self.out)), [])
-        stamps = json.loads((self.out / "tensors" / "verified.json").read_text(encoding="utf-8"))
-        self.assertEqual(sorted(stamps), ["mtp.a", "mtp.b"])
-        with mock.patch.object(M, "sha256_of", side_effect=AssertionError("hashed an unchanged file")):
-            self.assertEqual(M.verify(str(self.out)), [])
-        with mock.patch.object(M, "REPO", "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/"):
-            (self.out / "tensors" / "mtp.a.bin").write_bytes(b"x")
-            self.assertEqual(M.verify(str(self.out)), [])          # --revision: other hashes
+        self.assertEqual(M.verify_status(str(self.out)), ("ok", []))
+        victim = self.out / "tensors" / "mtp.a.bin"
+        st = victim.stat()
+        corrupted = bytearray(victim.read_bytes()); corrupted[0] ^= 0xFF
+        victim.write_bytes(bytes(corrupted))                       # same size...
+        os.utime(victim, ns=(st.st_atime_ns, st.st_mtime_ns))      # ...and same mtime
         self.assertEqual(M.verify(str(self.out)), ["mtp.a"])
-        self.assertEqual(M.verify(str(self.out / "nothing")), [])
+        with mock.patch.object(M, "REPO", "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main/"):
+            self.assertEqual(M.verify_status(str(self.out)), ("nothing-checked", []))
+        self.assertEqual(M.verify_status(str(self.out / "nothing")), ("nothing-checked", []))
+
+    def test_pinned_404_fails_closed_without_allow_unpinned(self):
+        # F-05: falling back to main drops every hash check.
+        import urllib.error
+        def gone(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "gone", {}, None)
+        with mock.patch.object(M.urllib.request, "urlopen", gone):
+            with self.assertRaises(SystemExit):
+                M.resolve_repo()
+            self.assertEqual(M.REPO, M.PINNED)
+            with mock.patch.object(M, "ALLOW_UNPINNED", True), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                M.resolve_repo()
+            self.assertIn("/resolve/main/", M.REPO)
+            self.assertIn("NO hash verification", err.getvalue())
+
+    def test_remote_names_and_shards_cannot_escape(self):
+        # F-04: tensor names become local filenames, shard names become URLs.
+        for name in ("mtp/../escape", "mtp/../../x", "mtp/a b", "mtp/a\nb"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                M.path_guard.safe_tensor_name(name)
+        for shard in ("../../etc/passwd", "/abs.safetensors", "C:\\x", "a/../../b", "x?y=1"):
+            with self.subTest(shard=shard), self.assertRaises(ValueError):
+                M.path_guard.safe_url_relative(shard)
+        with self.assertRaises(IOError):       # bytes != shape x dtype size
+            M.check_row(dict(name="mtp.a", shard="m.safetensors", dtype="BF16",
+                             shape=[10], start=0, end=3, bytes=4))
 
     def test_only_preserves_existing_manifest_entries(self):
         mirror = Mirror()

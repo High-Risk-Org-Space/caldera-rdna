@@ -35,6 +35,7 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import path_guard  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -521,7 +522,8 @@ class Dflash2:
             raise S.ConvertError(f"{self.dir}: expected conv_kernel_size 2 and selector_softcap_mode 'after_correction'")
         if int(dc["mask_token_id"]) < 0 or int(dc["mask_token_id"]) >= self.n_vocab:
             raise S.ConvertError(f"{self.dir}: mask_token_id {dc['mask_token_id']} outside unpadded vocabulary {self.n_vocab}")
-        self.files = sorted(self.dir.glob("*.safetensors"))
+        self.files = [path_guard.check_contained(self.dir, p, S.ConvertError)
+                      for p in sorted(self.dir.glob("*.safetensors"))]
         if not self.files:
             raise S.ConvertError(f"{self.dir}: no safetensors files")
         self.t: dict[str, tuple] = {}

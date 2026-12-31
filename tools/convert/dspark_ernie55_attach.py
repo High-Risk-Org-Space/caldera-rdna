@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import checkpoint_ernie55 as E  # noqa: E402
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 from model_file import TENSOR_ALIGN, ModelFile, append_section, undo_append  # noqa: E402
 
 SECTION = "dspark"
@@ -533,7 +534,7 @@ def attach_dspark(checkpoint_dir: str | pathlib.Path, pack_path: str | pathlib.P
     if owned_undo:
         if os.path.isdir(actual_undo):
             for fn in os.listdir(actual_undo):
-                os.remove(os.path.join(actual_undo, fn))
+                path_guard.guarded_unlink(actual_undo, fn)
             os.rmdir(actual_undo)
         if work_dir.exists():
             work_dir.rmdir()

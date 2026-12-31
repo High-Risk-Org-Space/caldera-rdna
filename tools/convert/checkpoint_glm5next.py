@@ -22,6 +22,7 @@ for _p in (str(HERE.parent), str(HERE)):
         sys.path.insert(0, _p)
 
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 from checkpoint import _expert_job, bounded_imap  # noqa: E402
 from model_file import ModelFile  # noqa: E402
 
@@ -40,7 +41,7 @@ def _index_safetensors(ck_dir: pathlib.Path, needed_shards: set[str]) -> dict[st
     """Read only the JSON header of each needed safetensors shard -> {name: (path, abs_data_offset, dtype, shape)}."""
     out: dict[str, tuple[pathlib.Path, int, str, tuple[int, ...]]] = {}
     for fname in sorted(needed_shards):
-        p = ck_dir / fname
+        p = path_guard.contained_path(ck_dir, fname, S.ConvertError)
         if not p.is_file():
             raise S.ConvertError(f"missing checkpoint shard: {p}")
         with open(p, "rb") as f:

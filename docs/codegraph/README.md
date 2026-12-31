@@ -26,13 +26,13 @@ files.
 | cuda | 283 | 5504 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
-| python | 356 | 6796 |
+| python | 358 | 6829 |
 | shell | 7 | 11 |
 
-Total: 2071 source files, 25412 function
-definitions. Call edges: 37064 resolved to one definition,
-52036 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56612 external/unresolved
+Total: 2073 source files, 25445 function
+definitions. Call edges: 37144 resolved to one definition,
+52074 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56714 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -63,7 +63,7 @@ in `ANALYSIS.md`.
 | `serve/tests` | 3293 | 133 | 0 |
 | `engine/models/qwen4exp` | 3241 | 285 | 545 |
 | `engine/kernels` | 2267 | 127 | 356 |
-| `tools/convert` | 1459 | 76 | 1 |
+| `tools/convert` | 1492 | 78 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1148 | 150 | 15 |
 | `engine/core` | 1114 | 81 | 4 |
