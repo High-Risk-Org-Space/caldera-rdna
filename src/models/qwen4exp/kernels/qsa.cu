@@ -684,7 +684,7 @@ void qsa_attend_step(const float* q, const uint16_t* k_scratch, const uint16_t* 
             std::exit(1);
         }
         const cudaError_t e =
-            BASALT_GPU_CHECK(cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
+            cudaFuncSetAttribute(qsa_attend_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
         if (e != cudaSuccess) {
             basalt::log::error("basalt", "qsa: qsa_attend: shared opt-in: %s", cudaGetErrorString(e));
             std::exit(1);
