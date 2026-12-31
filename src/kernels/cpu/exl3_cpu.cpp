@@ -171,6 +171,10 @@ void exl3_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* 
 }
 
 void exl3_prep(Exl3Isa isa, const float* x, const uint8_t* suh_f16, int n, Exl3Act& a) {
+    if (!exl3_isa_ok(isa) || !exl3_prep_shape_ok(n)) {
+        basalt::log::error("basalt", "exl3_prep: isa %d, n %d are not supported", (int) isa, n);
+        std::abort();
+    }
     if (isa != Exl3Isa::scalar) {
         exl3_detail::prep_avx2(x, suh_f16, n, a);
         return;
@@ -206,6 +210,10 @@ void exl3_prep(Exl3Isa isa, const float* x, const uint8_t* suh_f16, int n, Exl3A
 }
 
 void stq_prep(Exl3Isa isa, const float* x, const uint8_t* suh_f16, int n, Exl3Act& a) {
+    if (!exl3_isa_ok(isa) || !exl3_prep_shape_ok(n)) {
+        basalt::log::error("basalt", "stq_prep: isa %d, n %d are not supported", (int) isa, n);
+        std::abort();
+    }
     if (isa != Exl3Isa::scalar) {
         exl3_detail::prep_stq_avx2(x, suh_f16, n, a);
         return;
@@ -227,6 +235,10 @@ void stq_prep(Exl3Isa isa, const float* x, const uint8_t* suh_f16, int n, Exl3Ac
 }
 
 void exl3_finish(Exl3Isa isa, float* v, const uint8_t* svh_f16, int r0, int r1) {
+    if (!exl3_isa_ok(isa) || !exl3_finish_shape_ok(r0, r1)) {
+        basalt::log::error("basalt", "exl3_finish: isa %d, rows [%d, %d) are not supported", (int) isa, r0, r1);
+        std::abort();
+    }
     if (isa != Exl3Isa::scalar) {
         exl3_detail::finish_avx2(v, svh_f16, r0, r1);
         return;
@@ -239,7 +251,7 @@ void exl3_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act*
                int r0, int r1) {
     const int k2 = exl3_k2(type);
     // caller bugs: a type or an ISA this CPU does not have, or a shape the kernels do not take
-    if (k2 == 0 || !exl3_isa_ok(isa) || nt > kExl3MaxTokens || n_in > kExl3MaxN || n_in % kExl3Had || (r0 | r1) % 16) {
+    if (k2 == 0 || !exl3_isa_ok(isa) || !exl3_rows_shape_ok(nt, n_in, r0, r1)) {
         basalt::log::error("basalt", "exl3_rows: type %d, isa %d, %d tokens, n_in %d, rows [%d, %d) are not supported", type,
                            (int) isa, nt, n_in, r0, r1);
         std::abort();
@@ -261,6 +273,16 @@ Scratch& scratch() {
 }
 int up16(int r) { return (r + 15) / 16 * 16; }
 int up128(int r) { return (r + kExl3Had - 1) / kExl3Had * kExl3Had; }
+
+// A wrapper range must name rows of the matrix: negative, inverted, or past
+// the row count (after the documented block rounding) is a caller bug, not a
+// silent skip/clamp (review kernels-a F7).
+void check_wrapper_range(const char* what, int nt, int r0, int r1, int rows, int block) {
+    if (!exl3_wrapper_range_ok(nt, r0, r1, rows, block)) {
+        basalt::log::error("basalt", "%s: %d tokens, rows [%d, %d) of %d are not supported", what, nt, r0, r1, rows);
+        std::abort();
+    }
+}
 
 // one group of at most kExl3MaxTokens tokens, rows [r0, r1) already rounded
 void gu_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt, float* const* ff,
@@ -304,6 +326,7 @@ void down_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const floa
 
 void exl3_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
                   float* const* ff, int r0, int r1) {
+    check_wrapper_range("exl3_gu_rows", nt, r0, r1, (int) f.n_ff, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;
@@ -313,6 +336,7 @@ void exl3_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const fl
 
 void exl3_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
                       float* const* g_out, float* const* u_out, int r0, int r1) {
+    check_wrapper_range("exl3_gu_rows_raw", nt, r0, r1, (int) f.n_ff, 16);
     r0 = up16(r0);
     r1 = up16(r1);
     if (r0 >= r1) return;
@@ -335,6 +359,7 @@ void exl3_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, cons
 
 void exl3_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* g_act,
                           const Exl3Act* const* u_act, int nt, float* const* g_out, float* const* u_out, int r0, int r1) {
+    check_wrapper_range("exl3_gu_rows_prepped", nt, r0, r1, (int) f.n_ff, 16);
     r0 = up16(r0);
     r1 = up16(r1);
     if (r0 >= r1) return;
@@ -348,6 +373,7 @@ void exl3_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, 
 
 void exl3_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,
                             float* const* out, int r0, int r1) {
+    check_wrapper_range("exl3_down_rows_prepped", nt, r0, r1, (int) f.n_embd, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;
@@ -362,6 +388,10 @@ void exl3_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob
 
 void exl3_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, int nt,
                            float* const* g_buf, float* const* u_buf, float* const* ff) {
+    if (nt < 0) {
+        basalt::log::error("basalt", "exl3_gu_finish_swiglu: %d tokens are not supported", nt);
+        std::abort();
+    }
     const int ne = (int) f.n_embd, nf = (int) f.n_ff;
     const uint8_t* vec = blob + f.bytes - f.tail;
     const uint8_t* svh_g = vec + 2 * ne;
@@ -376,6 +406,7 @@ void exl3_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob,
 
 void exl3_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
                     float* const* out, int r0, int r1) {
+    check_wrapper_range("exl3_down_rows", nt, r0, r1, (int) f.n_embd, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;

@@ -201,8 +201,7 @@ void stq_dequant_inner(int type, const uint8_t* w, int n_in, int n_out, float* o
 void stq_rows(Exl3Isa isa, int type, const uint8_t* w, int n_in, const Exl3Act* const* a, int nt, float* const* out,
               int r0, int r1) {
     const int n = stq_pair_n(type);
-    if (n == 0 || !exl3_isa_ok(isa) || nt < 1 || nt > kExl3MaxTokens || n_in > kExl3MaxN || n_in % kExl3Had ||
-        (r0 | r1) % 16) {
+    if (n == 0 || !exl3_isa_ok(isa) || !exl3_rows_shape_ok(nt, n_in, r0, r1)) {
         basalt::log::error("basalt", "stq_rows: type %d, isa %d, %d tokens, n_in %d, rows [%d, %d) are not supported", type,
                            (int) isa, nt, n_in, r0, r1);
         std::abort();
@@ -269,8 +268,20 @@ void down_group(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const floa
 
 }  // namespace
 
+
+namespace {
+// Same wrapper-range rule as exl3_cpu.cpp (review kernels-a F7).
+void check_wrapper_range(const char* what, int nt, int r0, int r1, int rows, int block) {
+    if (!exl3_wrapper_range_ok(nt, r0, r1, rows, block)) {
+        basalt::log::error("basalt", "%s: %d tokens, rows [%d, %d) of %d are not supported", what, nt, r0, r1, rows);
+        std::abort();
+    }
+}
+}  // namespace
+
 void stq_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
                  float* const* ff, int r0, int r1) {
+    check_wrapper_range("stq_gu_rows", nt, r0, r1, (int) f.n_ff, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;
@@ -280,6 +291,7 @@ void stq_gu_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const flo
 
 void stq_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* x, int nt,
                      float* const* g_out, float* const* u_out, int r0, int r1) {
+    check_wrapper_range("stq_gu_rows_raw", nt, r0, r1, (int) f.n_ff, 16);
     r0 = up16(r0);
     r1 = up16(r1);
     if (r0 >= r1) return;
@@ -302,6 +314,7 @@ void stq_gu_rows_raw(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const
 
 void stq_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* g_act,
                          const Exl3Act* const* u_act, int nt, float* const* g_out, float* const* u_out, int r0, int r1) {
+    check_wrapper_range("stq_gu_rows_prepped", nt, r0, r1, (int) f.n_ff, 16);
     // Pair-major PAIR1 tiles group two 16-row output bands; align pool slices to 32 rows when n_ff permits so
     // every slice keeps 100% band pairing in stq_pair_avx2.
     if (f.n_ff % 32 == 0) {
@@ -322,6 +335,7 @@ void stq_gu_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, c
 
 void stq_down_rows_prepped(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const Exl3Act* const* d_act, int nt,
                            float* const* out, int r0, int r1) {
+    check_wrapper_range("stq_down_rows_prepped", nt, r0, r1, (int) f.n_embd, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;
@@ -350,6 +364,7 @@ void stq_gu_finish_swiglu(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, 
 
 void stq_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const float* const* h, int nt,
                    float* const* out, int r0, int r1) {
+    check_wrapper_range("stq_down_rows", nt, r0, r1, (int) f.n_embd, kExl3Had);
     r0 = up128(r0);
     r1 = up128(r1);
     if (r0 >= r1) return;

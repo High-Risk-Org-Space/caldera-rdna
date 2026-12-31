@@ -29,6 +29,28 @@ inline constexpr float kExl3KBias = -10.3828125f;                 ///< fp16 0xc9
 inline constexpr float kExl3Offset = -0.0018157958984375f;        ///< 1534 k_inv + k_bias, exact
 inline constexpr float kExl3MinAmax = 0x1p-100f;                  ///< a block below it is exact zeros (the GPU's rule)
 
+/// The shape every EXL3/STQ CPU entry point requires (review kernels-a F7):
+/// entry points abort on a shape this rejects instead of silently truncating
+/// a tail, skipping rows, or indexing fixed arrays out of bounds. The wrapper
+/// row-rounding (128/16-row blocks that start in [r0, r1)) is the documented
+/// contract in the declarations below; ranges outside the matrix are not.
+inline bool exl3_rows_shape_ok(int nt, int n_in, int r0, int r1) noexcept {
+    return nt >= 1 && nt <= kExl3MaxTokens && n_in > 0 && n_in <= kExl3MaxN && n_in % kExl3Had == 0 && r0 >= 0 &&
+           r1 >= r0 && (r0 | r1) % 16 == 0;
+}
+/// Prep/finish width: whole Hadamard blocks inside the fixed activation arrays.
+inline bool exl3_prep_shape_ok(int n) noexcept { return n > 0 && n <= kExl3MaxN && n % kExl3Had == 0; }
+inline bool exl3_finish_shape_ok(int r0, int r1) noexcept {
+    return r0 >= 0 && r1 >= r0 && r0 % kExl3Had == 0 && r1 % kExl3Had == 0;
+}
+/// A wrapper range [r0, r1) of a `rows`-row matrix, rounded up to `block`-row
+/// blocks: negative/inverted/past-the-matrix ranges are caller bugs.
+inline bool exl3_wrapper_range_ok(int nt, int r0, int r1, int rows, int block) noexcept {
+    if (nt < 0 || r0 < 0 || r1 < r0 || r1 > rows || block <= 0) return false;
+    const int rounded = (r1 + block - 1) / block * block;
+    return rounded <= rows;
+}
+
 /// Types kExl3TypeBase + 2 K for K = 1 .. 8 and 1.5 / 2.5 / 3.5.
 inline bool exl3_supported(int type) noexcept {
     if (type < kExl3TypeBase + 2 || type > kExl3TypeBase + 16) return false;   // before the subtraction: no overflow

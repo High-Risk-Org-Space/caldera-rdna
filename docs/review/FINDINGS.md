@@ -68,6 +68,32 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 3. **Silent fallbacks.** Unsupported shapes/types/arches no-op or truncate
    instead of erroring (kernels, dense, diffusion, converters dropping
    unmapped tensors, unknown GGUF arch converted as qwen4exp).
+   Status 2026-12-31 (phase 4 theme 1): the 13 Highs in this theme are
+   closed (ledger: `docs/review/HIGHS-LEDGER.md`, which enumerates all 89
+   Highs: 29 closed before phase 4, 60 open at its start, 47 after theme 1).
+   OnDevice throws instead of proceeding on the wrong device; VMM unmap
+   reports release failure and current_device no longer defaults to 0;
+   ElasticArray's flat fallback is documented and visible via plain()
+   (ensure past capacity already errored); ZImage packs require every
+   forward tensor at its exact size (optional tensors exact when present)
+   and n_heads=0 is rejected instead of dividing by zero; dense batch
+   attention adds q/k/v biases, the std batch path dispatches GDN layers to
+   the GDN path, and tree-verify windows on a layer split are refused
+   instead of dropping the tree on peer cards; FP8 launchers refuse shapes
+   their tiles do not divide (dispatch routes rows%128 to 64-row schedules;
+   split-K with null partials aborts, closing kernels-a F3 with it); EXL3/STQ
+   CPU entries share shape predicates and abort on negative/oversized/
+   tail shapes and out-of-matrix wrapper ranges (block rounding stays the
+   documented contract); moe_tile's smem opt-in/occupancy cache is keyed by
+   (kernel, device); PeerShare validates dims/devices/experts/token ids and
+   open-state; moe_fp4 run_experts/run_batch enforce their header contracts
+   in both backend twins; copy_logits bounds/null/copy-result agree across
+   deepseek41/hy4flash/inkling2; nemotron_h plan() refuses until its forward
+   is wired. Proof: cpu-labelled `silent_fallback_test` (shape predicates,
+   EXL3 abort in a child, PeerShare/OnDevice refusal, synthetic ZImage packs
+   legitimate/missing/truncated/n_heads=0) executing in HIP CI. No AMD GPU
+   in CI: the dense/FP8/moe_tile/moe_fp4/PeerShare device paths are
+   compile-proven only; 9060 XT commands in docs/testing-amd.md.
 4. **HIP/RDNA divergence.** Wave32 assumed everywhere without compile-time
    assert; cooperative-launch fallback can deadlock; fake CUDART_VERSION
    disables batched memcpy and breaks peer-copy verification on HIP;

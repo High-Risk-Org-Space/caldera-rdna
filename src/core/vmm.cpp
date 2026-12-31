@@ -59,9 +59,15 @@ hipError_t set_rw_access(uint8_t* va, uint64_t bytes, int dev) {
     return r;
 }
 
+// -1 when the query fails (review engine-core 14): callers pass it to device
+// properties/allocation, where -1 fails loudly, instead of silently targeting
+// device 0. supported()/granularity() turn that failure into "no VMM".
 int current_device() {
-    int dev = 0;
-    BASALT_GPU_CHECK_QUIET(hipGetDevice(&dev));
+    int dev = -1;
+    if (hipGetDevice(&dev) != hipSuccess) {
+        (void) hipGetLastError();
+        return -1;
+    }
     return dev;
 }
 
@@ -173,8 +179,11 @@ bool unmap(uint8_t* va, uint64_t bytes, unsigned long long handle) {
     }
     const hipError_t rr = hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(static_cast<uintptr_t>(handle)));
     if (rr != hipSuccess) {
+        // The physical allocation leaked; report failure so the caller marks
+        // the range unusable instead of believing the memory came back.
         basalt::log::warn("basalt memory", "hipMemRelease failed: %s (%d) after unmapping %llu B", hipGetErrorString(rr),
                           (int) rr, (unsigned long long) bytes);
+        return false;
     }
     return true;
 }
@@ -485,6 +494,7 @@ bool unmap(uint8_t* va, uint64_t bytes, unsigned long long handle) {
     if (rr != CUDA_SUCCESS) {
         basalt::log::warn("basalt memory", "cuMemRelease failed: %s (%d) after unmapping %llu B", error_name(rr),
                           (int) rr, (unsigned long long) bytes);
+        return false;   // leaked physical allocation: not a successful unmap (engine-core 14)
     }
     return true;
 }

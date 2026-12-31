@@ -118,7 +118,18 @@ struct Group {
     int32_t *toh = nullptr, *rel = nullptr; ///< kMaxExperts + 1 entries each
     int n_embd = 0, ff = 0;                 ///< the expert's input and intermediate widths (the caller's)
 };
+/// The header contract run_experts enforces (review kernels-b F07): the run
+/// fits the group and the fixed blob array, and bounds are non-negative and
+/// non-decreasing (a negative or shrinking bound used to become a grid size
+/// or a silently empty run).
+inline bool group_run_ok(const Group& g, int i0, int n) {
+    if (!g.bounds_host || i0 < 0 || n < 1 || n > kMaxExperts || i0 + n > g.n) return false;
+    for (int i = 0; i < n; ++i)
+        if (g.bounds_host[i0 + i] < 0 || g.bounds_host[i0 + i + 1] < g.bounds_host[i0 + i]) return false;
+    return true;
+}
 /// Runs consecutive experts [i0, i0 + n) of the group (n >= 1): rows of `bounds_host` rows [i0, i0 + n].
+/// Aborts on a contract violation (group_run_ok) instead of truncating.
 void run_experts(const Group& g, int i0, int n, void* stream);
 /// How many experts from i0 form the next run: as many consecutive ones as hold at most `row_cap` rows, and at least
 /// one (an expert's rows are never split).
@@ -156,7 +167,16 @@ struct Batch {
 };
 /// Whether run_batch takes the TMA kernels for these widths.
 bool tma_fits(int n_embd, int ff);
+/// The header contract run_batch enforces: 1..kMaxBatch experts, positive
+/// widths and row count, the buffers the kernels read. An empty batch
+/// (n == 0 or total_rows == 0) is a legitimate no-op, not a violation.
+inline bool batch_ok(const Batch& b) {
+    if (b.n == 0 || b.total_rows == 0) return b.n >= 0 && b.total_rows >= 0;
+    return b.n >= 1 && b.n <= kMaxBatch && b.total_rows > 0 && b.n_embd > 0 && b.ff > 0 &&
+           b.bounds && b.tile_off && b.h_bf16 && b.a4h && b.gsh && (b.dm || b.dm16);
+}
 /// Runs gate/up (SwiGLU -> BF16 H), single-pass BF16->FP4 quantize, and down for the batch on GPU.
+/// Aborts on a contract violation (batch_ok) instead of truncating.
 void run_batch(const Batch& b, void* stream);
 
 /// Loads this file's kernels now (their first launch otherwise loads them, milliseconds, inside the first prompt).

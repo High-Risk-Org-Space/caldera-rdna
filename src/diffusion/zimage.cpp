@@ -833,7 +833,10 @@ bool ZImagePipeline::load_pack(const std::string& path, std::string& err) {
     cfg.n_refiner_layers = jint("n_refiner_layers", cfg.n_refiner_layers);
     cfg.n_heads = jint("n_heads", cfg.n_heads);
     cfg.n_kv_heads = jint("n_kv_heads", cfg.n_heads);
-    cfg.head_dim = jint("head_dim", cfg.dim / cfg.n_heads);
+    // Derive head_dim only from a validated n_heads: dividing by a pack's
+    // n_heads=0 crashed the load before validate() could reject it
+    // (review F-DIFF-1). validate() below checks the rest.
+    cfg.head_dim = jint("head_dim", cfg.n_heads > 0 ? cfg.dim / cfg.n_heads : 0);
     cfg.ffn_dim = jint("ffn_dim", cfg.ffn_dim);
     cfg.patch_size = jint("patch_size", cfg.patch_size);
     cfg.cap_feat_dim = jint("cap_feat_dim", cfg.cap_feat_dim);
@@ -869,9 +872,18 @@ bool ZImagePipeline::load_pack(const std::string& path, std::string& err) {
         return false;
     }
 
-    auto load_opt = [&](const std::string& name, std::vector<float>& dst) -> bool {
+    // Every tensor the forward reads is required at its exact element count
+    // for this config; a missing or short tensor used to load "successfully"
+    // and be read out of bounds later (review F-DIFF-1). Tensors the forward
+    // treats as optional (qk-norm, norm2, adaLN, post-quant, mid attention)
+    // may be absent, but when present they must also be exact.
+    auto load_req = [&](const std::string& name, std::vector<float>& dst, size_t expect, bool required = true) -> bool {
         const core::Json* t = tensors->get(name);
-        if (!t || !t->is_object()) return true;
+        if (!t || !t->is_object()) {
+            if (!required) return true;
+            err = "zimage: pack is missing tensor " + name;
+            return false;
+        }
         const core::Json* off = t->get("offset");
         const core::Json* nb = t->get("bytes");
         const core::Json* tp = t->get("type");
@@ -879,29 +891,40 @@ bool ZImagePipeline::load_pack(const std::string& path, std::string& err) {
             err = "zimage: malformed tensor entry " + name;
             return false;
         }
-        return decode_tensor_f32(wsec, off->u64(), nb->u64(), tp->s, dst, err);
+        if (!decode_tensor_f32(wsec, off->u64(), nb->u64(), tp->s, dst, err)) return false;
+        if (dst.size() != expect) {
+            err = "zimage: tensor " + name + " has " + std::to_string(dst.size()) + " elements, expected " +
+                  std::to_string(expect);
+            return false;
+        }
+        return true;
     };
+    const size_t D = (size_t) cfg.dim, QD = (size_t) cfg.n_heads * (size_t) cfg.head_dim,
+                 KVD = (size_t) cfg.n_kv_heads * (size_t) cfg.head_dim, F = (size_t) cfg.ffn_dim,
+                 PD = (size_t) cfg.patch_dim(), CAP = (size_t) cfg.cap_feat_dim, TE = (size_t) cfg.t_emb_dim,
+                 HD = (size_t) cfg.head_dim;
 
     ZImageDiTWeights dw;
-    if (!load_opt("dit.t_mlp_w1", dw.t_mlp_w1) || !load_opt("dit.t_mlp_b1", dw.t_mlp_b1) ||
-        !load_opt("dit.t_mlp_w2", dw.t_mlp_w2) || !load_opt("dit.t_mlp_b2", dw.t_mlp_b2) ||
-        !load_opt("dit.x_emb_w", dw.x_emb_w) || !load_opt("dit.x_emb_b", dw.x_emb_b) ||
-        !load_opt("dit.cap_norm_w", dw.cap_norm_w) || !load_opt("dit.cap_emb_w", dw.cap_emb_w) ||
-        !load_opt("dit.cap_emb_b", dw.cap_emb_b) || !load_opt("dit.final_norm_w", dw.final_norm_w) ||
-        !load_opt("dit.final_adaln_w", dw.final_adaln_w) || !load_opt("dit.final_adaln_b", dw.final_adaln_b) ||
-        !load_opt("dit.final_proj_w", dw.final_proj_w) || !load_opt("dit.final_proj_b", dw.final_proj_b)) {
+    if (!load_req("dit.t_mlp_w1", dw.t_mlp_w1, D * TE) || !load_req("dit.t_mlp_b1", dw.t_mlp_b1, D) ||
+        !load_req("dit.t_mlp_w2", dw.t_mlp_w2, D * D) || !load_req("dit.t_mlp_b2", dw.t_mlp_b2, D) ||
+        !load_req("dit.x_emb_w", dw.x_emb_w, D * PD) || !load_req("dit.x_emb_b", dw.x_emb_b, D) ||
+        !load_req("dit.cap_norm_w", dw.cap_norm_w, CAP) || !load_req("dit.cap_emb_w", dw.cap_emb_w, D * CAP) ||
+        !load_req("dit.cap_emb_b", dw.cap_emb_b, D) || !load_req("dit.final_norm_w", dw.final_norm_w, D) ||
+        !load_req("dit.final_adaln_w", dw.final_adaln_w, D * D, false) ||
+        !load_req("dit.final_adaln_b", dw.final_adaln_b, D, false) ||
+        !load_req("dit.final_proj_w", dw.final_proj_w, PD * D) || !load_req("dit.final_proj_b", dw.final_proj_b, PD)) {
         return false;
     }
 
     auto load_block = [&](const std::string& pfx, ZImageBlockWeights& b) -> bool {
-        return load_opt(pfx + ".attn_norm1", b.attn_norm1) && load_opt(pfx + ".attn_norm2", b.attn_norm2) &&
-               load_opt(pfx + ".ffn_norm1", b.ffn_norm1) && load_opt(pfx + ".ffn_norm2", b.ffn_norm2) &&
-               load_opt(pfx + ".w_q", b.w_q) && load_opt(pfx + ".w_k", b.w_k) &&
-               load_opt(pfx + ".w_v", b.w_v) && load_opt(pfx + ".w_o", b.w_o) &&
-               load_opt(pfx + ".q_norm", b.q_norm) && load_opt(pfx + ".k_norm", b.k_norm) &&
-               load_opt(pfx + ".w_gate", b.w_gate) && load_opt(pfx + ".w_up", b.w_up) &&
-               load_opt(pfx + ".w_down", b.w_down) && load_opt(pfx + ".adaln_w", b.adaln_w) &&
-               load_opt(pfx + ".adaln_b", b.adaln_b);
+        return load_req(pfx + ".attn_norm1", b.attn_norm1, D) && load_req(pfx + ".attn_norm2", b.attn_norm2, D, false) &&
+               load_req(pfx + ".ffn_norm1", b.ffn_norm1, D) && load_req(pfx + ".ffn_norm2", b.ffn_norm2, D, false) &&
+               load_req(pfx + ".w_q", b.w_q, QD * D) && load_req(pfx + ".w_k", b.w_k, KVD * D) &&
+               load_req(pfx + ".w_v", b.w_v, KVD * D) && load_req(pfx + ".w_o", b.w_o, D * QD) &&
+               load_req(pfx + ".q_norm", b.q_norm, HD, false) && load_req(pfx + ".k_norm", b.k_norm, HD, false) &&
+               load_req(pfx + ".w_gate", b.w_gate, F * D) && load_req(pfx + ".w_up", b.w_up, F * D) &&
+               load_req(pfx + ".w_down", b.w_down, D * F) && load_req(pfx + ".adaln_w", b.adaln_w, 4 * D * D, false) &&
+               load_req(pfx + ".adaln_b", b.adaln_b, 4 * D, false);
     };
 
     dw.noise_refiner.resize(static_cast<size_t>(cfg.n_refiner_layers));
@@ -920,34 +943,40 @@ bool ZImagePipeline::load_pack(const std::string& path, std::string& err) {
     auto load_res = [&](const std::string& pfx, int in_c, int out_c, ZImageResBlockWeights& rb) -> bool {
         rb.in_channels = in_c;
         rb.out_channels = out_c;
-        return load_opt(pfx + ".norm1_w", rb.norm1_w) && load_opt(pfx + ".norm1_b", rb.norm1_b) &&
-               load_opt(pfx + ".conv1_w", rb.conv1_w) && load_opt(pfx + ".conv1_b", rb.conv1_b) &&
-               load_opt(pfx + ".norm2_w", rb.norm2_w) && load_opt(pfx + ".norm2_b", rb.norm2_b) &&
-               load_opt(pfx + ".conv2_w", rb.conv2_w) && load_opt(pfx + ".conv2_b", rb.conv2_b) &&
-               load_opt(pfx + ".skip_w", rb.skip_w) && load_opt(pfx + ".skip_b", rb.skip_b);
+        const size_t ic = (size_t) in_c, oc = (size_t) out_c;
+        const bool skip = in_c != out_c;   // identity skip otherwise; a present skip must still be exact
+        return load_req(pfx + ".norm1_w", rb.norm1_w, ic) && load_req(pfx + ".norm1_b", rb.norm1_b, ic) &&
+               load_req(pfx + ".conv1_w", rb.conv1_w, oc * ic * 9) && load_req(pfx + ".conv1_b", rb.conv1_b, oc) &&
+               load_req(pfx + ".norm2_w", rb.norm2_w, oc) && load_req(pfx + ".norm2_b", rb.norm2_b, oc) &&
+               load_req(pfx + ".conv2_w", rb.conv2_w, oc * oc * 9) && load_req(pfx + ".conv2_b", rb.conv2_b, oc) &&
+               load_req(pfx + ".skip_w", rb.skip_w, oc * ic, skip) && load_req(pfx + ".skip_b", rb.skip_b, oc, skip);
     };
 
+    const int mid_c = cfg.vae_base_channels * cfg.vae_ch_mult.back();
+    const size_t MC = (size_t) mid_c, LC = (size_t) cfg.vae_latent_channels;
+    const size_t final_c = (size_t) cfg.vae_base_channels * (size_t) cfg.vae_ch_mult.front();
     ZImageVAEWeights vw;
-    if (!load_opt("vae.post_quant_w", vw.post_quant_w) || !load_opt("vae.post_quant_b", vw.post_quant_b) ||
-        !load_opt("vae.conv_in_w", vw.conv_in_w) || !load_opt("vae.conv_in_b", vw.conv_in_b) ||
-        !load_opt("vae.conv_norm_out_w", vw.conv_norm_out_w) || !load_opt("vae.conv_norm_out_b", vw.conv_norm_out_b) ||
-        !load_opt("vae.conv_out_w", vw.conv_out_w) || !load_opt("vae.conv_out_b", vw.conv_out_b)) {
+    if (!load_req("vae.post_quant_w", vw.post_quant_w, LC * LC, false) ||
+        !load_req("vae.post_quant_b", vw.post_quant_b, LC, false) ||
+        !load_req("vae.conv_in_w", vw.conv_in_w, MC * LC * 9) || !load_req("vae.conv_in_b", vw.conv_in_b, MC) ||
+        !load_req("vae.conv_norm_out_w", vw.conv_norm_out_w, final_c) ||
+        !load_req("vae.conv_norm_out_b", vw.conv_norm_out_b, final_c) ||
+        !load_req("vae.conv_out_w", vw.conv_out_w, 3 * final_c * 9) || !load_req("vae.conv_out_b", vw.conv_out_b, 3)) {
         return false;
     }
-
-    const int mid_c = cfg.vae_base_channels * cfg.vae_ch_mult.back();
     if (!load_res("vae.mid.res1", mid_c, mid_c, vw.mid_res1) ||
         !load_res("vae.mid.res2", mid_c, mid_c, vw.mid_res2)) {
         return false;
     }
     if (tensors->get("vae.mid.attn.q_w")) {
         vw.mid_attn.channels = mid_c;
-        if (!load_opt("vae.mid.attn.norm_w", vw.mid_attn.norm_w) ||
-            !load_opt("vae.mid.attn.norm_b", vw.mid_attn.norm_b) ||
-            !load_opt("vae.mid.attn.q_w", vw.mid_attn.q_w) || !load_opt("vae.mid.attn.q_b", vw.mid_attn.q_b) ||
-            !load_opt("vae.mid.attn.k_w", vw.mid_attn.k_w) || !load_opt("vae.mid.attn.k_b", vw.mid_attn.k_b) ||
-            !load_opt("vae.mid.attn.v_w", vw.mid_attn.v_w) || !load_opt("vae.mid.attn.v_b", vw.mid_attn.v_b) ||
-            !load_opt("vae.mid.attn.proj_w", vw.mid_attn.proj_w) || !load_opt("vae.mid.attn.proj_b", vw.mid_attn.proj_b)) {
+        if (!load_req("vae.mid.attn.norm_w", vw.mid_attn.norm_w, MC) ||
+            !load_req("vae.mid.attn.norm_b", vw.mid_attn.norm_b, MC) ||
+            !load_req("vae.mid.attn.q_w", vw.mid_attn.q_w, MC * MC) || !load_req("vae.mid.attn.q_b", vw.mid_attn.q_b, MC) ||
+            !load_req("vae.mid.attn.k_w", vw.mid_attn.k_w, MC * MC) || !load_req("vae.mid.attn.k_b", vw.mid_attn.k_b, MC) ||
+            !load_req("vae.mid.attn.v_w", vw.mid_attn.v_w, MC * MC) || !load_req("vae.mid.attn.v_b", vw.mid_attn.v_b, MC) ||
+            !load_req("vae.mid.attn.proj_w", vw.mid_attn.proj_w, MC * MC) ||
+            !load_req("vae.mid.attn.proj_b", vw.mid_attn.proj_b, MC)) {
             return false;
         }
     }
@@ -967,7 +996,9 @@ bool ZImagePipeline::load_pack(const std::string& path, std::string& err) {
         ub.has_upsample = (i + 1 < n_up);
         if (ub.has_upsample) {
             const std::string pfx = "vae.up." + std::to_string(i) + ".upsample";
-            if (!load_opt(pfx + "_w", ub.upsample_conv_w) || !load_opt(pfx + "_b", ub.upsample_conv_b)) return false;
+            const size_t uc = (size_t) out_c;
+            if (!load_req(pfx + "_w", ub.upsample_conv_w, uc * uc * 9) || !load_req(pfx + "_b", ub.upsample_conv_b, uc))
+                return false;
         }
     }
 

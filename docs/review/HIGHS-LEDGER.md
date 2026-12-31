@@ -1,0 +1,132 @@
+# Remaining-Highs ledger — phase 4
+
+Every High finding from the batch files (`docs/review/batch*/`), enumerated
+2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
+update the Status column and the counts; the total must always reconcile:
+open = theme 1 + 2 + 3 + 4 + 5 + 6.
+
+Denominator note: the batch files contain **89** Highs. The FINDINGS.md
+batch table sums to 88 because it records batch 5c (models A) as 3 Highs;
+`batch5/models-a.md` actually lists four (F1, F2, F4, F5). The 89 here is
+the enumerated count, not the table sum.
+
+## Counts
+
+| | Count |
+|---|---|
+| Highs enumerated | 89 |
+| Closed before phase 4 | 29 |
+| Open at phase 4 start | 60 |
+| Open after theme 1 | 47 |
+| Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
+| Theme 2 — wave32 / HIP arch divergence | 6 |
+| Theme 3 — async lifetime | 10 |
+| Theme 4 — request-surface DoS leftovers | 4 |
+| Theme 5 — F-03 / named leftovers | 4 |
+| Theme 6 — fits no theme (listed individually below) | 23 (22 open; kernels-a F3 closed with theme 1) |
+| Check: 13 + 6 + 10 + 4 + 4 + 23 | 60 at start; 47 open after theme 1 |
+
+Closed before phase 4 (29), by the work that closed them: embeddings bounds
+(serve-core 1); converter integrity (convert-a F-01/F-09, convert-b B-01);
+GBNF bounds (native-parsing F-01/F-02); pack bounds (models-a F1/F2,
+models-b gemma4-bounds / glm5next-pack / mistral5-pack / museglimmer-pack,
+engine-core 19 duplicate sections); checked GPU calls (engine-core 28/29,
+kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
+(qwen4exp-a F1/F2/F3); PLE bounds (qwen4exp-b F1/F2/F3); test wiring
+(tests-serve F-01, tests-native-a F1/F2/F3, tests-native-b F2/F3).
+
+## Theme 1 — silent no-op / truncate fallbacks (13)
+
+| ID | Finding | Status |
+|---|---|---|
+| engine-core 13 | OnDevice silently proceeds on wrong device | closed (phase 4 theme 1) |
+| engine-core 14 | VMM current_device defaults to 0; unmap reports success after release failure | closed (phase 4 theme 1) |
+| engine-core 15 | ElasticArray flat fallback removes grow/trim silently | closed (phase 4 theme 1) |
+| engine-misc F-DIFF-1 | ZImage pack: missing/short tensors silently accepted, later OOB; div-by-zero before validation | closed (phase 4 theme 1) |
+| engine-misc F-DENSE-3 | batch_attn drops q/k/v biases; std batch path runs GDN layers as attention | closed (phase 4 theme 1) |
+| engine-misc F-DENSE-4 | layer-split peer segments drop the draft tree | closed (phase 4 theme 1) |
+| kernels-a F2 | FP8 launchers silently truncate rows and K; signed grid overflow | closed (phase 4 theme 1) |
+| kernels-a F7 | EXL3 CPU entry points: incomplete validation, fixed-array overflow, silent tail truncation | closed (phase 4 theme 1) |
+| kernels-b F03 | moe_tile LDS opt-in cached per config type, not per kernel (second kernel never opted in) | closed (phase 4 theme 1) |
+| kernels-b F05 | PeerShare entry points validate almost nothing | closed (phase 4 theme 1) |
+| kernels-b F07 | moe_fp4 run_experts/run_batch/run do not enforce their header contract | closed (phase 4 theme 1) |
+| models-a F5 | copy_logits divergence: unbounded row (deepseek41), discarded copy result (hy4flash), no null check | closed (phase 4 theme 1) |
+| models-b nemotron_h | plan() succeeds while attach() always returns NotImplemented (advertised but unrunnable) | closed (phase 4 theme 1) |
+
+## Theme 2 — wave32 / HIP arch divergence (6)
+
+| ID | Finding | Status |
+|---|---|---|
+| engine-core 11 | Fake CUDART_VERSION disables batched copy and peer verification on HIP | open |
+| engine-core 12 | cudaInitDevice shim does not select/create device context | open |
+| engine-misc F-VIS-1 | HIP current_context fabricates a pointer handed toward FFmpeg NVDEC | open |
+| kernels-a F5 | expert_plan indexes by unvalidated expert id; k==0 divides by zero; 32-lane match_any assumption | open |
+| kernels-b F01 | architecture dispatch cached once for all devices (mixed gfx11+gfx12 silent no-op) | open |
+| kernels-b F02 | unguarded device index into fixed [64] static arrays | open |
+
+## Theme 3 — async lifetime (10)
+
+| ID | Finding | Status |
+|---|---|---|
+| engine-core 16 | Host alias re-registration leaks reservations, corrupts accounting | open |
+| engine-core 17 | ConversationCache pooled allocator can terminate/corrupt on allocation failure | open |
+| engine-core 18 | PooledKv arithmetic and partial backing can desynchronize state | open |
+| engine-core 21 | POSIX DirectFile io_uring submit/wait/close not internally synchronized | open |
+| engine-core 24 | Stop-child global is racy; signal handler copies Child | open |
+| engine-core 26 | Windows overlapped fd registry has fd-reuse races | open |
+| engine-core 30 | Graph capture exception leaves stream capturing; shared done event races launches | open |
+| engine-core 31 | StagedCopy before init can loop forever or sync default stream | open |
+| native-parsing F-14 | Batch serve: stale tree_accepted pointer after SlotWin move; RoundArms key -1; decode_batch n<=0 | open |
+| models-b glm5next | async pageable-host copy from a local vector destroyed on return | open |
+
+## Theme 4 — request-surface DoS leftovers (4)
+
+| ID | Finding | Status |
+|---|---|---|
+| native-parsing F-05 | Pack-controlled vocabulary size drives multi-GB allocations (tokenizer + guard) | open |
+| native-parsing F-11 | Grammar trigger regex: recursive pattern parse, unbounded tail, std::regex per token | open |
+| native-parsing F-31 | Serve request surface: atoi/atoll overflow UB, skipped validation, 2 GiB payloads | open |
+| engine-core 23 | capture_output has no timeout/output cap, ignores exit status | open |
+
+## Theme 5 — F-03 / named leftovers (4)
+
+| ID | Finding | Status |
+|---|---|---|
+| native-parsing F-03 | GGUF elements() overflow fixed by pack bounds; tensor_data() still forms an unchecked pointer from a pack offset | open (residual) |
+| models-a F4 | deepseek41 save/restore KV cells unvalidated (FINDINGS top-10 #8) | open |
+| kernels-b F04 | expert ids used as shared-memory indices without an upper bound (FINDINGS top-10 #9) | open |
+| tests-serve F-03 | /v1/images/generations has zero tests | open |
+
+## Theme 6 — fits no theme (23), with recommended disposition
+
+| ID | Finding | Recommended disposition |
+|---|---|---|
+| engine-core 10 | Shared expert arena identity uses sampled non-cryptographic hash | Decide threat model; if packs are untrusted, hash full ranges or verify on attach |
+| engine-core 20 | Weight index sizing and loading validate differently | Unify on one validation path (the pack-bounds helper pattern) |
+| engine-core 22 | Linux shared arena has no lock or ownership check | Add flock + owner record, or document single-process contract and enforce |
+| engine-core 25 | open_app searches PATH/prefer_dir, accepts traversal in file name | Containment check like the converter path guard |
+| engine-core 27 | Page lock/unlock affects shared pages and process-global quota | Track locked ranges per owner; unlock only own pages |
+| engine-core 32 | HeadDraws negative vocab/row/count can become huge sizes | Entry validation with named errors |
+| engine-misc F-AUDIO-3 | SNAC GGUF conv tensor shape not validated against in/out/groups | Shape check at load, malformed-GGUF falsifier |
+| engine-misc F-AUDIO-4 | Qwen3-TTS upsample decode: no weight-size validation; >16 codebooks zero-filled | Size validation at entry; reject num_codebooks > 16 |
+| engine-misc F-AUDIO-1 | encode_wav_f32 heap OOB write past ~1G samples | Reject count past the RIFF size limit before allocating |
+| engine-misc F-SPEC-1 | Controller::observe / mtp_accept OOB on k or position > K_MAX | Clamp/reject at the public API |
+| engine-misc F-SPEC-3 | dflash2 block_layers segment count unchecked vs fixed stack arrays | Reject S > kWindowSegsMax at entry |
+| kernels-a F1 | FP8 cp.async kernel prefetches stages beyond K | Bound prefetch by tiles present, or reject K < S*BK in the launcher |
+| kernels-a F3 | Split-K FP8 path does not validate the partials buffer | Closed with theme 1 (same launcher site): split-K plan with null partials aborts |
+| kernels-a F4 | Expert-layout text parser: header can shrink n_expert after per-expert validation | Reject headers after data lines; range-checked parsing |
+| kernels-a F6 | GGML/expert dispatch calls AVX2/NEON code without checking that ISA | Gate branches on ISA predicates; FMA + OSXSAVE/XCR0 checks |
+| models-b gemma4 | geometry cast from JSON doubles, relationship checks incomplete | Range/finite checks per field (pack-bounds capped counts only) |
+| models-b qwen3_moe | shared-expert requirement rejects packs without shexp tensors | Optional shared-expert path, or document as a hard requirement at validate() |
+| models-b glm5next | copy_row_logits guards logit_rows_ but row_rows_ may be null | Guard row_rows_ and the row count |
+| models-b ernie55 | embedding tensor rows/bytes not validated; token_embd may be missing | Require token_embd with shape[1] >= vocab at plan |
+| tools F1 | install scripts: download-and-execute advice, unpinned; false CMake uv claim | Pin + hash, or document a verified install; delete the false claim |
+| tools F2 | container runs as root, bound to all interfaces, API key optional | Non-root USER, loopback default, documented/required key, HEALTHCHECK |
+| tools F3 | API key in sessionStorage, no CSP, no clear-key path | CSP header/meta, key clearing; consider HttpOnly session |
+| tests-native-b F1 | codegraph functions.jsonl vs five files (inventory drift) | Regenerate + verify in CI so drift fails loudly |
+
+## Mediums/lows
+
+Not enumerated here; they stay in the batch files. Phase 4 works the Highs
+theme by theme and touches a medium/low only when the same site is already
+being changed (noted in that theme's report).

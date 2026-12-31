@@ -1834,9 +1834,11 @@ public:
 
     model::Result copy_logits(int row, float* out) override {
         const core::OnDevice on(m_.device());
-        if (row < 0 || row >= last_rows_) return {model::Status::Error, "hy4flash: the session keeps the last window's logits only"};
+        if (!out || row < 0 || row >= last_rows_) return {model::Status::Error, "hy4flash: the session keeps the last window's logits only"};
         ToCard head(*this, m_.head_card());
-        basalt::core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4, cudaMemcpyDeviceToHost);
+        if (basalt::core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * 4,
+                                      cudaMemcpyDeviceToHost) != cudaSuccess)
+            return {model::Status::Error, "hy4flash: copying the logits failed"};
         return {};
     }
 

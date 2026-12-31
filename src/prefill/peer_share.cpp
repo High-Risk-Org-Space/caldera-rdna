@@ -28,6 +28,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 namespace basalt::prefill {
@@ -277,6 +278,20 @@ uint64_t PeerShare::host_bytes(const Dims& d) {
 }
 
 bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::string& err) {
+    // Validate the whole contract up front (review kernels-b F05): a zero or
+    // negative launch_rows divided by zero in max_launches, main == peer
+    // staged a card's experts onto itself, and re-open silently replaced a
+    // live impl (leaking its worker and buffers).
+    if (m_) {
+        err = "peer share: already open";
+        return false;
+    }
+    if (main_device < 0 || peer_device < 0 || main_device == peer_device || d.n_embd <= 0 || d.n_ff <= 0 ||
+        d.max_tokens <= 0 || d.max_rows < 0 || d.n_expert <= 0 || d.launch_experts <= 0 || d.launch_rows <= 0 ||
+        d.group_bytes == 0 || d.act_bytes == 0) {
+        err = "peer share: invalid dimensions or devices";
+        return false;
+    }
     if (d.bufs < 2 || d.bufs > kMaxBufs || d.stage_bufs < 1 || d.stage_bufs > kMaxBufs) {
         err = "peer share: 2 or 3 launch buffers, 1 to 3 staging buffers";
         return false;
@@ -358,6 +373,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
 }
 
 void PeerShare::prepare(const Layer& L, const std::vector<Expert>& experts) {
+    if (!m_) throw std::logic_error("peer share: prepare before open");
     Impl& m = *m_;
     m.prepared = 0;
     m.prepared_at = m.group;
@@ -378,10 +394,23 @@ void PeerShare::prepare(const Layer& L, const std::vector<Expert>& experts) {
 
 bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, float* dst,
                     void* main_stream, std::string& err) {
+    if (!m_) {
+        err = "peer share: run before open";
+        return false;
+    }
     Impl& m = *m_;
     const Dims& d = m.d;
     const int prepared = m.prepared;
     m.prepared = 0;
+    if (n_tokens < 0 || (n_tokens > 0 && (!x || !dst))) {
+        err = "peer share: invalid token count or buffers";
+        return false;
+    }
+    for (const Expert& e : experts)
+        if (e.n < 0 || (e.n > 0 && !e.tok) || !e.blob) {
+            err = "peer share: an expert has a negative row count or no blob/rows";
+            return false;
+        }
     if ((!L.stage && (L.blob_bytes > L.stride || L.stride * (size_t) d.launch_experts > d.group_bytes)) ||
         n_tokens > d.max_tokens) {
         err = "peer share: a layer does not fit the share's buffers";
@@ -428,6 +457,11 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 bounds[nb++] = 0;
             }
             const int take = (int) std::min<int64_t>(e.n - k0, d.launch_rows - l.rows);
+            for (int i = 0; i < take; ++i)
+                if (e.tok[k0 + i] < 0 || e.tok[k0 + i] >= n_tokens) {
+                    err = "peer share: a row names a token outside the chunk";
+                    return false;
+                }
             if (r + take > d.max_rows) {
                 err = "peer share: more rows than the chunk has";
                 return false;
@@ -558,6 +592,10 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
 }
 
 bool PeerShare::join(void* stream, std::string& err) {
+    if (!m_) {
+        err = "peer share: join before open";
+        return false;
+    }
     m_->drain();
     if (m_->err != cudaSuccess) {
         const cudaError_t e = m_->err;

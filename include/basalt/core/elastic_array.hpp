@@ -16,7 +16,9 @@ public:
     ElasticArray& operator=(const ElasticArray&) = delete;
 
     /// Reserves `bytes` of address space; a grow maps whole steps of `step_granules` allocation granules. Without virtual
-    /// memory management the whole array is allocated at once.
+    /// memory management the whole array is allocated at once (plain()): ensure() then cannot grow past `bytes` and
+    /// says so ("the array is full"), and trim() releases nothing. That fallback is deliberate -- the address must
+    /// never move -- but it is visible through plain() instead of silent (review engine-core 15).
     bool open(uint64_t bytes, std::string& err, uint32_t step_granules = 4);
     /// Backs at least the first `bytes` bytes (rounded up to the allocation granularity; the new bytes are zeroed, on
     /// `stream`, which this waits for: null is the legacy stream, whose work queues behind whatever else runs on the card).
@@ -33,6 +35,8 @@ public:
     bool out_of_memory() const { return out_of_memory_; }
     uint8_t* data() const { return base_; }
     uint64_t backed() const { return backed_; }
+    /// True when VMM was unavailable and the array is one flat allocation: no grow, no trim.
+    bool plain() const { return plain_; }
     uint64_t capacity() const { return reserved_; }
 
 private:

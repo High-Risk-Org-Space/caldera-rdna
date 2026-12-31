@@ -59,24 +59,14 @@ public:
 NemotronHModel::NemotronHModel() = default;
 NemotronHModel::~NemotronHModel() = default;
 
-model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan&,
+model::Result NemotronHModel::plan(const model::LoadRequest&, core::LoadPlan&,
                                    std::vector<std::unique_ptr<model::ModelSession>>&) {
-    if (req.paths.empty()) return {model::Status::Error, "nemotron_h: no model path"};
-    std::string err;
-    if (!open_pack(req.paths.front(), pack_, err)) return {model::Status::Error, err};
-    const Geometry& g = pack_.geo;
-    desc_.arch = kArch;
-    desc_.n_layers = g.n_layers;
-    desc_.n_embd = g.n_embd;
-    desc_.n_vocab = g.n_vocab;
-    desc_.n_expert = g.n_expert;
-    desc_.n_expert_used = g.n_used;
-    desc_.n_ff_exp = g.n_ff_exp;
-    desc_.n_expert_shared = g.n_ff_shared > 0 ? 1 : 0;
-    desc_.context_length = g.context_length;
-    ctx_ = req.max_context > 0 ? std::min(req.max_context, g.context_length)
-                               : std::min(kDefaultContext, g.context_length > 0 ? g.context_length : kDefaultContext);
-    return {};
+    // Fail at plan, not after reserving VRAM: attach() cannot serve yet, so a
+    // successful plan would advertise a runnable model that is not
+    // (review models-b nemotron_h). validate() still checks pack metadata.
+    // When the forward is wired, plan() opens the pack and fills desc_/ctx_
+    // from its geometry before returning success.
+    return {model::Status::NotImplemented, "nemotron_h: runtime session forward is not wired yet"};
 }
 
 model::Result NemotronHModel::attach(const model::LoadRequest&,

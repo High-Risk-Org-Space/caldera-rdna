@@ -1030,6 +1030,11 @@ void batch_attn(Model& m, const Layer& L, int ai, int rows, int total_tiles, int
     const bool all_wg = on_wg(L.q.type) && L.k.type == L.q.type && L.v.type == L.q.type;
     const void* xq = wnorm(m, b.x, L.attn_norm, all_wg ? nullptr : b.xn, L.q.type, H, rows, g.eps, s);
     prod_group(m, all_wg ? nullptr : b.xn, xq, L.q.type, {{&L.q, b.qfull}, {&L.k, b.k}, {&L.v, b.v}}, rows, s);
+    // q/k/v biases, as in win_attn and batch_attn_std: dropping them here made
+    // batched decode silently diverge from solo decode (review F-DENSE-3)
+    if (L.q_bias) kernels::add_row_bias(b.qfull, L.q_bias, rows, g.gated_attn ? 2 * g.n_head * g.head_dim : g.n_head * g.head_dim, s);
+    if (L.k_bias) kernels::add_row_bias(b.k, L.k_bias, rows, g.n_kv * g.head_dim, s);
+    if (L.v_bias) kernels::add_row_bias(b.v, L.v_bias, rows, g.n_kv * g.head_dim, s);
     // every segment's queries and cache cells in one launch, then every segment's attention in one launch
     const kernels::AttnBatchMeta* meta = batch_ameta(m);
     const bool mtp = ai < 0;
@@ -1242,9 +1247,16 @@ bool launch_batch(Model& m, const BatchSeg* segs, int S, const int32_t* tokens, 
         const int H = g.n_embd;
         kernels::PdlScope pdl(true);
         if (m.lb == 0) embed_rows(m, m.ws.tok, rows, s);
+        int max_n = 1;
+        for (int k = 0; k < S; ++k) max_n = std::max(max_n, segs[k].T);
+        const size_t gdn_floats = segs[0].st->gdn_floats;
         window_layers(m, rows, m.ws.dacc, [&](int il) {
             const Layer& L = w.layers[(size_t) il];
-            batch_attn_std(m, L, m.attn_index[(size_t) il], segs, S, rows, s);
+            // GDN layers run the GDN batch path, as in batch_body: running them
+            // as attention (attn_index -1) silently computed the wrong mixer
+            // for hybrid std_attn geometries (review F-DENSE-3)
+            if (L.kind == Mixer::Gdn) batch_gdn(m, L, m.gdn_index[(size_t) il], gdn_floats, S, rows, max_n, s);
+            else batch_attn_std(m, L, m.attn_index[(size_t) il], segs, S, rows, s);
             win_ffn(m, L, rows, s);
         }, s);
         if (m.lb == 0) {
@@ -1277,7 +1289,17 @@ bool forward_batch(Model& m, const BatchSeg* segs, int S, const int32_t* tokens,
               std::to_string(kernels::kWindowSegsMax) + ")";
         return false;
     }
-    if (m.split) {   // the later cards' sessions, their graphs first: each waits for the residual from the card before it
+    if (m.split) {
+        // The draft tree is staged for the main card only; carrying the window
+        // to peer cards without it ran causal attention there and silently
+        // diverged from single-card tree verification (review F-DENSE-4).
+        // Refuse until per-card tree staging exists.
+        for (int k = 0; k < S; ++k)
+            if (segs[k].tree) {
+                err = "dense batch: tree-verify windows are not supported on a layer split";
+                return false;
+            }
+        // the later cards' sessions, their graphs first: each waits for the residual from the card before it
         lower_flags(*m.hand);
         if (m.split_model->hand != nullptr && m.split_model->hand != m.hand) lower_flags(*m.split_model->hand);
         std::vector<BatchSeg> ps((size_t) S);

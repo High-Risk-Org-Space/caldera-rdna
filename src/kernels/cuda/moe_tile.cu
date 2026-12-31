@@ -122,18 +122,23 @@ NativeExpertLayout layout_of(const Experts& e) {
     return L;
 }
 
-// the kernel's shared memory set, once per device (grids of the call's work items: blocks past its tiles return)
+// The kernel's shared-memory opt-in, once per (kernel, device): keying the
+// cache by config type alone meant whichever of gate_up/down ran first got
+// the opt-in and the second kernel launched without it (review kernels-b
+// F03). A small thread-local table; the kernel set is tiny and fixed.
 template<class C>
 void set_smem(const void* kern) {
-    static thread_local int set_dev = -1;
+    struct Entry { const void* kern; int dev; };
+    static thread_local Entry done[32] = {};
+    static thread_local int n_done = 0;
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (set_dev != dev) {
+    for (int i = 0; i < n_done; ++i)
+        if (done[i].kern == kern && done[i].dev == dev) return;
 #if !defined(BASALT_BACKEND_HIP)
-        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
 #endif
-        set_dev = dev;
-    }
+    if (n_done < 32) done[n_done++] = {kern, dev};
 }
 
 template<class C>
@@ -156,19 +161,23 @@ void mx_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* 
 // the kernel's shared memory set and its persistent grid (resident blocks on every SM), once per device
 template<class C>
 int grid_of(const void* kern, int items) {
-    static thread_local int set_dev = -1, resident = 0;
+    // Keyed by (kernel, device) like set_smem: occupancy and the smem opt-in
+    // are per kernel, not per config type (review kernels-b F03).
+    struct Entry { const void* kern; int dev; int resident; };
+    static thread_local Entry done[32] = {};
+    static thread_local int n_done = 0;
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (set_dev != dev) {
-        int sms = 0, per = 0;
+    for (int i = 0; i < n_done; ++i)
+        if (done[i].kern == kern && done[i].dev == dev) return items < done[i].resident ? items : done[i].resident;
+    int sms = 0, per = 0;
 #if !defined(BASALT_BACKEND_HIP)
-        BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM));
 #endif
-        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
-        BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM));
-        resident = sms * (per > 0 ? per : 1);
-        set_dev = dev;
-    }
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
+    BASALT_GPU_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM));
+    const int resident = sms * (per > 0 ? per : 1);
+    if (n_done < 32) done[n_done++] = {kern, dev, resident};
     return items < resident ? items : resident;
 }
 
