@@ -115,6 +115,33 @@ the severity split is used here and the discrepancy is flagged, not hidden.
 5. **Async lifetime.** Pageable host buffers passed to async copies then
    freed; deferred checkpoint copies invisible to finish() (host UAF);
    staging slots reused after failed event sync; static scratch realloc UAF.
+   Status 2026-12-31 (phase 4 theme 3): the 10 async-lifetime Highs are
+   closed (ledger: 41 open after theme 2, 31 after theme 3). Host-alias
+   re-registration releases the old range/accounting first and saturates
+   wrapping ranges; PooledAlloc stages every throwing step before mutating
+   and its noexcept deallocate leaks rather than terminates; PooledKv and
+   cells_copy validate/checked-arithmetic before forming pointers, reserve
+   parallel vectors before recording, and roll partial maps back on failure;
+   POSIX DirectFile submit/wait/close are serialized by a lifecycle state
+   machine + ring mutex (poll outside the lock, close quiesces and wakes
+   waiters); the stop-child is lock-free atomics, signal handling is
+   async-signal-safe, and spawned children lead their own process group so
+   terminate reaches grandchildren; the Windows overlapped-fd registry
+   stores the handle per fd and reads/writes duplicate it under the registry
+   mutex; graph capture abandons cleanly on a throwing body and launch/wait
+   are serialized over the shared done event; StagedCopy refuses use before
+   init; SlotWin moves rebind self-pointers (tree_accepted included),
+   RoundArms settles a pending retry before forgetting its class, and
+   decode_batch rejects n<1; glm5next pageable uploads land before the host
+   buffer dies (device_upload_pageable, pinned bounds staging). Proof:
+   cpu-labelled `async_lifetime_test` (pooled allocator failure paths,
+   PooledKv/cells_copy validation, staged-copy refusal, RoundArms retry
+   sequence, concurrent DirectFile submit/wait/close, process-group
+   terminate) in HIP CI. No AMD GPU in CI and no Windows runner: graph,
+   staged-copy and glm5next device paths and the two Windows halves are
+   compile/skip only, runtime-unproven; 9060 XT and Windows commands in
+   docs/testing-amd.md. TSan command for the concurrency stress is in the
+   test header (the CI container/VM mapping blocks TSan locally).
 6. **Request-surface DoS.** Embeddings `dimensions` unbounded (~8 GB from one
    request); GBNF recursion + repetition expansion; monitor dumps whole
    256 MiB request before truncating; unbounded queues/threads.

@@ -68,6 +68,7 @@ struct PooledAlloc {
     template <class U>
     PooledAlloc(const PooledAlloc<U>&) noexcept {}
     T* allocate(size_t n) {
+        if (n > ~size_t(0) / sizeof(T) || n * sizeof(T) > ~size_t(0) - kAlign) throw std::bad_alloc();
         const size_t bytes = n * sizeof(T);
         if (bytes >= kMinBytes) {
             Pool& p = pool();
@@ -91,12 +92,14 @@ struct PooledAlloc {
                     Block& c = p.blocks[at];
                     T* r = static_cast<T*>(c.ptr);
                     const size_t take = (bytes + kAlign - 1) / kAlign * kAlign;
+                    // Record the piece before mutating the pool: if the map insertion throws, the
+                    // pool is untouched and nothing is lost (theme 3: allocate mutated first).
                     if (c.bytes >= take && c.bytes - take >= kMinBytes) {   // the rest stays a piece of the pool
+                        p.out.emplace(r, take);
                         c.ptr = static_cast<uint8_t*>(c.ptr) + take;
                         c.bytes -= take;
-                        p.out[r] = take;
                     } else {
-                        if (c.bytes != bytes) p.out[r] = c.bytes;
+                        if (c.bytes != bytes) p.out.emplace(r, c.bytes);
                         p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) at);
                     }
                     return r;
@@ -112,38 +115,55 @@ struct PooledAlloc {
         return static_cast<T*>(::operator new(bytes));
     }
     void deallocate(T* ptr, size_t n) noexcept {
-        size_t bytes = n * sizeof(T);
-        if (bytes < kMinBytes) {
-            ::operator delete(ptr);
-            return;
-        }
-        Pool& p = pool();
-        std::lock_guard<std::mutex> lk(p.mu);
-        if (auto it = p.out.find(ptr); it != p.out.end()) {   // a piece: its own bytes
-            bytes = it->second;
-            p.out.erase(it);
-        }
-        if (const auto* r = in(p.reserved, ptr)) {   // joined with the free pieces beside it in its block
-            uint8_t* lo = static_cast<uint8_t*>((void*) ptr);
-            uint8_t* hi = lo + bytes;
-            for (size_t i = p.blocks.size(); i-- > 0;) {
-                uint8_t* b = static_cast<uint8_t*>(p.blocks[i].ptr);
-                if (in(p.reserved, b) != r) continue;
-                if (b + p.blocks[i].bytes == lo) lo = b;
-                else if (b == hi) hi = b + p.blocks[i].bytes;
-                else continue;
-                p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
+        // noexcept means it: locking, map and vector operations below can throw (bad_alloc,
+        // system_error), and an escaping exception here terminates the process. Every throwing
+        // step is staged before any mutation, capacity for the one push is reserved first, and
+        // a failure leaks the block rather than corrupting the pool or terminating (theme 3).
+        try {
+            size_t bytes = n * sizeof(T);
+            if (bytes < kMinBytes) {
+                ::operator delete(ptr);
+                return;
             }
-            p.blocks.push_back({lo, (size_t) (hi - lo)});
-            return;
+            Pool& p = pool();
+            std::lock_guard<std::mutex> lk(p.mu);
+            const auto out_it = p.out.find(ptr);
+            if (out_it != p.out.end()) bytes = out_it->second;   // a piece: its own bytes
+            if (const auto* r = in(p.reserved, ptr)) {   // joined with the free pieces beside it in its block
+                uint8_t* lo = static_cast<uint8_t*>((void*) ptr);
+                uint8_t* hi = lo + bytes;
+                for (const Block& b : p.blocks) {   // compute the join without mutating first
+                    uint8_t* bp = static_cast<uint8_t*>(b.ptr);
+                    if (in(p.reserved, bp) != r) continue;
+                    if (bp + b.bytes == lo) lo = bp;
+                    else if (bp == hi) hi = bp + b.bytes;
+                }
+                p.blocks.reserve(p.blocks.size() + 1);   // the push below then cannot throw
+                if (out_it != p.out.end()) p.out.erase(out_it);
+                for (size_t i = p.blocks.size(); i-- > 0;) {
+                    uint8_t* b = static_cast<uint8_t*>(p.blocks[i].ptr);
+                    if (in(p.reserved, b) != r) continue;
+                    if (b + p.blocks[i].bytes == static_cast<uint8_t*>((void*) ptr) ||
+                        b == static_cast<uint8_t*>((void*) ptr) + bytes)
+                        p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
+                }
+                p.blocks.push_back({lo, (size_t) (hi - lo)});
+                return;
+            }
+            size_t kept = 0;   // the blocks kept beyond the reserved ones
+            for (const Block& b : p.blocks) kept += in(p.reserved, b.ptr) == nullptr;
+            if (kept < kMaxBlocks) {
+                p.blocks.reserve(p.blocks.size() + 1);
+                if (out_it != p.out.end()) p.out.erase(out_it);
+                p.blocks.push_back({ptr, bytes});
+                return;
+            }
+            if (out_it != p.out.end()) p.out.erase(out_it);
+            drop(p, ptr);
+        } catch (...) {
+            // Leaked, not terminated and not double-owned: the pool never recorded this block as
+            // free, so it can never be handed out twice.
         }
-        size_t kept = 0;   // the blocks kept beyond the reserved ones
-        for (const Block& b : p.blocks) kept += in(p.reserved, b.ptr) == nullptr;
-        if (kept < kMaxBlocks) {
-            p.blocks.push_back({ptr, bytes});
-            return;
-        }
-        drop(p, ptr);
     }
     template <class U>
     void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }   // resize leaves new bytes as they are
@@ -156,6 +176,11 @@ struct PooledAlloc {
     static bool reserve(size_t bytes, size_t count, const HostPin* pin = nullptr) {
         if (bytes < kMinBytes || count == 0) return true;
         std::vector<std::pair<void*, bool>> got;
+        try {
+            got.reserve(count);
+        } catch (...) {
+            return false;
+        }
         for (size_t i = 0; i < count; ++i) {
             void* b = ::operator new(bytes, std::align_val_t(kAlign), std::nothrow);
             if (b == nullptr) {
@@ -171,13 +196,40 @@ struct PooledAlloc {
         }
         Pool& p = pool();
         std::lock_guard<std::mutex> lk(p.mu);
-        for (auto& x : got) {
-            p.blocks.push_back({x.first, bytes});
-            p.reserved.emplace(x.first, bytes);
-            if (x.second) {
-                p.locked.emplace(x.first, std::make_pair(pin, bytes));
-                p.locked_total += bytes;
+        // All-or-nothing: a throwing insertion rolls back every block this call added (pool
+        // entries, locked accounting, the blocks themselves) instead of leaving a half-reserved
+        // pool whose blocks are free but not reserved, or counted locked but not recorded.
+        size_t done = 0;
+        try {
+            p.blocks.reserve(p.blocks.size() + got.size());
+            for (auto& x : got) {
+                p.reserved.emplace(x.first, bytes);
+                try {
+                    if (x.second) p.locked.emplace(x.first, std::make_pair(pin, bytes));
+                } catch (...) {
+                    p.reserved.erase(x.first);
+                    throw;
+                }
+                p.blocks.push_back({x.first, bytes});   // capacity reserved: cannot throw
+                if (x.second) p.locked_total += bytes;
+                ++done;
             }
+        } catch (...) {
+            for (size_t i = 0; i < got.size(); ++i) {
+                void* b = got[i].first;
+                if (i < done) {
+                    for (size_t j = p.blocks.size(); j-- > 0;)
+                        if (p.blocks[j].ptr == b) p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) j);
+                    p.reserved.erase(b);
+                    if (got[i].second) {
+                        p.locked.erase(b);
+                        p.locked_total -= bytes;
+                    }
+                }
+                if (got[i].second) pin->unpin(b);
+                ::operator delete(b, std::align_val_t(kAlign));
+            }
+            return false;
         }
         return true;
     }

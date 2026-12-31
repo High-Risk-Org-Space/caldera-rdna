@@ -42,28 +42,32 @@ public:
     }
 
     void added(void* host, size_t bytes) {
+        if (host == nullptr || bytes == 0) return;
         void* d = nullptr;
         if (hipHostGetDevicePointer(&d, host, 0) != hipSuccess || d == nullptr || d == host) return;
         Range r;
         r.lo = (uint64_t) d & ~(kPiece - 1);
-        r.hi = ((uint64_t) d + bytes + kPiece - 1) & ~(kPiece - 1);
+        // Saturate instead of wrapping: a range that would wrap the address space is treated as
+        // reaching its end, so shares()/reroute() stay conservative rather than empty.
+        const uint64_t end = (uint64_t) bytes > ~uint64_t(0) - (uint64_t) d ? ~uint64_t(0) : (uint64_t) d + bytes;
+        r.hi = end > ~uint64_t(0) - (kPiece - 1) ? ~uint64_t(0) & ~(kPiece - 1)
+                                                 : (end + kPiece - 1) & ~(kPiece - 1);
         std::lock_guard<std::mutex> g(mu_);
+        // Re-registering the same host pointer replaces its range: release the old reservations
+        // and taken-piece accounting first, or they leak and taken_ only ever grows (theme 3).
+        release_locked(host);
         if (on_) reserve(r.lo, r.hi, r);
         ranges_[host] = std::move(r);
     }
 
     void removed(void* host) {
         std::lock_guard<std::mutex> g(mu_);
-        const auto it = ranges_.find(host);
-        if (it == ranges_.end()) return;
-        for (void* p : it->second.held) basalt::platform::release_noaccess(p);
-        taken_.fetch_sub(it->second.taken.size());
-        ranges_.erase(it);
+        release_locked(host);
     }
 
     // Whether host memory [p, p + n) shares its address with a card address of registered RAM.
     bool shares(const void* p, size_t n) const {
-        const uint64_t a = (uint64_t) p, b = a + (n ? n : 1);
+        const uint64_t a = (uint64_t) p, b = (uint64_t) (n ? n : 1) > ~uint64_t(0) - a ? ~uint64_t(0) : a + (n ? n : 1);
         std::lock_guard<std::mutex> g(mu_);
         for (const auto& [host, r] : ranges_)
             if (a < r.hi && b > r.lo) return true;
@@ -73,7 +77,7 @@ public:
     // Only pieces the host held before they could be reserved, normally none at all.
     bool reroute(const void* p, size_t n) const {
         if (taken_.load(std::memory_order_acquire) == 0) return false;
-        const uint64_t a = (uint64_t) p, b = a + (n ? n : 1);
+        const uint64_t a = (uint64_t) p, b = (uint64_t) (n ? n : 1) > ~uint64_t(0) - a ? ~uint64_t(0) : a + (n ? n : 1);
         std::lock_guard<std::mutex> g(mu_);
         for (const auto& [host, r] : ranges_)
             for (uint64_t t : r.taken)
@@ -123,6 +127,15 @@ private:
     HostAlias() {
         const char* e = std::getenv("BASALT_HIP_HOST_ALIAS");
         on_ = !(e && std::strcmp(e, "0") == 0);
+    }
+
+    // mu_ held. Drops host's range, if any, returning its reservations and taken count.
+    void release_locked(void* host) {
+        const auto it = ranges_.find(host);
+        if (it == ranges_.end()) return;
+        for (void* p : it->second.held) basalt::platform::release_noaccess(p);
+        taken_.fetch_sub(it->second.taken.size(), std::memory_order_release);
+        ranges_.erase(it);
     }
 
     void reserve(uint64_t lo, uint64_t hi, Range& r) {

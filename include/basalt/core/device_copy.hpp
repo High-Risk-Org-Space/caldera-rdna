@@ -51,6 +51,18 @@ inline cudaError_t device_copy(void* dst, const void* src, size_t count, cudaMem
 #endif
 }
 
+/// Uploads pageable host memory on `stream` and waits for that stream, so the host buffer may
+/// be freed or reused the moment this returns. A bare cudaMemcpyAsync from pageable memory
+/// gives no such guarantee (the driver may still be reading the buffer after return, and on
+/// HIP there is no staging promise at all), so a local vector handed to it is a use-after-free
+/// waiting for a slow copy (theme 3). Pinned staging avoids the wait; this is for buffers
+/// whose lifetime ends at the call.
+inline cudaError_t device_upload_pageable(void* dst, const void* src, size_t count, cudaStream_t stream) {
+    const cudaError_t e = cudaMemcpyAsync(dst, src, count, cudaMemcpyHostToDevice, stream);
+    if (e != cudaSuccess) return e;
+    return cudaStreamSynchronize(stream);
+}
+
 /// Drains the latched CUDA error and reports it under `what`: true when the latch was empty.  The latch holds
 /// the first error since the last drain, so the checkpoints bound the interval an error belongs to.
 inline bool cuda_drain_error(const char* what) {

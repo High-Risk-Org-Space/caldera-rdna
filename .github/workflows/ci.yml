@@ -116,7 +116,7 @@ jobs:
       - name: Build wired portable native tests (HIP compile proof)
         run: |
           cmake --build build-hip --parallel 4 --target \
-            grammar_tests gpu_check_helper_test silent_fallback_test qwen4exp_dflash2_vocab_test qwen4exp_draft_step_checks_test shipped_profiles_test \
+            grammar_tests gpu_check_helper_test silent_fallback_test arch_guard_test async_lifetime_test qwen4exp_dflash2_vocab_test qwen4exp_draft_step_checks_test shipped_profiles_test \
             model_registry_test iq1s_parity native_expert_parity \
             route_tail_skip_parity sampler_parity logprobs_parity \
             gqa_attn_parity silu_parity \
@@ -134,7 +134,7 @@ jobs:
       - name: Run cpu-labelled tests among those built
         run: |
           ctest --test-dir build-hip --output-on-failure -R \
-            '^(grammar_tests|gpu_check_helper_test|silent_fallback_test|qwen4exp_dflash2_vocab_test|qwen4exp_draft_step_checks_test|shipped_profiles_test|model_registry_test|iq1s_parity_cpu|native_expert_parity_cpu_.*|native_expert_parity_q8k_quant|native_expert_parity_mxfp4|file_expert_source_test|file_expert_landed_test|expert_cache_accounting_test|land_failure_test|checkpoint_deferral_test|loader_staging_test|conversation_validation_test|conversation_transfer_test|ple_bf16_parity|glm5next_malformed_pack_test|museglimmer_malformed_pack_test|qwen35_malformed_pack_test|inkling2_malformed_pack_test)$'
+            '^(grammar_tests|gpu_check_helper_test|silent_fallback_test|arch_guard_test|async_lifetime_test|qwen4exp_dflash2_vocab_test|qwen4exp_draft_step_checks_test|shipped_profiles_test|model_registry_test|iq1s_parity_cpu|native_expert_parity_cpu_.*|native_expert_parity_q8k_quant|native_expert_parity_mxfp4|file_expert_source_test|file_expert_landed_test|expert_cache_accounting_test|land_failure_test|checkpoint_deferral_test|loader_staging_test|conversation_validation_test|conversation_transfer_test|ple_bf16_parity|glm5next_malformed_pack_test|museglimmer_malformed_pack_test|qwen35_malformed_pack_test|inkling2_malformed_pack_test)$'
       # Skip falsifier: gpu-labelled tests on this GPU-less runner must report
       # Skipped (exit 77), never Passed and never Failed.
       - name: Skip falsifier (no GPU here, must report Skipped)

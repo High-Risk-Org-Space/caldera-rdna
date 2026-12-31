@@ -67,6 +67,8 @@ struct BatchShared {
 class BatchSession : public ModelSession {
 public:
     Result decode_batch(ModelSession* const* peers, const DecodeRequest* reqs, int n) final {
+        if (n < 1 || peers == nullptr || reqs == nullptr)
+            return {Status::Error, std::string(batch_name()) + ": empty batch"};
         if (n == 1) return peers[0]->decode_window(reqs[0]);
         const std::string who = batch_name();
         std::vector<BatchSession*> ss;
@@ -245,6 +247,8 @@ public:
     }
 
     Result decode_batch_stage1(ModelSession* const* peers, const DecodeRequest* reqs, int n) final {
+        if (n < 1 || peers == nullptr || reqs == nullptr)
+            return {Status::Error, std::string(batch_name()) + ": empty split pipeline batch"};
         const std::string who = batch_name();
         if (!split_stage_.active || (int) split_stage_.ss.size() != n)
             return {Status::Error, who + ": stage 1 called without a matching stage 0"};

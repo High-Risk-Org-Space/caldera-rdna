@@ -15,6 +15,7 @@
 
 #include "basalt/artifact/dequant.hpp"        // the host dequantizers for an embedding row the pack stores packed
 #include "basalt/artifact/gguf_reader.hpp"  // ggml_type_name, for the dense types a pack carries
+#include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/dense_ops.hpp"
@@ -388,6 +389,7 @@ GlmForward::~GlmForward() {
     delete prompt_;
     if (h_ids_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_));
     if (h_x_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x_));
+    if (pin_bounds_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(pin_bounds_));
     delete s_;
 }
 
@@ -770,10 +772,21 @@ bool GlmForward::proj_mmq(const DevTensor& w, const float* x, float* y, int T, i
         mmq_ids_n_ = T;
     }
     mmq::quantize(x, nullptr, mmq_xq_, w.type, K, K, T, session_.stream());
-    host_bounds_ = {0, T};  // one matrix, so one expert's rows are all of them
-    if (!ck(cudaMemcpyAsync(mmq_bounds_, host_bounds_.data(), host_bounds_.size() * sizeof(int32_t),
-                            cudaMemcpyHostToDevice, session_.stream()), "wide-window bounds", err))
-        return false;
+    if (pin_bounds_rows_ != T) {
+        // Pinned staging, rewritten only when the row count changes: the stream is drained
+        // first so no in-flight copy is still reading the pinned words (theme 3).
+        if (pin_bounds_ == nullptr &&
+            !ck(cudaHostAlloc(reinterpret_cast<void**>(&pin_bounds_), 2 * sizeof(int32_t), cudaHostAllocDefault),
+                "wide-window bounds staging", err))
+            return false;
+        if (!ck(cudaStreamSynchronize(session_.stream()), "wide-window bounds drain", err)) return false;
+        pin_bounds_[0] = 0;   // one matrix, so one expert's rows are all of them
+        pin_bounds_[1] = T;
+        if (!ck(cudaMemcpyAsync(mmq_bounds_, pin_bounds_, 2 * sizeof(int32_t), cudaMemcpyHostToDevice,
+                                session_.stream()), "wide-window bounds", err))
+            return false;
+        pin_bounds_rows_ = T;
+    }
     mmq::Product p;
     p.w = wdev;
     p.type = w.type;
@@ -937,8 +950,9 @@ bool GlmForward::embed(const int32_t* tokens, int T, float* out, std::string& er
         else if (te->type == kQ6_K)
             for (int b = 0; b < E / 256; ++b) dequantize_q6_K(p + b * 210, dst + b * 256);
     }
-    return ck(cudaMemcpyAsync(out, host.data(), host.size() * sizeof(float), cudaMemcpyHostToDevice,
-                              session_.stream()), "embedding", err);
+    // host is a local: the upload must have landed before it is destroyed (theme 3).
+    return ck(core::device_upload_pageable(out, host.data(), host.size() * sizeof(float), session_.stream()),
+              "embedding", err);
 }
 
 bool GlmForward::layernorm_rows(const float* x, const float* w, const float* b, float* y, int T, int n, float eps,
@@ -1087,8 +1101,8 @@ bool GlmForward::dsa_cells(int layer, int idx_layer, int T, int64_t pos, int& n_
                 tail[(size_t) sl * T + t] = cell >= start ? (int32_t) cell : kNoCell;
             }
         }
-        if (!ck(cudaMemcpyAsync(s->tail_idxs, tail.data(), tail.size() * sizeof(int32_t), cudaMemcpyHostToDevice,
-                                session_.stream()), "tail cells", err)) return false;
+        if (!ck(core::device_upload_pageable(s->tail_idxs, tail.data(), tail.size() * sizeof(int32_t),
+                                             session_.stream()), "tail cells", err)) return false;
         tail_pos_ = pos;
         tail_T_ = T;
     }
@@ -1107,8 +1121,8 @@ bool GlmForward::dsa_cells(int layer, int idx_layer, int T, int64_t pos, int& n_
             std::vector<int32_t> host((size_t) KP * n_pool);
             for (int p = 0; p < n_pool; ++p)
                 for (int sl = 0; sl < KP; ++sl) host[(size_t) sl * n_pool + p] = (int32_t) ((int64_t) p * KP + sl);
-            if (!ck(cudaMemcpyAsync(s->pool_idxs, host.data(), host.size() * sizeof(int32_t), cudaMemcpyHostToDevice,
-                                    session_.stream()), "pool members", err)) return false;
+            if (!ck(core::device_upload_pageable(s->pool_idxs, host.data(), host.size() * sizeof(int32_t),
+                                                 session_.stream()), "pool members", err)) return false;
             pool_table_n_ = n_pool;
         }
     }
@@ -1152,8 +1166,8 @@ bool GlmForward::mla_read(int layer, int T, float* latent, const int32_t* ids, i
     if (!proj_heads(model_.tensor(layer, "attn_k_b.weight"), s->q, s->q_abs, T, nH, KV, QK, err)) return false;
     // run() uploads the window's lengths once; the drafter's own window still brings its own.
     if (host_len != host_len_.data() &&
-        !ck(cudaMemcpyAsync(s->cache_len, host_len, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice,
-                            session_.stream()), "cache lengths", err))
+        !ck(core::device_upload_pageable(s->cache_len, host_len, (size_t) T * sizeof(int32_t), session_.stream()),
+            "cache lengths", err))
         return false;
     // kMlaRows rows a read: a row's attention is its own (its split partials are combined per row), so the rows come
     // out the same however the window is cut, and the workspace stays the size of one read
@@ -1667,10 +1681,11 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
         host_len_[t] = (int32_t) (pos + t + 1);
     }
     // The window's positions and cache lengths, once for every sparse layer that reads them.
+    // host_pos_/host_len_ are rewritten next window: both uploads land before this returns.
     if (!ck(cudaMemcpyAsync(s->pos_i32, host_pos_.data(), (size_t) n_tokens * sizeof(int32_t), cudaMemcpyHostToDevice,
                             session_.stream()), "positions", err) ||
-        !ck(cudaMemcpyAsync(s->cache_len, host_len_.data(), (size_t) n_tokens * sizeof(int32_t),
-                            cudaMemcpyHostToDevice, session_.stream()), "cache lengths", err))
+        !ck(core::device_upload_pageable(s->cache_len, host_len_.data(), (size_t) n_tokens * sizeof(int32_t),
+                                         session_.stream()), "cache lengths", err))
         return false;
 
     if (!embed(tokens, n_tokens, s->normed, err)) return false;

@@ -325,12 +325,23 @@ public:
     /// Whether this round of `slots` running slots takes arm 0.
     bool first(int slots) {
         if (slots < 2) {
+            // Settle a pending retry before forgetting the class (theme 3): leaving retry_ set
+            // with key_ = -1 made the next multi-slot round index value_[-1] and friends.
+            if (retry_ && key_ >= 0) {
+                const double best = value_[key_][1 - arm_];
+                wait_[key_] = best > 0.0 && value_[key_][arm_] < best * (1.0 - kClear)
+                                  ? std::min<int64_t>(2 * wait_[key_], kRefreshRuns * kBackoffMax)
+                                  : kRefreshRuns;
+                due_[key_] = runs_[key_] + wait_[key_];
+            }
+            retry_ = false;
             key_ = -1;
+            run_ = 0;
             return true;
         }
         const int key = GroupPolicy::klass(slots);
         if (key != key_ || ++run_ >= kRun) {
-            if (retry_) {   // the retried arm's run ended: clearly behind, the next retry waits longer
+            if (retry_ && key_ >= 0) {   // the retried arm's run ended: clearly behind, the next retry waits longer
                 const double best = value_[key_][1 - arm_];
                 wait_[key_] = best > 0.0 && value_[key_][arm_] < best * (1.0 - kClear) ? std::min<int64_t>(2 * wait_[key_], kRefreshRuns * kBackoffMax)
                                                                                        : kRefreshRuns;
