@@ -24,6 +24,7 @@
 // it (both sides NaN, every difference NaN, memcmp sees identical bits).
 // Usage: qsa_prompt_attn_parity [context=32768] [queries=2048] [reps=5]
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
@@ -272,19 +273,19 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
     }
     // 3. speed
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     float ms_old = 0, ms_new = 0;
-    cudaEventRecord(e0);
+    BASALT_GPU_CHECK(cudaEventRecord(e0));
     for (int r = 0; r < reps; ++r) old_run();
-    cudaEventRecord(e1);
+    BASALT_GPU_CHECK(cudaEventRecord(e1));
     ck(cudaEventSynchronize(e1), "time");
-    cudaEventElapsedTime(&ms_old, e0, e1);
-    cudaEventRecord(e0);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_old, e0, e1));
+    BASALT_GPU_CHECK(cudaEventRecord(e0));
     for (int r = 0; r < reps; ++r) new_run();
-    cudaEventRecord(e1);
+    BASALT_GPU_CHECK(cudaEventRecord(e1));
     ck(cudaEventSynchronize(e1), "time");
-    cudaEventElapsedTime(&ms_new, e0, e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_new, e0, e1));
     // 3. batch independence: queries [at, at + m) computed as their own batch, at offsets off the kernel's tile
     // grid, a batch of one, and the chunk's tail
     bool same = true;
@@ -304,7 +305,7 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         if (!eq) std::printf("  batch of %lld queries from %lld differs from the full chunk%s\n", (long long) m,
                              (long long) at, bad_sub ? " (non-finite values)" : "");
         same &= eq;
-        cudaFree(d_sub);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_sub));
     }
     // 4. the gate fused into the epilogue. int8 and fp16: the gated entry against the kernel's fp32 output plus
     // gate_attn. NVFP4: the gated entry takes the UNROTATED q and rotates q and the output itself, so it runs
@@ -358,29 +359,29 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         gate_same = eq;
         if (fmt == 3) {   // reps of each, interleaved, so any other load on the GPU hits both sides alike
             cudaEvent_t g0, g1;
-            cudaEventCreate(&g0);
-            cudaEventCreate(&g1);
+            BASALT_GPU_CHECK(cudaEventCreate(&g0));
+            BASALT_GPU_CHECK(cudaEventCreate(&g1));
             float t_ref = 0.0f, t_fused = 0.0f;
             for (int r = 0; r < reps; ++r) {
-                cudaEventRecord(g0);
+                BASALT_GPU_CHECK(cudaEventRecord(g0));
                 ref_run();
-                cudaEventRecord(g1);
+                BASALT_GPU_CHECK(cudaEventRecord(g1));
                 ck(cudaEventSynchronize(g1), "time");
                 float ms = 0.0f;
-                cudaEventElapsedTime(&ms, g0, g1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, g0, g1));
                 t_ref += ms;
-                cudaEventRecord(g0);
+                BASALT_GPU_CHECK(cudaEventRecord(g0));
                 fused_run();
-                cudaEventRecord(g1);
+                BASALT_GPU_CHECK(cudaEventRecord(g1));
                 ck(cudaEventSynchronize(g1), "time");
-                cudaEventElapsedTime(&ms, g0, g1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, g0, g1));
                 t_fused += ms;
             }
             std::printf("nvfp4 gate: unfused %.3f ms, fused %.3f ms per chunk\n", t_ref / (float) reps, t_fused / (float) reps);
-            cudaEventDestroy(g0);
-            cudaEventDestroy(g1);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(g0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(g1));
         }
-        cudaFree((void*) d_qf); cudaFree(d_a); cudaFree(d_b); cudaFree(d_qr); cudaFree(d_at);
+        BASALT_GPU_CHECK_QUIET(cudaFree((void*) d_qf)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a)); BASALT_GPU_CHECK_QUIET(cudaFree(d_b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_qr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_at));
     }
     // 5. int8: the union prompt kernel (the fast path for the 16-query-head shapes) must read a group stored with
     //    an inf scale as zero, not as 0 * inf = NaN. The union takes 16 query heads over 2 KV heads and refuses
@@ -417,9 +418,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
             std::printf("  the union kernel read %ld non-finite value(s) from a poisoned group\n", badu);
             union_ok = false;
         }
-        cudaFree((void*) d_uq);
-        cudaFree(d_union);
-        cudaFree(d_uscratch);
+        BASALT_GPU_CHECK_QUIET(cudaFree((void*) d_uq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_union));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_uscratch));
     }
     const bool tc_bounds = fmt != 2;   // int8, fp16 and NVFP4 take the tensor-core bounds, q4_0 the looser 4-bit ones
     const bool ok1 = tc_bounds ? err_new <= 1.5e-3 * ref_scale : err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale);
@@ -437,11 +438,11 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
     if (bad_new || bad_old)
         std::printf("  %zu non-finite new-kernel values, %zu old-kernel (a non-finite output is a failure, the "
                     "error maxima cannot see it)\n", bad_new, bad_old);
-    cudaFree((void*) d_ids); cudaFree((void*) d_steps); cudaFree((void*) d_q); cudaFree(d_old); cudaFree(d_new);
-    cudaFree(scratch);
-    cudaFree((void*) pl.k_q); cudaFree((void*) pl.v_q); cudaFree((void*) pl.k_scale); cudaFree((void*) pl.v_scale);
-    cudaFree((void*) pl.k_pool); cudaFree((void*) pl.v_pool); cudaFree((void*) pl.page_table);
-    cudaFree((void*) pl.k_q4); cudaFree((void*) pl.v_q4);
+    BASALT_GPU_CHECK_QUIET(cudaFree((void*) d_ids)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) d_steps)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_old)); BASALT_GPU_CHECK_QUIET(cudaFree(d_new));
+    BASALT_GPU_CHECK_QUIET(cudaFree(scratch));
+    BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.k_q)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.v_q)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.k_scale)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.v_scale));
+    BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.k_pool)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.v_pool)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.page_table));
+    BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.k_q4)); BASALT_GPU_CHECK_QUIET(cudaFree((void*) pl.v_q4));
     return ok1 && ok2 && okf && union_ok ? 0 : 1;
 }
 }  // namespace

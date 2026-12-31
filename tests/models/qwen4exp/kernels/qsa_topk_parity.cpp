@@ -16,6 +16,7 @@
 // Usage: qsa_topk_parity --selftest
 //        qsa_topk_parity CONTEXT [QUERIES=256] [REPS=10] [CAPACITY=CONTEXT] [COUNT=1]   (COUNT=0: no block count)
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -115,12 +116,12 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
     ck(cudaMemcpy(d_steps, steps.data(), steps.size() * 4, cudaMemcpyHostToDevice), "upload");
     std::vector<int32_t> a((size_t) (nq * cap)), b(a.size()), c(a.size());
     const auto free_buffers = [&] {
-        cudaFree(d_steps);
-        cudaFree(d_scores);
-        cudaFree(ids_ref);
-        cudaFree(ids_new);
-        cudaFree(ids_part);
-        cudaFree(d_part);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_steps));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_scores));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ids_ref));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ids_new));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ids_part));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_part));
     };
     // the queries of `got` whose cells are the reference's, -1 when one of the three checked on the CPU is not the
     // CPU's selection
@@ -231,7 +232,7 @@ bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted,
     const float t_part = counted ? timed([&] {
         k::qsa_block_topk_part(d_scores, d_steps, nq, max_blocks, cap, s, ids_part, d_part, part_bytes, nullptr, active);
     }) : 0.0f;
-    cudaEventDestroy(e0); cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     free_buffers();
     bool ok = true;
     std::string sets_line;

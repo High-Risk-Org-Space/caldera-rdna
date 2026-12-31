@@ -13,6 +13,7 @@
 // another stream of the same card.  The span copy goes through the card's copy queue and finishes only after the
 // burst; the kernels do not wait for it.
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 
 #include <cuda_runtime.h>
@@ -86,7 +87,7 @@ int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
-        cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         std::printf("dm_table_put_parity: no CUDA device, skipped\n");
         return 77;
     }
@@ -188,14 +189,14 @@ int main(int argc, char** argv) {
                             if (!ck(cudaMemcpyAsync(d_dst + (size_t) c * kBlob, h_src + (size_t) c * kBlob, kBlob,
                                                     cudaMemcpyHostToDevice, r), "burst copy"))
                                 return 1;
-                    cudaEventRecord(ev_r, r);
+                    BASALT_GPU_CHECK(cudaEventRecord(ev_r, r));
                     const auto t0 = std::chrono::steady_clock::now();
                     bool ok = true;
                     if (m == 0) ok = put_span(d_copy, idx, pinned, s);
                     else if (m == 1) ok = put_list(d_put, idx, ref, s);
                     else if (m == 2) ok = ck(cudaMemsetAsync(d_zero, 0, 64, s), "memset");
                     else ok = basalt::kernels::dec_moe_zero_words(d_zero, 16, s);
-                    cudaEventRecord(ev_s, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(ev_s, s));
                     if (!ok) return 1;
                     while (cudaEventQuery(ev_s) == cudaErrorNotReady) {
                     }
@@ -210,12 +211,12 @@ int main(int argc, char** argv) {
                             burst ? (" | the burst (" + std::to_string(kCopies) + " expert copies) ends after " +
                                      std::to_string((int) burst_us) + " us").c_str() : "");
             }
-        cudaFree(d_dst);
-        cudaFreeHost(h_src);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_dst));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_src));
     }
-    cudaFree(d_put);
-    cudaFree(d_copy);
-    cudaFree(d_zero);
-    cudaFreeHost(pinned);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_put));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_copy));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_zero));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(pinned));
     return fails == 0 ? 0 : 1;
 }

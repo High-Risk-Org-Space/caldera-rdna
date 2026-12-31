@@ -5,6 +5,7 @@
 // a microbench line per kernel with the keys warm in L2 and flushed from it.
 //   qsa_scores_parity [iters]
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 
@@ -44,17 +45,17 @@ const int64_t MAXB = 32769;   // 131,076 cells
 
 double time_us(cudaStream_t st, int iters, char* flush, size_t flush_n, const std::function<void()>& call) {
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     double tot = 0;
     for (int it = 0; it < iters; ++it) {
         if (flush) ck(cudaMemsetAsync(flush, it, flush_n, st), "flush");
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         call();
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
         tot += ms;
     }
     return tot / iters * 1000.0;

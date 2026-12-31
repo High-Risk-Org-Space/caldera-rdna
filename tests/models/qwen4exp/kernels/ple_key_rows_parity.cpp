@@ -5,6 +5,7 @@
 // then both forms captured as graphs and timed.
 //   ple_key_rows_parity [iters]
 #include "basalt/models/qwen4exp/kernels/native_gr_postops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
@@ -266,16 +267,16 @@ int main(int argc, char** argv) {
                 if (v == 0) chain(0, T, hist, snap); else window(T, nullptr);
                 ck(cudaStreamEndCapture(st, &g), "end capture");
                 ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
-                for (int i = 0; i < 20; ++i) cudaGraphLaunch(ge, st);
+                for (int i = 0; i < 20; ++i) BASALT_GPU_CHECK(cudaGraphLaunch(ge, st));
                 cudaEvent_t e0, e1;
-                cudaEventCreate(&e0); cudaEventCreate(&e1);
-                cudaEventRecord(e0, st);
-                for (int i = 0; i < iters; ++i) cudaGraphLaunch(ge, st);
-                cudaEventRecord(e1, st);
+                BASALT_GPU_CHECK(cudaEventCreate(&e0)); BASALT_GPU_CHECK(cudaEventCreate(&e1));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, st));
+                for (int i = 0; i < iters; ++i) BASALT_GPU_CHECK(cudaGraphLaunch(ge, st));
+                BASALT_GPU_CHECK(cudaEventRecord(e1, st));
                 ck(cudaEventSynchronize(e1), "bench");
-                cudaEventElapsedTime(&ms[v], e0, e1);
-                cudaGraphExecDestroy(ge); cudaGraphDestroy(g);
-                cudaEventDestroy(e0); cudaEventDestroy(e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[v], e0, e1));
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge)); BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+                BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
             }
             std::printf("bench: %s key T=%d  per-row chain %.2f us  window %.2f us\n", forms[f].name, T,
                         1000.0f * ms[0] / iters, 1000.0f * ms[1] / iters);

@@ -16,6 +16,7 @@
 // a head's spread of near-top logits, and random columns quantized by native_quantize_q8_1.
 //   q80_vhead_parity [rows] [iters]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -212,30 +213,30 @@ int wide_check(int n_in, int rows, cudaStream_t s) {
         std::printf("planes screen n_in %d: %d rescored logits, differ from the chain reference %d; topk solo != batch %d; "
                     "top1 logit != reference %d\n", n_in, listed, bad, bad_solo, bad_top1);
         if (bad || bad_solo || bad_top1 || listed == 0) fail = 1;
-        cudaFree(sc); cudaFree(scr); cudaFree(scr1); cudaFree(lp); cudaFree(lp1); cudaFree(lg); cudaFree(id);
+        BASALT_GPU_CHECK_QUIET(cudaFree(sc)); BASALT_GPU_CHECK_QUIET(cudaFree(scr)); BASALT_GPU_CHECK_QUIET(cudaFree(scr1)); BASALT_GPU_CHECK_QUIET(cudaFree(lp)); BASALT_GPU_CHECK_QUIET(cudaFree(lp1)); BASALT_GPU_CHECK_QUIET(cudaFree(lg)); BASALT_GPU_CHECK_QUIET(cudaFree(id));
     }
     if (std::getenv("WIDE_TIME")) {   // the wide pass against 8-column launches, over a head too big for L2
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0); cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0)); BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (const int nc : {16, 32, 64, 96, 224}) {
             float tw = 0, tt = 0;
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int i = 0; i < 20; ++i) k::q80p_mmvq(wp, xq, y1, n_in, rows, nc, s);
-                cudaEventRecord(e1, s); cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&tw, e0, e1);
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s)); BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&tw, e0, e1));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int i = 0; i < 20; ++i)
                     for (int c0 = 0; c0 < nc; c0 += 8)
                         k::q80p_mmvq(wp, (const uint8_t*) xq + (size_t) c0 * xcol, y1 + (size_t) c0 * rows, n_in, rows, 8, s);
-                cudaEventRecord(e1, s); cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&tt, e0, e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s)); BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&tt, e0, e1));
             }
             std::printf("wide time n_in %d rows %d ncols %d: wide %.1f us, 8-column launches %.1f us\n", n_in, rows, nc,
                         tw * 50, tt * 50);
         }
     }
-    cudaFree(w8); cudaFree(wp); cudaFree(xq); cudaFree(xf); cudaFree(y0); cudaFree(y1);
+    BASALT_GPU_CHECK_QUIET(cudaFree(w8)); BASALT_GPU_CHECK_QUIET(cudaFree(wp)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(xf)); BASALT_GPU_CHECK_QUIET(cudaFree(y0)); BASALT_GPU_CHECK_QUIET(cudaFree(y1));
     return fail;
 }
 }  // namespace
@@ -314,7 +315,7 @@ int main(int argc, char** argv) {
         const bool ok = back == hw;
         std::printf("planes: pack + unpack %s\n", ok ? "bitwise the Q8_0 rows" : "DIFFERS");
         if (!ok) fail = 1;
-        cudaFree(rt);
+        BASALT_GPU_CHECK_QUIET(cudaFree(rt));
     }
 
     // ---- 2. the exact pass
@@ -375,7 +376,7 @@ int main(int argc, char** argv) {
             std::printf("q80p_mmvq rows %d + %d ncols %d: %s\n", r0, r1, nc, ok ? "bitwise the whole head's" : "DIFFERS");
             if (!ok) fail = 1;
         }
-        cudaFree(wq);
+        BASALT_GPU_CHECK_QUIET(cudaFree(wq));
     }
 
     if (wide_check(2048, 5000, s) || wide_check(2560, 4099, s)) fail = 1;
@@ -471,7 +472,7 @@ int main(int argc, char** argv) {
         std::printf("sampler K %2d: %ld draws (greedy, top_k 1..%d with top_p / min_p / temperature), %ld differ\n", K, draws,
                     K, differ);
         if (differ) fail = 1;
-        cudaFree(o0); cudaFree(o1); cudaFree(qd); cudaFree(p0); cudaFree(p1);
+        BASALT_GPU_CHECK_QUIET(cudaFree(o0)); BASALT_GPU_CHECK_QUIET(cudaFree(o1)); BASALT_GPU_CHECK_QUIET(cudaFree(qd)); BASALT_GPU_CHECK_QUIET(cudaFree(p0)); BASALT_GPU_CHECK_QUIET(cudaFree(p1));
     }
 
     // ---- 4. a share of the head on another card: the rows past r0 as a head of their own (its own copy, scratch and
@@ -581,16 +582,16 @@ int main(int argc, char** argv) {
             std::printf("split head sampler K %2d: %ld draws (greedy, top_k 1..%d with top_p / min_p / temperature), %ld differ\n",
                         K, draws, K, differ);
             if (differ) fail = 1;
-            cudaFree(o0); cudaFree(o1); cudaFree(qd); cudaFree(p0); cudaFree(p1);
+            BASALT_GPU_CHECK_QUIET(cudaFree(o0)); BASALT_GPU_CHECK_QUIET(cudaFree(o1)); BASALT_GPU_CHECK_QUIET(cudaFree(qd)); BASALT_GPU_CHECK_QUIET(cudaFree(p0)); BASALT_GPU_CHECK_QUIET(cudaFree(p1));
         }
-        cudaFree(wq); cudaFree(y2); cudaFree(scr1); cudaFree(xq1); cudaFree(kd1); cudaFreeHost(list); cudaFreeHost(link);
-        cudaFreeHost(input);
+        BASALT_GPU_CHECK_QUIET(cudaFree(wq)); BASALT_GPU_CHECK_QUIET(cudaFree(y2)); BASALT_GPU_CHECK_QUIET(cudaFree(scr1)); BASALT_GPU_CHECK_QUIET(cudaFree(xq1)); BASALT_GPU_CHECK_QUIET(cudaFree(kd1)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(list)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(link));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(input));
     }
 
     // ---- 5. cold microbench
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     void* flush = nullptr;
     ck(cudaMalloc(&flush, 256u << 20), "flush");
     const double mb8 = (double) hw.size() / 1e6, mbs = (double) rows * 2080 / 1e6;
@@ -601,7 +602,7 @@ int main(int argc, char** argv) {
                 const int K = v == 2 ? 1 : v == 3 ? 20 : 64;
                 if (v >= 2) ck(cudaMemcpyAsync(kd, &K, sizeof(int), cudaMemcpyHostToDevice, s), "k up");
                 ck(cudaMemsetAsync(flush, it, 256u << 20, s), "flush");
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 if (v == 0) {
                     k::native_mmvq(8, w8, xq, y0, kNin, rows, nc, s);
                 } else if (v == 1) {
@@ -609,10 +610,10 @@ int main(int argc, char** argv) {
                 } else {
                     k::q80p_vhead(wp, xq, y1, kNin, rows, nc, kd, scratch, s);
                 }
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 tot[v] += ms;
             }
         double u[5];
@@ -634,7 +635,7 @@ int main(int argc, char** argv) {
         ck(cudaMalloc(&scr1, k::q80p_vhead_scratch_bytes()), "scratch1");
         ck(cudaMemset(scr1, 0, k::q80p_vhead_scratch_bytes()), "scratch1 zero");
         cudaEvent_t em;
-        cudaEventCreate(&em);
+        BASALT_GPU_CHECK(cudaEventCreate(&em));
         void *link = nullptr, *input = nullptr, *scr0 = nullptr, *xq1 = nullptr;
         int* kd1 = nullptr;
         ck(cudaHostAlloc(&link, k::q80p_vhead_link_bytes(), cudaHostAllocMapped | cudaHostAllocPortable), "link");
@@ -656,7 +657,7 @@ int main(int argc, char** argv) {
                         k::q80p_vhead(wp, xq, y1, kNin, rows, nc, kd, scr0, s, r0, (unsigned*) link);
                     }
                     ck(cudaMemsetAsync(flush, it, 256u << 20, s), "flush");
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     if (v == 0) {
                         k::q80p_vhead(wp, xq, y1, kNin, rows, nc, kd, scr0, s, r0);
                     } else if (v == 1) {
@@ -664,16 +665,16 @@ int main(int argc, char** argv) {
                     } else {
                         k::q80p_vhead_fetch(input, link, xq1, kd1, kNin, nc, scr1, s);
                         k::q80p_vhead(wq, xq1, y0, kNin, r1, nc, kd1, scr1, s, -1, nullptr, (const unsigned*) link);
-                        cudaEventRecord(em, s);
+                        BASALT_GPU_CHECK(cudaEventRecord(em, s));
                         k::q80p_vhead_list(y0, r1, nc, kd1, scr1, list, link, s);
                     }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     tot[v] += ms;
                     if (v == 2) {
-                        cudaEventElapsedTime(&ms, em, e1);
+                        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, em, e1));
                         tot[3] += ms;
                     }
                 }
@@ -684,14 +685,14 @@ int main(int argc, char** argv) {
                         "%6.1f us (list %5.1f us, %.0f listed per column)\n", nc, r0, 1e3 * tot[0] / iters,
                         1e3 * tot[1] / iters, r1, 1e3 * tot[2] / iters, 1e3 * tot[3] / iters, (double) listed / nc);
         }
-        cudaFree(wq);
-        cudaFree(scr1);
-        cudaFree(scr0);
-        cudaFree(xq1);
-        cudaFree(kd1);
-        cudaFreeHost(link);
-        cudaFreeHost(input);
-        cudaFreeHost(list);
+        BASALT_GPU_CHECK_QUIET(cudaFree(wq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(scr1));
+        BASALT_GPU_CHECK_QUIET(cudaFree(scr0));
+        BASALT_GPU_CHECK_QUIET(cudaFree(xq1));
+        BASALT_GPU_CHECK_QUIET(cudaFree(kd1));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(link));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(input));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(list));
     }
     std::printf("%s\n", fail ? "q80_vhead_parity: FAIL" : "q80_vhead_parity: OK");
     return fail;

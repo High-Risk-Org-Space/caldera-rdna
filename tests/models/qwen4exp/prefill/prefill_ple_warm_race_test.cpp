@@ -5,6 +5,7 @@
 // driver stalling.
 // Exit 77 without a CUDA device or with too little free VRAM for the warm-up buffers.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <basalt/platform/system.hpp>
 
@@ -32,7 +33,7 @@ int main() {
         std::printf("SKIP: %zu MiB free; the warm-up buffers need more\n", free_b >> 20);
         return 77;
     }
-    cudaDeviceSynchronize();  // the first call in a process pays the library load; keep it out of the timings
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());  // the first call in a process pays the library load; keep it out of the timings
 
     // Primer: settle any lazily-spawned cuBLAS/driver-internal threads before counting threads.
     basalt::prefill::Gemm::warm_ple_products(256);
@@ -69,7 +70,7 @@ int main() {
     uint8_t* probe = nullptr;
     if (cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) != cudaSuccess ||
         cudaMalloc((void**) &probe, 4096) != cudaSuccess) {
-        (void) cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         return failures != 0 ? 1 : 77;
     }
     std::atomic<bool> worker_done{false};
@@ -78,13 +79,13 @@ int main() {
         worker_done.store(true);
     });
     for (int i = 0; i < 5000 && !worker_done.load(); ++i) {
-        cudaMemsetAsync(probe, 0, 4096, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaMemsetAsync(probe, 0, 4096, st));
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
     }
     worker.join();
-    cudaDeviceSynchronize();
-    cudaFree(probe);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
+    BASALT_GPU_CHECK_QUIET(cudaFree(probe));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     check("warm-ups beside driver traffic complete", worker_done.load());
 
     return failures != 0;

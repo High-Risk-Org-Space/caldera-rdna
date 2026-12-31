@@ -13,6 +13,7 @@
 // (with its gathers, and its products alone), microseconds per expert and the achieved int8/fp16 TFLOP/s.
 // --no-ref, --bench.  Exit 77 without a CUDA device.
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -46,7 +47,7 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -483,8 +484,8 @@ template <typename F> double time_ms(F f, cudaStream_t s, int reps) {
         ck(cudaEventElapsedTime(&ms, a, b), "elapsed");
         v.push_back(ms);
     }
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     std::sort(v.begin(), v.end());
     return v[v.size() / 2];
 }

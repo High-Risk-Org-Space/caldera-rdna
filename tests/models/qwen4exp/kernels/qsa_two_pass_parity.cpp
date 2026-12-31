@@ -13,6 +13,7 @@
 //                                    does not run
 //   qsa_two_pass_parity --bench      per-call times and TFLOP/s of both scorers at 32K / 128K / 256K
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
 
@@ -321,7 +322,7 @@ void bench_one(int64_t ctx) {
     std::printf("ctx %6lld, 256 queries: 3xTF32 scorer %8.1f us a call (%.1f TFLOP/s), two-pass %8.1f us a call with "
                 "the key norms once per 8 calls (%.1f TFLOP/s single-pass equivalent), %.2fx\n",
                 (long long) ctx, us3, flop3 / (us3 * 1e6), us2, flop1 / (us2 * 1e6), us3 / us2);
-    cudaEventDestroy(e0); cudaEventDestroy(e1); cudaEventDestroy(e2);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e2));
     unsigned long long zero[tp::kStatCount];
     k::qsa_two_pass_stats(zero, true, nullptr);
     release(d);

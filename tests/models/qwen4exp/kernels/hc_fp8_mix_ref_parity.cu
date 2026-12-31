@@ -23,6 +23,7 @@
 //
 //     build/hc_fp8_mix_ref_parity [--bench] [--reps N] [--dump FILE | --compare FILE]
 #include "../../../../src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
@@ -455,7 +456,10 @@ void bench(const Dev& d, int reps) {
     CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
     constexpr int kN = 48;
     const double floor_us = graph_us(st, kN, reps, [&] {
-        for (int i = 0; i < kN; ++i) empty_kernel<<<1, 32, 0, st>>>();
+        for (int i = 0; i < kN; ++i) {
+            empty_kernel<<<1, 32, 0, st>>>();
+            BASALT_GPU_CHECK_LAUNCH();  // inside capture: GetLastError enqueues nothing, only reports a bad launch
+        }
     });
     std::printf("\nbench: us per read, %d consecutive reads in a graph (first kernel a programmatic dependent of the previous "
                 "read), median of %d replays; cold = reads cycle through %d weight sets\n", kN, reps, kColdSets);

@@ -23,6 +23,7 @@
 // --bench adds: the VRAM share's grouped call (us, GB/s of expert bytes), and per ring on CUDA0 the route + wait
 // with and without peer entries, alone and behind the VRAM call (what CUDA0 waits for the peer).
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -254,21 +255,21 @@ void check_iq_q5_reference(const K::NativeExpertLayout& layout, const std::vecto
 
 double time_us(cudaStream_t s, int iters, const std::function<void()>& f) {
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     for (int i = 0; i < 5; ++i) f();
     double best = 1e30;
     for (int rep = 0; rep < 3; ++rep) {
-        cudaEventRecord(e0, s);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, s));
         for (int i = 0; i < iters; ++i) f();
-        cudaEventRecord(e1, s);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
         best = std::min(best, 1e3 * ms / iters);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     return best;
 }
 
@@ -953,7 +954,7 @@ int main(int argc, char** argv) {
                 if (nc > 0) bad2 += std::memcmp(xm0.data(), h_x + (size_t) 5 * MT * H, xm0.size()) != 0;
                 if (np > 0) bad2 += std::memcmp(xqm0.data(), h_xq + 5 * xq_stride, xqm0.size()) != 0;
                 bad2 += h_words[0] != w0 || h_words[16] != w16;
-                cudaFree(d_pub);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_pub));
                 std::snprintf(what, sizeof what, "split route T=%d", T);
                 report(what, l, bad2, (size_t) 6);
                 // mode 1 with xq == nullptr (tile layers): plan-only single-block launch matches P
@@ -1027,13 +1028,13 @@ int main(int argc, char** argv) {
                     const auto s1 = down(d_bo1, (size_t) H);
                     for (size_t c = 0; c < (size_t) H; ++c)
                         ndw += std::memcmp(&a[(size_t) tok * H + c], &s1[c], 4) != 0;
-                    cudaFree(d_p1); cudaFree(d_id1); cudaFree(d_w1); cudaFree(d_bo1); cudaFree(d_pt1); cudaFree(d_xq1);
-                    cudaFreeHost(h_c1); cudaFreeHost(h_pr1);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_p1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_id1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_bo1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pt1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xq1));
+                    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_c1)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_pr1));
                 }
                 std::snprintf(what, sizeof what, "tail width-invariance T=%d vs T=1", T);
                 report(what, l, ndw, (size_t) 2 * H);
             }
-            cudaFree(d_p2);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_p2));
             if (bench) {   // the combine alone, tiers landed 
                 const double uc = time_us(s0, 200, [&] {
                     K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo, H, KK, T, h_words + 32,
@@ -1057,7 +1058,7 @@ int main(int argc, char** argv) {
                     std::printf("  bench: combine, no wait T=%d (%d peer, %d cpu rows of %d): %.2f us per launch\n", T, np,
                                 nc, n, uc);
                 }
-                cudaFree(d_bo3);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_bo3));
             }
             // the combine waiting for the CPU pool's word itself (verify's call without --wait-stats, no wait launch):
             // the same sums with the words there from the start, and with the peer's rows and then the pool's word
@@ -1117,32 +1118,32 @@ int main(int argc, char** argv) {
                 report(what, l, nd4, a.size());
                 if (bench && !late) {   // one launch at a time: each puts back the tag words the next would wait on
                     cudaEvent_t b0, b1;
-                    cudaEventCreate(&b0);
-                    cudaEventCreate(&b1);
+                    BASALT_GPU_CHECK(cudaEventCreate(&b0));
+                    BASALT_GPU_CHECK(cudaEventCreate(&b1));
                     float best = 1e30f;
                     for (int rep = 0; rep < 25; ++rep) {
                         for (int i = 0; i < n; ++i)
                             if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
                         ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
                         std::atomic_thread_fence(std::memory_order_seq_cst);
-                        cudaEventRecord(b0, s0);
+                        BASALT_GPU_CHECK(cudaEventRecord(b0, s0));
                         K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo4, H, KK, T, nullptr, nullptr, 6, s0,
                                            false, h_words + 32, h_words + 48, d_seen);
-                        cudaEventRecord(b1, s0);
-                        cudaEventSynchronize(b1);
+                        BASALT_GPU_CHECK(cudaEventRecord(b1, s0));
+                        BASALT_GPU_CHECK(cudaEventSynchronize(b1));
                         float ms = 0.f;
-                        cudaEventElapsedTime(&ms, b0, b1);
+                        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, b0, b1));
                         if (rep > 4) best = std::min(best, ms);
                     }
                     std::printf("  bench: combine, own wait T=%d (%d peer, %d cpu rows of %d): %.2f us per launch\n", T, np,
                                 nc, n, 1e3 * best);
-                    cudaEventDestroy(b0);
-                    cudaEventDestroy(b1);
+                    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b0));
+                    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b1));
                     for (int i = 0; i < n; ++i)
                         if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
                 }
-                cudaFree(d_bo4);
-                cudaFree(d_seen);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_bo4));
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_seen));
             }
             {   // the shared expert's gate applied in the combine (each variant) against the same combine of a shared
                 // row gated before it (one IEEE product per value, as the shared expert's own gate kernel makes it)
@@ -1190,11 +1191,11 @@ int main(int argc, char** argv) {
                                   var == 0 ? "no wait" : var == 1 ? "own wait" : "block waits", T);
                     report(what, l, ndg, c0.size());
                 }
-                cudaFree(d_g);
-                cudaFree(d_shg);
-                cudaFree(d_b0);
-                cudaFree(d_b1);
-                cudaFree(d_seen);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_g));
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_shg));
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_b0));
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_b1));
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_seen));
             }
 
             // DEC_GLUE: the plan built in the gate/up launch (+ the ring launch's kinds) vs the route's plan,
@@ -1356,14 +1357,14 @@ int main(int argc, char** argv) {
                                            rows.size() * H);
                                 }
                             }
-                            cudaEventDestroy(e_glue);
-                            cudaEventDestroy(e_word);
-                            cudaStreamDestroy(sc);
-                            cudaFreeHost(h_blobs);
-                            cudaFreeHost(h_lw);
-                            cudaFree(d_lw);
+                            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e_glue));
+                            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e_word));
+                            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sc));
+                            BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_blobs));
+                            BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_lw));
+                            BASALT_GPU_CHECK_QUIET(cudaFree(d_lw));
                         }
-                        cudaFree(d_pc);
+                        BASALT_GPU_CHECK_QUIET(cudaFree(d_pc));
                     }
                     std::memcpy(h_x + (size_t) 5 * MT * H, xm0.data(), xm0.size());
                 }
@@ -1381,13 +1382,13 @@ int main(int argc, char** argv) {
                     gw.landed = d_lw0;
                     gw.landed_need = d_lw0 + 1;
                     const double ul = time_us(s0, 200, [&] { K::dec_moe_glue(L, gw, dv[0].scr, d_p4, n, s0); });
-                    cudaFree(d_lw0);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_lw0));
                     const double mb = (double) P.counts[0] * (double) L.bytes / 1e6;   // the VRAM groups' expert bytes
                     std::printf("  bench: T=%d route + grouped %.2f us, glue %.2f us, glue with landed words %.2f us (%d groups, "
                                 "%.1f MB: %.0f vs %.0f GB/s)\n",
                                 T, ur, ug, ul, P.counts[0], mb, mb * 1e3 / ur, mb * 1e3 / ug);
                 }
-                cudaFree(d_pt); cudaFree(d_p4); cudaFree(d_pub);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_pt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_p4)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pub));
             } else {
                 std::printf("  glue: skipped (DEC_GU2=2 not set or formats)\n");
             }
@@ -1475,7 +1476,7 @@ int main(int argc, char** argv) {
                     size_t b2 = rings_ok(PX, false);
                     b2 += std::memcmp(rbytes.data(), h_rings + 6, rbytes.size()) != 0;
                     b2 += std::memcmp(xbytes.data(), xr, xbytes.size()) != 0;
-                    cudaFree(d_pub);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_pub));
                     std::snprintf(what, sizeof what, "split route, peers T=%d", T);
                     report(what, l, b2, (size_t) n);
                 }
@@ -1500,7 +1501,7 @@ int main(int argc, char** argv) {
                     b3 += std::memcmp(xbytes.data(), xr, xbytes.size()) != 0;
                     std::snprintf(what, sizeof what, "glue ring, peers T=%d", T);
                     report(what, l, b3, (size_t) n);
-                    cudaFree(d_pt); cudaFree(d_p4);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_pt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_p4));
                     ck(cudaMemcpy(d_plan, &PX, sizeof PX, cudaMemcpyHostToDevice), "plan back");
                 }
                 // the combine: further peers' rows read from the peers' rows as the first peer's (kinds 3, 4 as 2)
@@ -1531,8 +1532,8 @@ int main(int argc, char** argv) {
                 std::memcpy(h_peer, peer.data(), peer.size() * 4);
                 std::snprintf(what, sizeof what, "combine, peers T=%d", T);
                 report(what, l, b4, (size_t) 2 * T * H);
-                cudaFree(d_ba); cudaFree(d_bb); cudaFree(d_po); cudaFree(d_rr0); cudaFree(d_rx0); cudaFree(d_rx1);
-                cudaFreeHost(xr); cudaFreeHost(xw);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_ba)); BASALT_GPU_CHECK_QUIET(cudaFree(d_bb)); BASALT_GPU_CHECK_QUIET(cudaFree(d_po)); BASALT_GPU_CHECK_QUIET(cudaFree(d_rr0)); BASALT_GPU_CHECK_QUIET(cudaFree(d_rx0)); BASALT_GPU_CHECK_QUIET(cudaFree(d_rx1));
+                BASALT_GPU_CHECK_QUIET(cudaFreeHost(xr)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(xw));
                 ck(cudaMemcpy(d_plan, &P, sizeof P, cudaMemcpyHostToDevice), "plan back");   // the checks below read it
             }
 
@@ -1564,7 +1565,7 @@ int main(int argc, char** argv) {
                     std::snprintf(what, sizeof what, "VRAM kind %d T=%d (%d groups)", kind, T, P.counts[0]);
                     report(what, l, ndiff_rows(a3, t3, rows), rows.size() * H);
                 }
-                cudaFree(d_p3);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_p3));
             }
             if (bench && T == 3 && peer_ok) {
                 // eight copies of the blobs (past the L2), the route kernel pointing each call at the next one
@@ -1609,7 +1610,7 @@ int main(int argc, char** argv) {
                             "grouped %.1f us %.0f GB/s | fused %.1f us %.0f GB/s | TMA %.1f us %.0f GB/s | PF1 %.1f us %.0f GB/s | "
                             "PF2 %.1f us %.0f GB/s\n",
                             T, P.counts[0], P.counts[1], gb / 1e3, r0, ug, gb / ug, uf, gb / uf, ut, gb / ut, u2, gb / u2, u4, gb / u4);
-                cudaFree(big);
+                BASALT_GPU_CHECK_QUIET(cudaFree(big));
             }
         }
 
@@ -1762,9 +1763,9 @@ int main(int argc, char** argv) {
                                 main_kind, (int) rows.size(), peer_kind);
                     ++g_fail;
                 }
-                cudaFree(d_mres0); cudaFree(d_mres1); cudaFree(d_gone);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_mres0)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mres1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_gone));
                 ck(cudaSetDevice(1), "dev1");
-                cudaFree(d_mptab);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d_mptab));
                 ck(cudaSetDevice(0), "dev0");
             }
             // wide windows: every width up to the rows CUDA0's tail holds (kVerifyDmMaxRows at 8 routed experts), every token
@@ -1973,8 +1974,8 @@ int main(int argc, char** argv) {
                     ck(cudaStreamDestroy(s2), "s2");
                     ck(cudaEventDestroy(e0), "e0");
                     ck(cudaEventDestroy(e1), "e1");
-                    cudaFree(d_dst);
-                    cudaFreeHost(h_src);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(d_dst));
+                    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_src));
                     ck(cudaSetDevice(0), "dev0");
                 }
                 // the peer's L2 warm-up: host-rung rings with an idle gap between them, the ring's layer cycling over
@@ -2062,7 +2063,7 @@ int main(int argc, char** argv) {
                                 "cold each ring: round trip median %.1f us off, %.1f us on\n", kGapUs, npi, off, on);
                     for (int r = 0; r < RINGS; ++r) h_rings[r].layer = l;
                     ck(cudaSetDevice(1), "dev1");
-                    for (void* p : {(void*) pool, (void*) d_wtab, (void*) d_rq, (void*) d_rs, (void*) warr}) cudaFree(p);
+                    for (void* p : {(void*) pool, (void*) d_wtab, (void*) d_rq, (void*) d_rs, (void*) warr}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
                     ck(cudaSetDevice(0), "dev0");
                 }
                 const double a0 = wall(false, false), a1 = wall(true, false), b0 = wall(false, true), b1 = wall(true, true);
@@ -2074,7 +2075,7 @@ int main(int argc, char** argv) {
         for (int d = 0; d < (two ? 2 : 1); ++d) {
             ck(cudaSetDevice(d), "dev");
             ck(cudaDeviceSynchronize(), "sync");
-            cudaFree(dv[d].blob);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dv[d].blob));
         }
         ck(cudaSetDevice(0), "dev0");
     }

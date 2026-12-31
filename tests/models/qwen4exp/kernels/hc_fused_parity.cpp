@@ -10,6 +10,7 @@
 //
 // --tol prints every case's differences against the plain kernels, not only the failing ones.
 #include "basalt/core/diag.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -94,35 +95,35 @@ int main(int argc, char** argv) {
         int32_t* ids;
     };
     auto alloc_out = [&](Out& o) {
-        cudaMalloc((void**) &o.R, (size_t) TM * D * 4);
-        cudaMalloc((void**) &o.xn, (size_t) TM * D * 4);
-        cudaMalloc((void**) &o.lo, (size_t) TM * LR * 4);
-        cudaMalloc((void**) &o.rs, (size_t) TM * HC * 4);
-        cudaMalloc((void**) &o.io, (size_t) TM * HC * 4);
-        cudaMalloc((void**) &o.mix, (size_t) TM * N * 4);
-        cudaMalloc((void**) &o.logits, (size_t) TM * NE * 4);
-        cudaMalloc((void**) &o.w, (size_t) TM * KT * 4);
-        cudaMalloc((void**) &o.ids, (size_t) TM * KT * 4);
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.R, (size_t) TM * D * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.xn, (size_t) TM * D * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.lo, (size_t) TM * LR * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.rs, (size_t) TM * HC * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.io, (size_t) TM * HC * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.mix, (size_t) TM * N * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.logits, (size_t) TM * NE * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.w, (size_t) TM * KT * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &o.ids, (size_t) TM * KT * 4));
     };
     Out o[2];
     alloc_out(o[0]);
     alloc_out(o[1]);
     float *dbo, *dinj, *dwn;
     uint16_t *dwd, *dwu, *dwi, *dwr;
-    cudaMalloc((void**) &dbo, bo.size() * 4);
-    cudaMalloc((void**) &dinj, inj.size() * 4);
-    cudaMalloc((void**) &dwn, wn.size() * 4);
-    cudaMalloc((void**) &dwd, wd.size() * 2);
-    cudaMalloc((void**) &dwu, wu.size() * 2);
-    cudaMalloc((void**) &dwi, wi.size() * 2);
-    cudaMalloc((void**) &dwr, wr.size() * 2);
-    cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(dwr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dbo, bo.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dinj, inj.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwn, wn.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwd, wd.size() * 2));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwu, wu.size() * 2));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwi, wi.size() * 2));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwr, wr.size() * 2));
+    BASALT_GPU_CHECK(cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwn, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice));
     const bool q8 = K::hc8_enabled();
     if (q8) {
         K::hc8_prepare(dwd, LR, D);
@@ -136,19 +137,19 @@ int main(int argc, char** argv) {
         return 1;
     }
     float* dRbak = nullptr;   // R and bo rewritten after the eviction: in the decode they come from the previous kernel
-    cudaMalloc((void**) &dRbak, R.size() * 4);
-    cudaMemcpy(dRbak, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dRbak, R.size() * 4));
+    BASALT_GPU_CHECK(cudaMemcpy(dRbak, R.data(), R.size() * 4, cudaMemcpyHostToDevice));
     cudaStream_t s;
-    cudaStreamCreate(&s);
+    BASALT_GPU_CHECK(cudaStreamCreate(&s));
     // w_norm too: the previous read prefetches it (HcFusedArgs::pf) in the decode
     float* dwnbak = nullptr;
-    cudaMalloc((void**) &dwnbak, wn.size() * 4);
-    cudaMemcpy(dwnbak, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc((void**) &dwnbak, wn.size() * 4));
+    BASALT_GPU_CHECK(cudaMemcpy(dwnbak, wn.data(), wn.size() * 4, cudaMemcpyHostToDevice));
     auto evict = [&](int f, int i) {
-        cudaMemsetAsync(devict, i & 0xff, evict_bytes, s);
-        cudaMemcpyAsync(o[f].R, dRbak, R.size() * 4, cudaMemcpyDeviceToDevice, s);
-        cudaMemcpyAsync(dbo, dRbak, bo.size() * 4, cudaMemcpyDeviceToDevice, s);
-        cudaMemcpyAsync(dwn, dwnbak, wn.size() * 4, cudaMemcpyDeviceToDevice, s);
+        BASALT_GPU_CHECK(cudaMemsetAsync(devict, i & 0xff, evict_bytes, s));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(o[f].R, dRbak, R.size() * 4, cudaMemcpyDeviceToDevice, s));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dbo, dRbak, bo.size() * 4, cudaMemcpyDeviceToDevice, s));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dwn, dwnbak, wn.size() * 4, cudaMemcpyDeviceToDevice, s));
     };
     struct WSet {
         uint16_t *wd, *wu, *wi, *wr;
@@ -159,16 +160,16 @@ int main(int argc, char** argv) {
         WSet w{};
         if (rotpad > 0) {   // address space between the sets: every read starts on pages its predecessors did not touch
             void* pad = nullptr;
-            cudaMalloc(&pad, (size_t) rotpad << 20);
+            BASALT_GPU_CHECK(cudaMalloc(&pad, (size_t) rotpad << 20));
         }
-        cudaMalloc((void**) &w.wd, wd.size() * 2);
-        cudaMalloc((void**) &w.wu, wu.size() * 2);
-        cudaMalloc((void**) &w.wi, wi.size() * 2);
-        cudaMalloc((void**) &w.wr, wr.size() * 2);
-        cudaMemcpy(w.wd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(w.wr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc((void**) &w.wd, wd.size() * 2));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &w.wu, wu.size() * 2));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &w.wi, wi.size() * 2));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &w.wr, wr.size() * 2));
+        BASALT_GPU_CHECK(cudaMemcpy(w.wd, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(w.wu, wu.data(), wu.size() * 2, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(w.wi, wi.data(), wi.size() * 2, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(w.wr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice));
         if (q8) {
             K::hc8_prepare(w.wd, LR, D);
             K::hc8_prepare(w.wu, D, LR);
@@ -177,8 +178,8 @@ int main(int argc, char** argv) {
         ws.push_back(w);
     }
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
 
     // f = 0: the reference kernels; f = 1: the fused read
     auto run = [&](int f, int T, bool apply, bool inject, bool router) {
@@ -211,27 +212,27 @@ int main(int argc, char** argv) {
     };
     auto reset = [&](int f) {
         Out& x = o[f];
-        cudaMemcpy(x.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemset(x.lo, 0xff, (size_t) TM * LR * 4);
-        cudaMemset(x.rs, 0xff, (size_t) TM * HC * 4);
-        cudaMemset(x.io, 0xff, (size_t) TM * HC * 4);
-        cudaMemset(x.mix, 0xff, (size_t) TM * N * 4);
-        cudaMemset(x.logits, 0xff, (size_t) TM * NE * 4);
-        cudaMemset(x.w, 0xff, (size_t) TM * KT * 4);
-        cudaMemset(x.ids, 0xff, (size_t) TM * KT * 4);
+        BASALT_GPU_CHECK(cudaMemcpy(x.R, R.data(), R.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemset(x.lo, 0xff, (size_t) TM * LR * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.rs, 0xff, (size_t) TM * HC * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.io, 0xff, (size_t) TM * HC * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.mix, 0xff, (size_t) TM * N * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.logits, 0xff, (size_t) TM * NE * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.w, 0xff, (size_t) TM * KT * 4));
+        BASALT_GPU_CHECK(cudaMemset(x.ids, 0xff, (size_t) TM * KT * 4));
     };
     auto fetch = [&](int f, int T) {
         Out& x = o[f];
         std::vector<float> v((size_t) T * (D + LR + HC + HC + N + NE + KT + KT));
         float* p = v.data();
-        cudaMemcpy(p, x.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost); p += (size_t) T * D;
-        cudaMemcpy(p, x.lo, (size_t) T * LR * 4, cudaMemcpyDeviceToHost); p += (size_t) T * LR;
-        cudaMemcpy(p, x.rs, (size_t) T * HC * 4, cudaMemcpyDeviceToHost); p += (size_t) T * HC;
-        cudaMemcpy(p, x.io, (size_t) T * HC * 4, cudaMemcpyDeviceToHost); p += (size_t) T * HC;
-        cudaMemcpy(p, x.mix, (size_t) T * N * 4, cudaMemcpyDeviceToHost); p += (size_t) T * N;
-        cudaMemcpy(p, x.logits, (size_t) T * NE * 4, cudaMemcpyDeviceToHost); p += (size_t) T * NE;
-        cudaMemcpy(p, x.w, (size_t) T * KT * 4, cudaMemcpyDeviceToHost); p += (size_t) T * KT;
-        cudaMemcpy(p, x.ids, (size_t) T * KT * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * D;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.lo, (size_t) T * LR * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * LR;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.rs, (size_t) T * HC * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * HC;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.io, (size_t) T * HC * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * HC;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.mix, (size_t) T * N * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * N;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.logits, (size_t) T * NE * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * NE;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.w, (size_t) T * KT * 4, cudaMemcpyDeviceToHost)); p += (size_t) T * KT;
+        BASALT_GPU_CHECK(cudaMemcpy(p, x.ids, (size_t) T * KT * 4, cudaMemcpyDeviceToHost));
         return v;
     };
     static const char* const part_name[8] = {"R", "lo", "rs", "inject", "mixed", "logits", "weights", "ids"};
@@ -267,10 +268,10 @@ int main(int argc, char** argv) {
                 // repeated launches (the counters must come back to zero) give the same bits
                 reset(1);
                 for (int i = 0; i < 3; ++i) {
-                    cudaMemcpyAsync(o[1].R, R.data(), (size_t) T * D * 4, cudaMemcpyHostToDevice, s);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(o[1].R, R.data(), (size_t) T * D * 4, cudaMemcpyHostToDevice, s));
                     run(1, T, apply, inject, router);
                 }
-                cudaStreamSynchronize(s);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(s));
                 const std::vector<float> v2 = fetch(1, T);
                 {
                     double mx[8] = {0}, ref[8] = {0}, sum[8] = {0};
@@ -344,14 +345,14 @@ int main(int argc, char** argv) {
             std::memcpy(&injr[(size_t) j * HC], &inj[(size_t) k * HC], (size_t) HC * 4);
         }
         reset(1);
-        cudaMemcpy(o[1].R, Rr.data(), Rr.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dbo, bor.data(), bor.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dinj, injr.data(), injr.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(o[1].R, Rr.data(), Rr.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dbo, bor.data(), bor.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dinj, injr.data(), injr.size() * 4, cudaMemcpyHostToDevice));
         run(1, TH, true, true, true);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         const std::vector<float> vr = fetch(1, TH);
-        cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dbo, bo.data(), bo.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dinj, inj.data(), inj.size() * 4, cudaMemcpyHostToDevice));
         int badc = 0;
         size_t off = 0;
         for (int pt = 0; pt < 8; ++pt) {
@@ -373,9 +374,9 @@ int main(int argc, char** argv) {
         void* dxq = nullptr;
         void* dxq0 = nullptr;
         unsigned* dpc = nullptr;
-        cudaMalloc(&dxq, qb);
-        cudaMalloc(&dxq0, qb);
-        cudaMalloc((void**) &dpc, 12);
+        BASALT_GPU_CHECK(cudaMalloc(&dxq, qb));
+        BASALT_GPU_CHECK(cudaMalloc(&dxq0, qb));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dpc, 12));
         // hc_q8_1_store on the CPU: the butterfly sum of the 32 values, d = amax / 127, q = round(x / d)
         auto q8_ref = [&](const float* x, uint8_t* blk) {
             float v[32], amax = 0.f;
@@ -403,8 +404,8 @@ int main(int argc, char** argv) {
             unsigned cnt[3] = {0, 0, 0};
             for (int counted = 0; counted < 2; ++counted) {
                 void* const xqd = counted ? dxq : dxq0;
-                cudaMemset(dpc, 0, 12);
-                cudaMemset(xqd, 0xee, qb);
+                BASALT_GPU_CHECK(cudaMemset(dpc, 0, 12));
+                BASALT_GPU_CHECK(cudaMemset(xqd, 0xee, qb));
                 reset(1);
                 Out& x = o[1];
                 K::HcFusedArgs a;
@@ -423,11 +424,11 @@ int main(int argc, char** argv) {
                 }
                 v[counted] = fetch(1, T);
                 q[counted].resize((size_t) T * (N / 32) * 36);
-                cudaMemcpy(q[counted].data(), xqd, q[counted].size(), cudaMemcpyDeviceToHost);
-                cudaMemcpy(cnt, dpc, 12, cudaMemcpyDeviceToHost);
+                BASALT_GPU_CHECK(cudaMemcpy(q[counted].data(), xqd, q[counted].size(), cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(cnt, dpc, 12, cudaMemcpyDeviceToHost));
             }
             std::vector<float> mix((size_t) T * N);
-            cudaMemcpy(mix.data(), o[1].mix, mix.size() * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(mix.data(), o[1].mix, mix.size() * 4, cudaMemcpyDeviceToHost));
             std::vector<uint8_t> qr(q[1].size());
             for (int b = 0; b < T * N / 32; ++b) q8_ref(mix.data() + (size_t) b * 32, qr.data() + (size_t) b * 36);
             const bool bad = std::memcmp(v[0].data(), v[1].data(), v[0].size() * 4) != 0 ||
@@ -442,9 +443,9 @@ int main(int argc, char** argv) {
         std::printf("hc_fused_parity: %d window sizes where a counting read's outputs, xq or counts differ (must be 0)\n",
                     pbad);
         failures += pbad ? 1 : 0;
-        cudaFree(dxq);
-        cudaFree(dxq0);
-        cudaFree(dpc);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dxq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dxq0));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dpc));
     }
 
     // a read that also gives the shared expert its gate and q8_1 rows: every other output is the plain read's, xq_sh is
@@ -475,33 +476,33 @@ int main(int argc, char** argv) {
         uint16_t* dwgi = nullptr;
         float *dgs = nullptr, *dga = nullptr, *dupb = nullptr, *dgl = nullptr, *dold = nullptr, *dnew = nullptr;
         const size_t qb = K::native_q8_1_bytes(N, TM);
-        cudaMalloc(&dwg, wg.size());
-        cudaMalloc(&dwu8, wu8.size());
-        cudaMalloc(&dwdn, wdn.size());
-        cudaMalloc((void**) &dwgi, (size_t) N * 2);
-        cudaMalloc(&dxq, qb);
-        cudaMalloc(&dxqs, qb);
-        cudaMalloc(&dxqn, qb);
-        cudaMalloc((void**) &dgs, TM * 4);
-        cudaMalloc((void**) &dga, (size_t) TM * FF * 4);
-        cudaMalloc((void**) &dupb, (size_t) TM * FF * 4);
-        cudaMalloc((void**) &dgl, (TM + 4) * 4);
-        cudaMalloc((void**) &dold, (size_t) TM * N * 4);
-        cudaMalloc((void**) &dnew, (size_t) TM * N * 4);
-        cudaMemcpy(dwg, wg.data(), wg.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwu8, wu8.data(), wu8.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwdn, wdn.data(), wdn.size(), cudaMemcpyHostToDevice);
-        cudaMemcpy(dwgi, wgi.data(), (size_t) N * 2, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc(&dwg, wg.size()));
+        BASALT_GPU_CHECK(cudaMalloc(&dwu8, wu8.size()));
+        BASALT_GPU_CHECK(cudaMalloc(&dwdn, wdn.size()));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dwgi, (size_t) N * 2));
+        BASALT_GPU_CHECK(cudaMalloc(&dxq, qb));
+        BASALT_GPU_CHECK(cudaMalloc(&dxqs, qb));
+        BASALT_GPU_CHECK(cudaMalloc(&dxqn, qb));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dgs, TM * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dga, (size_t) TM * FF * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dupb, (size_t) TM * FF * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dgl, (TM + 4) * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dold, (size_t) TM * N * 4));
+        BASALT_GPU_CHECK(cudaMalloc((void**) &dnew, (size_t) TM * N * 4));
+        BASALT_GPU_CHECK(cudaMemcpy(dwg, wg.data(), wg.size(), cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dwu8, wu8.data(), wu8.size(), cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dwdn, wdn.data(), wdn.size(), cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dwgi, wgi.data(), (size_t) N * 2, cudaMemcpyHostToDevice));
         cudaStream_t s2;
-        cudaStreamCreateWithFlags(&s2, cudaStreamNonBlocking);
+        BASALT_GPU_CHECK(cudaStreamCreateWithFlags(&s2, cudaStreamNonBlocking));
         cudaEvent_t evf, evj;
-        cudaEventCreateWithFlags(&evf, cudaEventDisableTiming);
-        cudaEventCreateWithFlags(&evj, cudaEventDisableTiming);
+        BASALT_GPU_CHECK(cudaEventCreateWithFlags(&evf, cudaEventDisableTiming));
+        BASALT_GPU_CHECK(cudaEventCreateWithFlags(&evj, cudaEventDisableTiming));
         int sbad = 0;
         for (int T = t_lo; T <= t_hi; ++T) {
             reset(1);
-            cudaMemset(dxqs, 0xee, qb);
-            cudaMemset(dgs, 0xee, TM * 4);
+            BASALT_GPU_CHECK(cudaMemset(dxqs, 0xee, qb));
+            BASALT_GPU_CHECK(cudaMemset(dgs, 0xee, TM * 4));
             Out& x = o[1];
             K::HcFusedArgs a;
             a.T = T; a.R = x.R; a.R_out = x.R; a.apply = true; a.bo_prev = dbo; a.inj_prev = dinj;
@@ -521,10 +522,10 @@ int main(int argc, char** argv) {
             bool bad = !by_t[T].empty() && std::memcmp(v.data(), by_t[T].data(), v.size() * 4) != 0;
             // xq_sh against native_quantize_q8_1 of the read's mixed
             K::native_quantize_q8_1(x.mix, dxqn, N, T, s);
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
             std::vector<uint8_t> qs(K::native_q8_1_bytes(N, T)), qn(qs.size());
-            cudaMemcpy(qs.data(), dxqs, qs.size(), cudaMemcpyDeviceToHost);
-            cudaMemcpy(qn.data(), dxqn, qn.size(), cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(qs.data(), dxqs, qs.size(), cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(qn.data(), dxqn, qn.size(), cudaMemcpyDeviceToHost));
             const bool qbad = std::memcmp(qs.data(), qn.data(), qs.size()) != 0;
             // the shared expert both ways
             K::NativeSharedWeights nw;
@@ -532,17 +533,17 @@ int main(int argc, char** argv) {
             nw.q8_1 = dxqn;
             K::shared_expert_multi(T, x.mix, nw, dwgi, dga, dupb, dgl, dold, N, FF, s);
             nw.q8_1 = dxqs;
-            cudaEventRecord(evf, s);
-            cudaStreamWaitEvent(s2, evf, 0);
+            BASALT_GPU_CHECK(cudaEventRecord(evf, s));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(s2, evf, 0));
             K::shared_expert_multi_rows(T, nw, dga, dupb, dnew, N, FF, s, s2, evj);
             if (cudaStreamSynchronize(s) != cudaSuccess) {
                 std::printf("shared expert failed: %s\n", cudaGetErrorString(cudaGetLastError()));
                 return 1;
             }
             std::vector<float> yo((size_t) T * N), yn((size_t) T * N), gt(T);
-            cudaMemcpy(yo.data(), dold, yo.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(yn.data(), dnew, yn.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(gt.data(), dgs, (size_t) T * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(yo.data(), dold, yo.size() * 4, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(yn.data(), dnew, yn.size() * 4, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(gt.data(), dgs, (size_t) T * 4, cudaMemcpyDeviceToHost));
             int ybad = 0, nonfin = 0;
             for (int t = 0; t < T; ++t)
                 for (int i = 0; i < N; ++i) {
@@ -561,12 +562,12 @@ int main(int argc, char** argv) {
         std::printf("hc_fused_parity: %d window sizes where the shared expert's gate, rows or the read's outputs differ "
                     "(must be 0)\n", sbad);
         failures += sbad ? 1 : 0;
-        cudaEventDestroy(evf);
-        cudaEventDestroy(evj);
-        cudaStreamDestroy(s2);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(evf));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(evj));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s2));
         for (void* p : {dwg, dwu8, dwdn, dxq, dxqs, dxqn, (void*) dwgi, (void*) dgs, (void*) dga, (void*) dupb, (void*) dgl,
                         (void*) dold, (void*) dnew})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
 
     // --stress N: N reads of random window widths and token orders, 16 at a time with no host wait between them
@@ -594,11 +595,11 @@ int main(int argc, char** argv) {
                     std::memcpy(&r[(size_t) t * D], &R[(size_t) ((seed + 3 * t) % TM) * D], (size_t) D * 4);
                 const Out saved = o[1];
                 o[1] = so[i];
-                cudaMemcpyAsync(o[1].R, r.data(), r.size() * 4, cudaMemcpyHostToDevice, s);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(o[1].R, r.data(), r.size() * 4, cudaMemcpyHostToDevice, s));
                 run(1, T, true, true, true);
                 o[1] = saved;
             }
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
             for (int i = 0; i < NS; ++i) {
                 const int T = key[i] / 8 + 1;
                 const Out saved = o[1];
@@ -645,24 +646,24 @@ int main(int argc, char** argv) {
             int32_t* gids = nullptr;
             void *gxq = nullptr, *gxqs = nullptr;
             const size_t qb = K::native_q8_1_bytes(wn_embd, WM);
-            cudaMalloc((void**) &gd, hwd.size() * 2); cudaMalloc((void**) &gu, hwu.size() * 2);
-            cudaMalloc((void**) &gi, hwi.size() * 2); cudaMalloc((void**) &gr, hwr.size() * 2);
-            cudaMalloc((void**) &ggi, hwgi.size() * 2);
-            cudaMalloc((void**) &gR, hR.size() * 4); cudaMalloc((void**) &gbo, hbo.size() * 4);
-            cudaMalloc((void**) &ginj, hinj.size() * 4); cudaMalloc((void**) &gwn, hwn.size() * 4);
-            cudaMalloc((void**) &gxn, hR.size() * 4); cudaMalloc((void**) &glo, (size_t) WM * wLR * 4);
-            cudaMalloc((void**) &grs, (size_t) WM * HC * 4); cudaMalloc((void**) &gio, (size_t) WM * HC * 4);
-            cudaMalloc((void**) &gmix, (size_t) WM * wn_embd * 4); cudaMalloc((void**) &glg, (size_t) WM * NE * 4);
-            cudaMalloc((void**) &gw, (size_t) WM * KT * 4); cudaMalloc((void**) &gids, (size_t) WM * KT * 4);
-            cudaMalloc((void**) &ggsh, (size_t) WM * 4); cudaMalloc(&gxq, qb); cudaMalloc(&gxqs, qb);
-            cudaMemcpy(gd, hwd.data(), hwd.size() * 2, cudaMemcpyHostToDevice);
-            cudaMemcpy(gu, hwu.data(), hwu.size() * 2, cudaMemcpyHostToDevice);
-            cudaMemcpy(gi, hwi.data(), hwi.size() * 2, cudaMemcpyHostToDevice);
-            cudaMemcpy(gr, hwr.data(), hwr.size() * 2, cudaMemcpyHostToDevice);
-            cudaMemcpy(ggi, hwgi.data(), hwgi.size() * 2, cudaMemcpyHostToDevice);
-            cudaMemcpy(gbo, hbo.data(), hbo.size() * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(ginj, hinj.data(), hinj.size() * 4, cudaMemcpyHostToDevice);
-            cudaMemcpy(gwn, hwn.data(), hwn.size() * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gd, hwd.size() * 2)); BASALT_GPU_CHECK(cudaMalloc((void**) &gu, hwu.size() * 2));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gi, hwi.size() * 2)); BASALT_GPU_CHECK(cudaMalloc((void**) &gr, hwr.size() * 2));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &ggi, hwgi.size() * 2));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gR, hR.size() * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &gbo, hbo.size() * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &ginj, hinj.size() * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &gwn, hwn.size() * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gxn, hR.size() * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &glo, (size_t) WM * wLR * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &grs, (size_t) WM * HC * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &gio, (size_t) WM * HC * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gmix, (size_t) WM * wn_embd * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &glg, (size_t) WM * NE * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &gw, (size_t) WM * KT * 4)); BASALT_GPU_CHECK(cudaMalloc((void**) &gids, (size_t) WM * KT * 4));
+            BASALT_GPU_CHECK(cudaMalloc((void**) &ggsh, (size_t) WM * 4)); BASALT_GPU_CHECK(cudaMalloc(&gxq, qb)); BASALT_GPU_CHECK(cudaMalloc(&gxqs, qb));
+            BASALT_GPU_CHECK(cudaMemcpy(gd, hwd.data(), hwd.size() * 2, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(gu, hwu.data(), hwu.size() * 2, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(gi, hwi.data(), hwi.size() * 2, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(gr, hwr.data(), hwr.size() * 2, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(ggi, hwgi.data(), hwgi.size() * 2, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(gbo, hbo.data(), hbo.size() * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(ginj, hinj.data(), hinj.size() * 4, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(gwn, hwn.data(), hwn.size() * 4, cudaMemcpyHostToDevice));
             K::hc8_prepare(gd, wLR, wD); K::hc8_prepare(gu, wD, wLR); K::hc8_prepare(gi, HC, wD);
             struct Cfg { bool apply, inject, router; };
             std::vector<Cfg> cfgs = {{false, true, false}, {true, true, false}, {true, false, false}};
@@ -687,33 +688,33 @@ int main(int argc, char** argv) {
                     return a;
                 };
                 // Reference: each token alone (T = 1, tile path)
-                cudaMemcpy(gR, hR.data(), hR.size() * 4, cudaMemcpyHostToDevice);
-                cudaMemset(glo, 0xee, (size_t) WM * wLR * 4); cudaMemset(grs, 0xee, (size_t) WM * HC * 4);
-                cudaMemset(gio, 0xee, (size_t) WM * HC * 4); cudaMemset(gmix, 0xee, (size_t) WM * wn_embd * 4);
-                cudaMemset(gxq, 0xee, qb); cudaMemset(gxqs, 0xee, qb);
-                cudaMemset(glg, 0xee, (size_t) WM * NE * 4); cudaMemset(gids, 0xee, (size_t) WM * KT * 4);
-                cudaMemset(gw, 0xee, (size_t) WM * KT * 4); cudaMemset(ggsh, 0xee, (size_t) WM * 4);
+                BASALT_GPU_CHECK(cudaMemcpy(gR, hR.data(), hR.size() * 4, cudaMemcpyHostToDevice));
+                BASALT_GPU_CHECK(cudaMemset(glo, 0xee, (size_t) WM * wLR * 4)); BASALT_GPU_CHECK(cudaMemset(grs, 0xee, (size_t) WM * HC * 4));
+                BASALT_GPU_CHECK(cudaMemset(gio, 0xee, (size_t) WM * HC * 4)); BASALT_GPU_CHECK(cudaMemset(gmix, 0xee, (size_t) WM * wn_embd * 4));
+                BASALT_GPU_CHECK(cudaMemset(gxq, 0xee, qb)); BASALT_GPU_CHECK(cudaMemset(gxqs, 0xee, qb));
+                BASALT_GPU_CHECK(cudaMemset(glg, 0xee, (size_t) WM * NE * 4)); BASALT_GPU_CHECK(cudaMemset(gids, 0xee, (size_t) WM * KT * 4));
+                BASALT_GPU_CHECK(cudaMemset(gw, 0xee, (size_t) WM * KT * 4)); BASALT_GPU_CHECK(cudaMemset(ggsh, 0xee, (size_t) WM * 4));
                 {
                     K::PdlScope ps(true);
                     for (int t = 0; t < WM; ++t) K::hc_fused_read(make_args(1, t), s);
                 }
-                cudaStreamSynchronize(s);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(s));
                 std::vector<float> rR(hR.size()), rlo((size_t) WM * wLR), rrs((size_t) WM * HC), rio((size_t) WM * HC),
                                    rmix((size_t) WM * wn_embd), rlg((size_t) WM * NE), rw((size_t) WM * KT), rgsh(WM);
                 std::vector<int32_t> rids((size_t) WM * KT);
                 std::vector<uint8_t> rxq(qb), rxqs(qb);
-                cudaMemcpy(rR.data(), gR, rR.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(rlo.data(), glo, rlo.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(rrs.data(), grs, rrs.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(rio.data(), gio, rio.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(rmix.data(), gmix, rmix.size() * 4, cudaMemcpyDeviceToHost);
-                cudaMemcpy(rxq.data(), gxq, qb, cudaMemcpyDeviceToHost);
+                BASALT_GPU_CHECK(cudaMemcpy(rR.data(), gR, rR.size() * 4, cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(rlo.data(), glo, rlo.size() * 4, cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(rrs.data(), grs, rrs.size() * 4, cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(rio.data(), gio, rio.size() * 4, cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(rmix.data(), gmix, rmix.size() * 4, cudaMemcpyDeviceToHost));
+                BASALT_GPU_CHECK(cudaMemcpy(rxq.data(), gxq, qb, cudaMemcpyDeviceToHost));
                 if (cfg.router) {
-                    cudaMemcpy(rlg.data(), glg, rlg.size() * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(rids.data(), gids, rids.size() * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(rw.data(), gw, rw.size() * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(rgsh.data(), ggsh, rgsh.size() * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(rxqs.data(), gxqs, qb, cudaMemcpyDeviceToHost);
+                    BASALT_GPU_CHECK(cudaMemcpy(rlg.data(), glg, rlg.size() * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(rids.data(), gids, rids.size() * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(rw.data(), gw, rw.size() * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(rgsh.data(), ggsh, rgsh.size() * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(rxqs.data(), gxqs, qb, cudaMemcpyDeviceToHost));
                 }
                 std::vector<float> tR(hR.size()), tlo(rlo.size()), trs(rrs.size()), tio(rio.size()),
                                    tmix(rmix.size()), tlg(rlg.size()), tw(rw.size()), tgsh(WM);
@@ -721,14 +722,14 @@ int main(int argc, char** argv) {
                 std::vector<uint8_t> txq(qb), txqs(qb);
                 int cbad = 0;
                 for (int W : widths) {
-                    cudaMemcpy(gR, hR.data(), (size_t) W * wD * 4, cudaMemcpyHostToDevice);
-                    cudaMemset(glo, 0xee, (size_t) W * wLR * 4); cudaMemset(grs, 0xee, (size_t) W * HC * 4);
-                    cudaMemset(gio, 0xee, (size_t) W * HC * 4); cudaMemset(gmix, 0xee, (size_t) W * wn_embd * 4);
-                    cudaMemset(gxq, 0xee, (size_t) W * (wn_embd / 32) * 36);
+                    BASALT_GPU_CHECK(cudaMemcpy(gR, hR.data(), (size_t) W * wD * 4, cudaMemcpyHostToDevice));
+                    BASALT_GPU_CHECK(cudaMemset(glo, 0xee, (size_t) W * wLR * 4)); BASALT_GPU_CHECK(cudaMemset(grs, 0xee, (size_t) W * HC * 4));
+                    BASALT_GPU_CHECK(cudaMemset(gio, 0xee, (size_t) W * HC * 4)); BASALT_GPU_CHECK(cudaMemset(gmix, 0xee, (size_t) W * wn_embd * 4));
+                    BASALT_GPU_CHECK(cudaMemset(gxq, 0xee, (size_t) W * (wn_embd / 32) * 36));
                     if (cfg.router) {
-                        cudaMemset(glg, 0xee, (size_t) W * NE * 4); cudaMemset(gids, 0xee, (size_t) W * KT * 4);
-                        cudaMemset(gw, 0xee, (size_t) W * KT * 4); cudaMemset(ggsh, 0xee, (size_t) W * 4);
-                        cudaMemset(gxqs, 0xee, (size_t) W * (wn_embd / 32) * 36);
+                        BASALT_GPU_CHECK(cudaMemset(glg, 0xee, (size_t) W * NE * 4)); BASALT_GPU_CHECK(cudaMemset(gids, 0xee, (size_t) W * KT * 4));
+                        BASALT_GPU_CHECK(cudaMemset(gw, 0xee, (size_t) W * KT * 4)); BASALT_GPU_CHECK(cudaMemset(ggsh, 0xee, (size_t) W * 4));
+                        BASALT_GPU_CHECK(cudaMemset(gxqs, 0xee, (size_t) W * (wn_embd / 32) * 36));
                     }
                     {
                         K::PdlScope ps(true);
@@ -738,12 +739,12 @@ int main(int argc, char** argv) {
                         std::printf("wide hc8 %s T=%d failed: %s\n", sh.tag, W, cudaGetErrorString(cudaGetLastError()));
                         return 1;
                     }
-                    cudaMemcpy(tR.data(), gR, (size_t) W * wD * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(tlo.data(), glo, (size_t) W * wLR * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(trs.data(), grs, (size_t) W * HC * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(tio.data(), gio, (size_t) W * HC * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(tmix.data(), gmix, (size_t) W * wn_embd * 4, cudaMemcpyDeviceToHost);
-                    cudaMemcpy(txq.data(), gxq, (size_t) W * (wn_embd / 32) * 36, cudaMemcpyDeviceToHost);
+                    BASALT_GPU_CHECK(cudaMemcpy(tR.data(), gR, (size_t) W * wD * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(tlo.data(), glo, (size_t) W * wLR * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(trs.data(), grs, (size_t) W * HC * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(tio.data(), gio, (size_t) W * HC * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(tmix.data(), gmix, (size_t) W * wn_embd * 4, cudaMemcpyDeviceToHost));
+                    BASALT_GPU_CHECK(cudaMemcpy(txq.data(), gxq, (size_t) W * (wn_embd / 32) * 36, cudaMemcpyDeviceToHost));
                     bool diff = std::memcmp(tR.data(), rR.data(), (size_t) W * wD * 4) != 0 ||
                                 std::memcmp(tlo.data(), rlo.data(), (size_t) W * wLR * 4) != 0 ||
                                 std::memcmp(trs.data(), rrs.data(), (size_t) W * HC * 4) != 0 ||
@@ -751,11 +752,11 @@ int main(int argc, char** argv) {
                                 std::memcmp(tmix.data(), rmix.data(), (size_t) W * wn_embd * 4) != 0 ||
                                 std::memcmp(txq.data(), rxq.data(), (size_t) W * (wn_embd / 32) * 36) != 0;
                     if (cfg.router) {
-                        cudaMemcpy(tlg.data(), glg, (size_t) W * NE * 4, cudaMemcpyDeviceToHost);
-                        cudaMemcpy(tids.data(), gids, (size_t) W * KT * 4, cudaMemcpyDeviceToHost);
-                        cudaMemcpy(tw.data(), gw, (size_t) W * KT * 4, cudaMemcpyDeviceToHost);
-                        cudaMemcpy(tgsh.data(), ggsh, (size_t) W * 4, cudaMemcpyDeviceToHost);
-                        cudaMemcpy(txqs.data(), gxqs, (size_t) W * (wn_embd / 32) * 36, cudaMemcpyDeviceToHost);
+                        BASALT_GPU_CHECK(cudaMemcpy(tlg.data(), glg, (size_t) W * NE * 4, cudaMemcpyDeviceToHost));
+                        BASALT_GPU_CHECK(cudaMemcpy(tids.data(), gids, (size_t) W * KT * 4, cudaMemcpyDeviceToHost));
+                        BASALT_GPU_CHECK(cudaMemcpy(tw.data(), gw, (size_t) W * KT * 4, cudaMemcpyDeviceToHost));
+                        BASALT_GPU_CHECK(cudaMemcpy(tgsh.data(), ggsh, (size_t) W * 4, cudaMemcpyDeviceToHost));
+                        BASALT_GPU_CHECK(cudaMemcpy(txqs.data(), gxqs, (size_t) W * (wn_embd / 32) * 36, cudaMemcpyDeviceToHost));
                         diff = diff || std::memcmp(tlg.data(), rlg.data(), (size_t) W * NE * 4) != 0 ||
                                std::memcmp(tids.data(), rids.data(), (size_t) W * KT * 4) != 0 ||
                                std::memcmp(tw.data(), rw.data(), (size_t) W * KT * 4) != 0 ||
@@ -785,14 +786,14 @@ int main(int argc, char** argv) {
                     const int reps = 30;
                     double tot = 0;
                     for (int i = 0; i < reps; ++i) {
-                        cudaMemsetAsync(devict, i & 0xff, evict_bytes, s);
-                        cudaMemcpyAsync(gR, hR.data(), (size_t) W * wD * 4, cudaMemcpyHostToDevice, s);
-                        cudaEventRecord(e0, s);
+                        BASALT_GPU_CHECK(cudaMemsetAsync(devict, i & 0xff, evict_bytes, s));
+                        BASALT_GPU_CHECK(cudaMemcpyAsync(gR, hR.data(), (size_t) W * wD * 4, cudaMemcpyHostToDevice, s));
+                        BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                         { K::PdlScope ps(true); K::hc_fused_read(a, s); }
-                        cudaEventRecord(e1, s);
-                        cudaEventSynchronize(e1);
+                        BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                         float ms = 0;
-                        cudaEventElapsedTime(&ms, e0, e1);
+                        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                         tot += ms;
                     }
                     std::printf("wide hc8 bench %-5s T=%3d cold: %6.1f us\n", sh.tag, W, 1e3 * tot / reps);
@@ -801,7 +802,7 @@ int main(int argc, char** argv) {
             for (void* p : {(void*) gd, (void*) gu, (void*) gi, (void*) gr, (void*) ggi, (void*) gR, (void*) gbo,
                             (void*) ginj, (void*) gwn, (void*) gxn, (void*) glo, (void*) grs, (void*) gio, (void*) gmix,
                             (void*) glg, (void*) gw, (void*) gids, (void*) ggsh, gxq, gxqs})
-                cudaFree(p);
+                BASALT_GPU_CHECK_QUIET(cudaFree(p));
         }
         std::printf("hc_fused_parity: wide hc8 (a3b + flash, T=9..256 vs T=1): %d differing cases (must be 0)\n", wbad);
         failures += wbad ? 1 : 0;
@@ -819,32 +820,32 @@ int main(int argc, char** argv) {
             double hot[2], cold[2];
             for (int f = 0; f < 2; ++f) {
                 for (int i = 0; i < 10; ++i) run(f, T, true, true, router);
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int i = 0; i < iters; ++i) run(f, T, true, true, router);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 hot[f] = 1e3 * ms / iters;
                 double tot = 0;
                 const int ci = iters / 4 > 10 ? iters / 4 : 10;
                 for (int i = 0; i < ci; ++i) {
                     evict(f, i);
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     run(f, T, true, true, router);
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     tot += ms;
                 }
                 cold[f] = 1e3 * tot / ci;
                 if (f == 1 && rot) {   // back to back over the weight sets: each read's matrices are out of L2
                     for (int i = 0; i < 2 * rot; ++i) { wcur = i % rot; run(1, T, true, true, router); }
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     for (int i = 0; i < iters; ++i) { wcur = i % rot; run(1, T, true, true, router); }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     wcur = -1;
                     std::printf("T %d %-12s | rotating over %d weight sets: fused %6.1f us (%5.0f GB/s)\n", T,
                                 router ? "read+router" : "read", rot, 1e3 * ms / iters, bytes_f / (1e3 * ms / iters) / 1e3);
@@ -860,9 +861,9 @@ int main(int argc, char** argv) {
     // per-phase times of single reads (globaltimer, relative to the first CTA's start)
     {
         int sms = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0);
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0));
         unsigned long long* ddbg = nullptr;
-        cudaMalloc((void**) &ddbg, (size_t) sms * 16 * 8);
+        BASALT_GPU_CHECK(cudaMalloc((void**) &ddbg, (size_t) sms * 16 * 8));
         std::vector<unsigned long long> h((size_t) sms * 16);
         static const char* const ph[15] = {"start", "dep-wait", "input", "role-done", "rtr-in", "rtr-done", "top10", "exit",
                                            "ticket", "up-lo", "norm-wr/w-in", "norm-sig/dn-in", "t10-smax", "t10-cand", "t10-rank"};
@@ -878,13 +879,13 @@ int main(int argc, char** argv) {
                     if (rot) wcur = (rep * 3) % rot;
                     for (int i = 0; i < 3; ++i) { run(1, T, true, true, rt != 0); if (rot) wcur = (wcur + 1) % rot; }
                     if (cold && !rot) evict(1, 1);
-                    cudaMemsetAsync(ddbg, 0, (size_t) sms * 128, s);
+                    BASALT_GPU_CHECK(cudaMemsetAsync(ddbg, 0, (size_t) sms * 128, s));
                     K::hc_fused_set_debug(ddbg);
                     run(1, T, true, true, rt != 0);
                     K::hc_fused_set_debug(nullptr);
                     wcur = -1;
-                    cudaStreamSynchronize(s);
-                    cudaMemcpy(h.data(), ddbg, h.size() * 8, cudaMemcpyDeviceToHost);
+                    BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+                    BASALT_GPU_CHECK(cudaMemcpy(h.data(), ddbg, h.size() * 8, cudaMemcpyDeviceToHost));
                     unsigned long long t0 = ~0ull;
                     for (int b = 0; b < sms; ++b) if (h[b * 16] && h[b * 16] < t0) t0 = h[b * 16];
                     for (int grp = 0; grp < 3; ++grp)
@@ -925,17 +926,17 @@ int main(int argc, char** argv) {
     {
         int* h_go = nullptr;
         int* h_started = nullptr;
-        cudaHostAlloc((void**) &h_go, 64, cudaHostAllocMapped);
-        cudaHostAlloc((void**) &h_started, 64, cudaHostAllocMapped);
+        BASALT_GPU_CHECK(cudaHostAlloc((void**) &h_go, 64, cudaHostAllocMapped));
+        BASALT_GPU_CHECK(cudaHostAlloc((void**) &h_started, 64, cudaHostAllocMapped));
         int *d_go, *d_started;
-        cudaHostGetDevicePointer((void**) &d_go, h_go, 0);
-        cudaHostGetDevicePointer((void**) &d_started, h_started, 0);
+        BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &d_go, h_go, 0));
+        BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &d_started, h_started, 0));
         cudaStream_t sb;
-        cudaStreamCreateWithFlags(&sb, cudaStreamNonBlocking);
+        BASALT_GPU_CHECK(cudaStreamCreateWithFlags(&sb, cudaStreamNonBlocking));
         const std::string bs = block_list;
         int dev_sms = 0, dev_id = 0;
-        cudaGetDevice(&dev_id);
-        cudaDeviceGetAttribute(&dev_sms, cudaDevAttrMultiProcessorCount, dev_id);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev_id));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&dev_sms, cudaDevAttrMultiProcessorCount, dev_id));
         size_t p0 = 0;
         int stuck = 0;
         while (p0 < bs.size()) {
@@ -959,7 +960,7 @@ int main(int argc, char** argv) {
                 if (cudaStreamQuery(s) == cudaSuccess) { done = true; break; }
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             *(volatile int*) h_go = 1;
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             stuck += done ? 0 : 1;
             std::printf("co-residency T %d, %d SMs held: %s (%.2f ms)\n", T, held, done ? "finished" : "STUCK until released", ms);
         }

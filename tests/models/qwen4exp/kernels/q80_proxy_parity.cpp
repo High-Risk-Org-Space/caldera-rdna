@@ -9,6 +9,7 @@
 //      replaces.
 //   q80_proxy_parity [head rows] [trials]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_proxy.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
@@ -187,11 +188,11 @@ int main(int argc, char** argv) {
         ck(cudaMemcpy(hb.data(), pb, pbytes, cudaMemcpyDeviceToHost), "pb2");
         ck(cudaMemcpy(hc.data(), pc, pbytes, cudaMemcpyDeviceToHost), "pc2");
         const bool eq2 = std::memcmp(hb.data(), hc.data(), pbytes) == 0;
-        cudaFree(pc);
+        BASALT_GPU_CHECK_QUIET(cudaFree(pc));
         std::printf("2-bit copy by row map: %s; with holes, in two parts against at once: %s\n", eq ? "bitwise" : "DIFFERS",
                     eq2 ? "bitwise" : "DIFFERS");
         if (!eq || !eq2) fail = 1;
-        cudaFree(d_hmap);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_hmap));
     }
     // 3. the two-stage argmax on planted logits: noise plus two rows' directions (the pick and a runner-up 0..4.5
     // units behind it), scaled so the planted logits stand well above a spread of about 3
@@ -287,24 +288,24 @@ int main(int argc, char** argv) {
         void* flush = nullptr;
         ck(cudaMalloc(&flush, 512u << 20), "flush");
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         float tot[3] = {0, 0, 0};
         const int reps = 60;
         for (int it = 0; it < reps + 4; ++it)
             for (int v = 0; v < 3; ++v) {
                 ck(cudaMemsetAsync(flush, it, 512u << 20, s), "flush");
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 if (v == 0) k::q80_proxy_top1(pb, wp, xq, nsub, nsub, d_map, d_id, d_p, scratch, s, true);
                 else if (v == 1) {
                     k::native_q8_0_mmvq_stream(wg, xq, y1, n_in, nsub, s);
                     k::q5k_head_mask_unmapped(y1 + nbase, d_map + nbase, nctx, s);
                     k::sample_greedy_top_prob(y1, 1, nsub, d_map, r_id, r_p, s);
                 } else k::q80_mmvq_rows(wp, d_map, xq, y2, n_in, nsub, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 if (it >= 4) tot[v] += ms;
             }
         const double gb_px = (double) pbytes / 1e3, gb_ex = (double) nsub * rb / 1e3;
@@ -312,7 +313,7 @@ int main(int argc, char** argv) {
         std::printf("cold, %d rows: two-stage %.1f us (copy %.1f MB, %.0f GB/s) | streamed head + mask + top-prob %.1f us "
                     "(%.1f MB, %.0f GB/s) | rows by map %.1f us (%.0f GB/s) | %.2fx\n",
                     nsub, u0, gb_px / 1e3, gb_px / u0, u1, gb_ex / 1e3, gb_ex / u1, u2, gb_ex / u2, u1 / u0);
-        cudaFree(flush);
+        BASALT_GPU_CHECK_QUIET(cudaFree(flush));
     }
     std::printf("%s\n", fail ? "q80_proxy_parity: FAIL" : "q80_proxy_parity: OK");
     return fail;

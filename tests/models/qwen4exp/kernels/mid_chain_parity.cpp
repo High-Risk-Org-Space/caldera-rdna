@@ -18,6 +18,7 @@
 // longer, its waits give up at the bound and set the abort word (wait_abort.hpp) instead of trapping, the resident CTAs
 // leave, the last one runs on an SM they free, the launch ends cleanly, and the next launch is bitwise again.  The mid_chain_hold build has a short bound for this.
 #include "basalt/kernels/gdn_window.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -733,7 +734,7 @@ int main(int argc, char** argv) {
                         gr, w.tq, w.tz, w.to, dst, dout);
             bad += (int) (dst + dout);
         }
-        cudaFree(d_one);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_one));
     }
 
     grid = 0;

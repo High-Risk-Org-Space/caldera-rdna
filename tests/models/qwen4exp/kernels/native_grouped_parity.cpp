@@ -18,6 +18,7 @@
 // Random bytes are valid codes for every format here (every grid index is in range); only the fp16 block scales are
 // set, small enough that the SwiGLU outputs keep a finite fp16 q8_1 scale.
 #include "basalt/core/diag.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -177,7 +178,7 @@ struct Setup {
         xq = dalloc<uint8_t>((size_t) T * (H / 32) * 36);
         k::quantize_q8_1_rows(dx, T, H, xq, s);
         ck(cudaStreamSynchronize(s), "quantize");
-        cudaFree(dx);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dx));
         scr_bytes = k::native_expert_scratch_bytes(cap, FF);
         scr = dalloc<uint8_t>(scr_bytes);
         out_floats = (size_t) cap * H;
@@ -189,8 +190,8 @@ struct Setup {
         tok = dalloc<int32_t>(cap);
     }
     ~Setup() {
-        cudaFree(blobs); cudaFree(xq); cudaFree(scr); cudaFree(out);
-        cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
+        BASALT_GPU_CHECK_QUIET(cudaFree(blobs)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(scr)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ptr)); BASALT_GPU_CHECK_QUIET(cudaFree(start)); BASALT_GPU_CHECK_QUIET(cudaFree(n)); BASALT_GPU_CHECK_QUIET(cudaFree(dst)); BASALT_GPU_CHECK_QUIET(cudaFree(tok));
     }
     // a plan: `groups` groups of 1..T entries from entry `base` on (as many as fit in cap)
     int plan(int groups, int base, std::mt19937& rng) {
@@ -424,8 +425,8 @@ struct Layers {
     Layers(const Layers&) = delete;
     Layers& operator=(const Layers&) = delete;
     ~Layers() {
-        for (auto* p : ptr) cudaFree(p);
-        cudaFree(arena);
+        for (auto* p : ptr) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        BASALT_GPU_CHECK_QUIET(cudaFree(arena));
     }
 };
 
@@ -515,8 +516,8 @@ void bench(cudaStream_t s, std::mt19937& rng, const BenchOptions& bo) {
         ck(cudaGraphExecDestroy(gb), "graph");
         std::printf("  %-42s %8.2f / %8.2f us (grid_groups %lld)\n", r.what, median(ta), median(tb), (long long) r.gy);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 // ------------------------------------------------------------------------------------------------ --wide
@@ -600,10 +601,10 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
                 mb / median(ta) * 1e3, mb / median(tb) * 1e3);
     ck(cudaGraphExecDestroy(ga), "graph");
     ck(cudaGraphExecDestroy(gb), "graph");
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    for (auto* p : lptr) cudaFree(p);
-    cudaFree(arena);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    for (auto* p : lptr) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_CHECK_QUIET(cudaFree(arena));
 }
 
 // ------------------------------------------------------------------------------------------------ --glue
@@ -730,10 +731,10 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
     const float md = median(t);
     std::printf("  glue bench: %.2f us per call (median of %d graphs of 48; %d groups, %.1f MB of experts, %.0f GB/s)\n", md,
                 rounds, ngroups, bytes / 1e6, bytes / md / 1e3);
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    for (auto* p : ptab) cudaFree(p);
-    cudaFree(arena); cudaFree(d_ids); cudaFree(plan); cudaFree(out); cudaFree(ref);
+    BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge));
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+    for (auto* p : ptab) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_CHECK_QUIET(cudaFree(arena)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ids)); BASALT_GPU_CHECK_QUIET(cudaFree(plan)); BASALT_GPU_CHECK_QUIET(cudaFree(out)); BASALT_GPU_CHECK_QUIET(cudaFree(ref));
 }
 
 }  // namespace
@@ -822,6 +823,6 @@ int main(int argc, char** argv) {
     }
     if (do_bench) bench(s, rng, bo);
     std::printf("native_grouped_parity: %d failures\n", g_fail);
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     return g_fail ? 1 : 0;
 }

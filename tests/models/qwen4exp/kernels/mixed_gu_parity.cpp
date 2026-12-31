@@ -15,6 +15,7 @@
 // row kernels of each half with native_gu_rows' SwiGLU, 1 to 8 tokens, every token as alone; and against the double
 // reference.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/iq_avx2.hpp"
 #include "basalt/kernels/cpu/iq_avx512.hpp"
@@ -228,7 +229,7 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
                 diff += std::memcmp(&o2[(size_t) ds[(size_t) e] * H], &om[(size_t) ds[(size_t) e] * H], H * 4) != 0;
             check(diff == 0, std::string("T ") + std::to_string(T) + ": peer math" + (g2 ? " (gate/up two rows a warp)" : "") +
                                  " rows = grouped rows (" + std::to_string(diff) + " differ)");
-            cudaFree(out2);
+            BASALT_GPU_CHECK_QUIET(cudaFree(out2));
         }
         // each entry alone in a one-entry group: the same rows
         {
@@ -269,9 +270,9 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
     std::printf("  vs the double reference (max abs / worst row's max rel): mixed %.3e / %.3e, all-IQ2_S %.3e / %.3e, "
                 "all-IQ2_XXS %.3e / %.3e\n", em.max_abs, em.max_rel, ea.max_abs, ea.max_rel, eb.max_abs, eb.max_rel);
     check(em.max_rel <= 2.0 * std::max(ea.max_rel, eb.max_rel), "the mixed rows' error is that of the uniform layers");
-    cudaFree(blobs); cudaFree(dx); cudaFree(xq); cudaFree(scr); cudaFree(pscr); cudaFree(out);
-    cudaFree(ptr); cudaFree(start); cudaFree(n); cudaFree(dst); cudaFree(tok);
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaFree(blobs)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(scr)); BASALT_GPU_CHECK_QUIET(cudaFree(pscr)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
+    BASALT_GPU_CHECK_QUIET(cudaFree(ptr)); BASALT_GPU_CHECK_QUIET(cudaFree(start)); BASALT_GPU_CHECK_QUIET(cudaFree(n)); BASALT_GPU_CHECK_QUIET(cudaFree(dst)); BASALT_GPU_CHECK_QUIET(cudaFree(tok));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
 }
 
 // ------------------------------------------------------------------------------------------------ CPU

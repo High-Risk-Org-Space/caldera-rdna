@@ -18,6 +18,7 @@
 // canonical is the inverse of what the converter does, and it is written here independently of the converter so the
 // two are not the same code.
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 
 #include <basalt/gpu/runtime.hpp>
@@ -283,11 +284,11 @@ void test_q4k(long long n_in, long long n_out, double tol, int* total_bad) {
         std::exit(1);
     }
     *total_bad += (int) bad;
-    cudaFree(d_x);
-    cudaFree(d_codes);
-    cudaFree(d_scales);
-    cudaFree(d_offsets);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_codes));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scales));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_offsets));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 }  // namespace
@@ -399,10 +400,10 @@ void bench_s2_gemv(long long n_in, long long n_out, int iters, int* split_bad) {
                     sms.front(), weights / sms.front() / 1e6, sp);
     }
 
-    cudaFree(d_x);
-    cudaFree(d_codes);
-    cudaFree(d_scales);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_codes));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scales));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
 }
 
 int main(int argc, char** argv) {
@@ -534,10 +535,10 @@ int main(int argc, char** argv) {
         }
         total_bad += (int) bad;
 
-        cudaFree(d_x);
-        cudaFree(d_codes);
-        cudaFree(d_scales);
-        cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_codes));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_scales));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 
     std::printf("s_gemv: %zu type cases, %d rows over tolerance (tol %.1e)\n", cases.size(), total_bad, tol);

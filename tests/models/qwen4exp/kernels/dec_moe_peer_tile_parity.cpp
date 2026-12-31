@@ -11,6 +11,7 @@
 //           moe::gate_up_tile + moe::down_tile on device 0, and on the peer's own device, for every window width
 // A device pair is not required: with one device the kernel runs on it beside the tile calls.
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
@@ -210,8 +211,8 @@ int main() {
             moe::down_tile(ex, tp, d_h, d_y, s);
             ck(cudaDeviceSynchronize(), "tile call");
             (d == 0 ? ref0 : refp)[wi] = down(d_y, (size_t) n * H);
-            cudaFree(d_ptr); cudaFree(d_start); cudaFree(d_ng); cudaFree(d_dst); cudaFree(d_tok);
-            cudaFree(d_x); cudaFree(d_xh); cudaFree(d_h); cudaFree(d_y);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_ptr)); BASALT_GPU_CHECK_QUIET(cudaFree(d_start)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ng)); BASALT_GPU_CHECK_QUIET(cudaFree(d_dst)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tok));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xh)); BASALT_GPU_CHECK_QUIET(cudaFree(d_h)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
         }
     }
     {
@@ -275,7 +276,7 @@ int main() {
                         nd += got[((size_t) t * (H / 16) + g) * 8 + j] != want;
                         ++n;
                     }
-            cudaFree(d_x); cudaFree(d_xq);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xq));
         }
         report("route: the ring's f16 rows vs the host's conversion", nd, n);
         std::memset((void*) h_words, 0, 256);   // the route's doorbells were for the rows' sake

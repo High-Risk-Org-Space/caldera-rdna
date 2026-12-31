@@ -10,6 +10,7 @@
 // expert on a side stream -> dec_moe_wait -> dec_moe_combine.  pk: hc_fused_read -> pk_moe_experts with the shared
 // expert on the side stream and its end flagged to the experts kernel.
 #include "basalt/core/diag.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -381,7 +382,7 @@ int main(int argc, char** argv) {
             }
         std::printf("  T %d: ref %.1f us/layer   pk %.1f us/layer   (median of %d graphs of %d layers)\n", T, t[0].empty() ? 0.f : median(t[0]),
                     t[1].empty() ? 0.f : median(t[1]), reps, NL);
-        for (int v = 0; v < 2; ++v) { cudaGraphExecDestroy(ge[v]); cudaGraphDestroy(g[v]); }
+        for (int v = 0; v < 2; ++v) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge[v])); BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g[v])); }
     }
     std::printf("%s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;

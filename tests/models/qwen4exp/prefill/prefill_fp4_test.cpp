@@ -18,6 +18,7 @@
 // and the gate/up product follows the A4 reference.  Then a microbench line (--no-bench skips it).  Exit 77 without a
 // CUDA device.
 #include "basalt/prefill/moe_fp4.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
 #include "basalt/ggml/ggml.h"
@@ -54,7 +55,7 @@ struct Dev {
     void* p = nullptr;
     size_t bytes = 0;
     explicit Dev(size_t n) : bytes(n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -850,16 +851,16 @@ void bench(cudaStream_t s) {
     mmq::Context ctx;
     Bufs b(rows, L.bh.size());
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     for (int w = 0; w < 2; ++w) run_mmq(ctx, b, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, true, s);
     constexpr int R = 10;
-    cudaEventRecord(e0, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
     for (int r = 0; r < R; ++r) run_mmq(ctx, b, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, true, s);
-    cudaEventRecord(e1, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
     ck(cudaEventSynchronize(e1), "bench");
     float ms = 0;
-    cudaEventElapsedTime(&ms, e0, e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
     const double us = 1e3 * ms / R, flop = 2.0 * (double) rows * (1280.0 * N + (double) N * FF);
     const size_t cmp_rows = 4096;
     std::vector<float> m_gu(cmp_rows * 1280), m_dm(cmp_rows * N);
@@ -867,12 +868,12 @@ void bench(cudaStream_t s) {
     ck(cudaMemcpy(m_dm.data(), b.dm.p, m_dm.size() * 4, cudaMemcpyDeviceToHost), "d");
     F4 f(rows, L.order.size());
     for (int w = 0; w < 2; ++w) run_fp4(f, b, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, s);
-    cudaEventRecord(e0, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
     for (int r = 0; r < R; ++r) run_fp4(f, b, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, s);
-    cudaEventRecord(e1, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
     ck(cudaEventSynchronize(e1), "bench fp4");
     float ms4 = 0;
-    cudaEventElapsedTime(&ms4, e0, e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms4, e0, e1));
     std::vector<float> f_gu(cmp_rows * 1280), f_dm(cmp_rows * N);
     ck(cudaMemcpy(f_gu.data(), b.gu.p, f_gu.size() * 4, cudaMemcpyDeviceToHost), "d");
     ck(cudaMemcpy(f_dm.data(), b.dm.p, f_dm.size() * 4, cudaMemcpyDeviceToHost), "d");
@@ -887,12 +888,12 @@ void bench(cudaStream_t s) {
     F4Run run(rows);
     auto prod = [&]() { enqueue_fp4_group(f, run, b, L, x_dev.as<float>(), src_dev.as<int32_t>(), blob, (int64_t) 1 << 40, s); };
     for (int w = 0; w < 2; ++w) prod();
-    cudaEventRecord(e0, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
     for (int r = 0; r < R; ++r) prod();
-    cudaEventRecord(e1, s);
+    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
     ck(cudaEventSynchronize(e1), "bench production");
     float msp = 0;
-    cudaEventElapsedTime(&msp, e0, e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&msp, e0, e1));
     const double flop4 = 2.0 * (double) rows * (1280.0 * N + (double) N * FF);
     std::printf("bench: FP4 expert path, %d tokens x top %d over %d experts: quantize per row + plain gate/up + SwiGLU "
                 "%.1f us (%.1f TFLOP/s), token planes + fused SwiGLU %.1f us (%.1f TFLOP/s), x%.2f\n", T, K, E,
@@ -932,12 +933,12 @@ void bench(cudaStream_t s) {
             }
         };
         for (int w = 0; w < 2; ++w) run_batched();
-        cudaEventRecord(e0, s);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, s));
         for (int r = 0; r < R; ++r) run_batched();
-        cudaEventRecord(e1, s);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, s));
         ck(cudaEventSynchronize(e1), "bench batch");
         float msb = 0;
-        cudaEventElapsedTime(&msb, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&msb, e0, e1));
         std::vector<float> b_dm(cmp_rows * N);
         ck(cudaMemcpy(b_dm.data(), dm_b.p, b_dm.size() * 4, cudaMemcpyDeviceToHost), "b_dm");
         std::printf("bench: FP4 flat batch (4x128, BF16 H): %.1f us (%.1f TFLOP/s), x%.2f vs group; rel rms vs group %.3e\n",
@@ -966,7 +967,7 @@ int main(int argc, char** argv) {
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
         int rc = parity(s);
         if (do_bench) bench(s);
-        cudaStreamDestroy(s);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
         // the GEMM launch's shared-memory opt-in is per device: every other device must run it too
         for (int d = 1; d < ndev && rc == 0; ++d) {
             ck(cudaSetDevice(d), "set device");
@@ -974,7 +975,7 @@ int main(int argc, char** argv) {
             cudaStream_t s2;
             ck(cudaStreamCreateWithFlags(&s2, cudaStreamNonBlocking), "stream");
             rc = parity(s2);
-            cudaStreamDestroy(s2);
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s2));
         }
         ck(cudaSetDevice(0), "set device");
         return rc;

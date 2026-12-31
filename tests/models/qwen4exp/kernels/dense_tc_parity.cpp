@@ -13,6 +13,7 @@
 // --bench: native_mmvq and dense_tc timed per T as CUDA graphs over enough weight copies that the L2 holds none
 // (launched as programmatic dependents under PDL=1).
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -200,8 +201,8 @@ bool parity(const Case& c, cudaStream_t s) {
         !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&yref, ybytes), "malloc") ||
         !ck(cudaMalloc(&yt, ybytes * (TM + 1)), "malloc"))
         return false;
-    cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
     const auto lay = basalt::kernels::dense_tc_layout(c.type, c.n_in, c.n_out, dw);
     if (!basalt::kernels::dense_tc_supported(c.type, c.n_in) ||
         !basalt::kernels::dense_tc_supported(c.type, c.n_in, c.n_out, dw) ||
@@ -212,27 +213,27 @@ bool parity(const Case& c, cudaStream_t s) {
             basalt::kernels::DenseTcLayout::none ||
         (c.type != 1001 && lay == basalt::kernels::DenseTcLayout::none)) {
         std::printf("%-12s %5d x %5d  FAIL: unexpected dense_tc_supported/layout predicate\n", c.name, c.n_in, c.n_out);
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(yref)); BASALT_GPU_CHECK_QUIET(cudaFree(yt));
         return false;
     }
-    cudaDeviceSynchronize();   // pageable copies may still be in flight for a non-blocking stream
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());   // pageable copies may still be in flight for a non-blocking stream
     basalt::kernels::native_quantize_q8_1(dx, xq, c.n_in, TM, s);
     for (int j = 0; j < TM; ++j)
         basalt::kernels::native_mmvq(c.type, dw, (const uint8_t*) xq + j * qcol, yref + (std::size_t) j * c.n_out,
                                      c.n_in, c.n_out, 1, s);
-    cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s);
+    BASALT_GPU_CHECK(cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s));
     for (int T = 1; T <= TM; ++T)
         basalt::kernels::dense_tc(c.type, dw, xq, yt + (std::size_t) T * TM * c.n_out, c.n_in, c.n_out, T, s);
     // each column alone (into the unused row 0 of yt, a column at a time)
     std::vector<float> one((std::size_t) TM * c.n_out);
     for (int j = 0; j < TM; ++j) {
         basalt::kernels::dense_tc(c.type, dw, (const uint8_t*) xq + j * qcol, yt, c.n_in, c.n_out, 1, s);
-        cudaMemcpyAsync(one.data() + (std::size_t) j * c.n_out, yt, (std::size_t) c.n_out * 4, cudaMemcpyDeviceToHost, s);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(one.data() + (std::size_t) j * c.n_out, yt, (std::size_t) c.n_out * 4, cudaMemcpyDeviceToHost, s));
     }
     if (!ck(cudaStreamSynchronize(s), "run")) return false;
     std::vector<float> ref((std::size_t) TM * c.n_out), got((std::size_t) (TM + 1) * TM * c.n_out);
-    cudaMemcpy(ref.data(), yref, ybytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(got.data(), yt, got.size() * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(ref.data(), yref, ybytes, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(got.data(), yt, got.size() * 4, cudaMemcpyDeviceToHost));
     long long bits = 0, nonfinite = 0, alone = 0;
     const float* g8 = got.data() + (std::size_t) TM * TM * c.n_out;
     for (std::size_t i = 0; i < one.size(); ++i) alone += std::memcmp(&one[i], &g8[i], 4) != 0;
@@ -256,7 +257,7 @@ bool parity(const Case& c, cudaStream_t s) {
     bool ok = bits == 0 && nonfinite == 0 && rms < 1e-3;
     if (c.type == 8 || c.type == 21) {   // against float64, for every T's columns; native_mmvq's own error alongside
         std::vector<uint8_t> xh(qcol * TM);
-        cudaMemcpy(xh.data(), xq, xh.size(), cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(xh.data(), xq, xh.size(), cudaMemcpyDeviceToHost));
         const std::vector<double> ex = c.type == 8 ? cpu_q8_0(c, w, xh, TM) : cpu_dequant_dot(c, w, xh, TM);
         double dd = 0, dn = 0, rr = 0, mx = 0, max_ref_abs = 0;
         for (std::size_t i = 0; i < ex.size(); ++i) {
@@ -280,40 +281,40 @@ bool parity(const Case& c, cudaStream_t s) {
         if (c.type == 21) {
             void *xrep = nullptr, *dw4 = nullptr;
             if (!ck(cudaMalloc(&xrep, qcol * TM), "malloc") || !ck(cudaMalloc(&dw4, w.size() + 32), "malloc")) {
-                cudaFree(xrep); cudaFree(dw4);
-                cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+                BASALT_GPU_CHECK_QUIET(cudaFree(xrep)); BASALT_GPU_CHECK_QUIET(cudaFree(dw4));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(yref)); BASALT_GPU_CHECK_QUIET(cudaFree(yt));
                 return false;
             }
             std::vector<uint8_t> hrep(qcol * TM);
             for (int j = 0; j < TM; ++j) std::memcpy(&hrep[j * qcol], xh.data(), qcol);
-            cudaMemcpy(xrep, hrep.data(), hrep.size(), cudaMemcpyHostToDevice);
-            cudaDeviceSynchronize();
-            cudaMemsetAsync(yt, 0xff, ybytes, s);
+            BASALT_GPU_CHECK(cudaMemcpy(xrep, hrep.data(), hrep.size(), cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
+            BASALT_GPU_CHECK(cudaMemsetAsync(yt, 0xff, ybytes, s));
             basalt::kernels::dense_tc(c.type, dw, xrep, yt, c.n_in, c.n_out, TM, s);
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
             std::vector<float> ypos((std::size_t) TM * c.n_out);
-            cudaMemcpy(ypos.data(), yt, ypos.size() * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(ypos.data(), yt, ypos.size() * 4, cudaMemcpyDeviceToHost));
             for (int j = 0; j < TM; ++j)
                 for (int r = 0; r < c.n_out; ++r) {
                     const float vp = ypos[(std::size_t) j * c.n_out + r];
                     if (!std::isfinite(vp)) ++nonfinite;
                     if (std::memcmp(&vp, &g8[r], 4) != 0) ++pos_bits;
                 }
-            cudaMemset(dw4, 0xff, w.size() + 32);
+            BASALT_GPU_CHECK(cudaMemset(dw4, 0xff, w.size() + 32));
             uint8_t* w4 = static_cast<uint8_t*>(dw4) + 4;
-            cudaMemcpy(w4, w.data(), w.size(), cudaMemcpyHostToDevice);
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaMemcpy(w4, w.data(), w.size(), cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             const auto lay4 = basalt::kernels::dense_tc_layout(c.type, c.n_in, c.n_out, w4);
             off4_layout_ok = (lay4 == basalt::kernels::DenseTcLayout::split2 ||
                               lay4 == basalt::kernels::DenseTcLayout::split1);
-            cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s);
+            BASALT_GPU_CHECK(cudaMemsetAsync(yt, 0xff, ybytes * (TM + 1), s));
             const int off4_ts[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, TM};
             for (int T : off4_ts)
                 basalt::kernels::dense_tc(c.type, w4, xq, yt + (std::size_t) T * TM * c.n_out,
                                           c.n_in, c.n_out, T, s);
-            cudaStreamSynchronize(s);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(s));
             std::vector<float> got4((std::size_t) (TM + 1) * TM * c.n_out);
-            cudaMemcpy(got4.data(), yt, got4.size() * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(got4.data(), yt, got4.size() * 4, cudaMemcpyDeviceToHost));
             const float* g4_tm = got4.data() + (std::size_t) TM * TM * c.n_out;
             for (int T : off4_ts)
                 for (int j = 0; j < T; ++j)
@@ -326,8 +327,8 @@ bool parity(const Case& c, cudaStream_t s) {
                 if (!std::isfinite(g4_tm[i])) ++nonfinite;
                 else tmax = std::max(tmax, std::fabs((double) g4_tm[i] - ex[i]));
             }
-            cudaFree(xrep);
-            cudaFree(dw4);
+            BASALT_GPU_CHECK_QUIET(cudaFree(xrep));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dw4));
         }
         const bool k = nonfinite == 0 && rd < 1e-5 && tmax < 1e-4 * mx && pos_bits == 0 && off4_bits == 0 &&
                        off4_layout_ok;
@@ -346,7 +347,7 @@ bool parity(const Case& c, cudaStream_t s) {
                 "max|d|/max|ref| %.3e  rms %.3e  %s\n",
                 c.name, c.n_in, c.n_out, bits == 0 ? "yes" : "NO", bits, nonfinite, maxd, maxd / std::max(maxr, 1e-30),
                 rms, ok ? "PASS" : "FAIL");
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(yref)); BASALT_GPU_CHECK_QUIET(cudaFree(yt));
     return ok;
 }
 
@@ -362,14 +363,14 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
     const std::size_t qcol = basalt::kernels::native_q8_1_bytes(a.n_in, 1);
     void *dwa = nullptr, *dwb = nullptr, *xq = nullptr;
     float *dx = nullptr, *ra = nullptr, *rb = nullptr, *ya = nullptr, *yb = nullptr;
-    cudaMalloc(&dwa, wa.size()); cudaMalloc(&dwb, wb.size()); cudaMalloc(&xq, qcol * TM);
-    cudaMalloc(&dx, x.size() * 4);
-    cudaMalloc(&ra, (std::size_t) TM * a.n_out * 4); cudaMalloc(&rb, (std::size_t) TM * b.n_out * 4);
-    cudaMalloc(&ya, (std::size_t) (TM + 1) * TM * a.n_out * 4); cudaMalloc(&yb, (std::size_t) (TM + 1) * TM * b.n_out * 4);
-    cudaMemcpy(dwa, wa.data(), wa.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dwb, wb.data(), wb.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaMalloc(&dwa, wa.size())); BASALT_GPU_CHECK(cudaMalloc(&dwb, wb.size())); BASALT_GPU_CHECK(cudaMalloc(&xq, qcol * TM));
+    BASALT_GPU_CHECK(cudaMalloc(&dx, x.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&ra, (std::size_t) TM * a.n_out * 4)); BASALT_GPU_CHECK(cudaMalloc(&rb, (std::size_t) TM * b.n_out * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&ya, (std::size_t) (TM + 1) * TM * a.n_out * 4)); BASALT_GPU_CHECK(cudaMalloc(&yb, (std::size_t) (TM + 1) * TM * b.n_out * 4));
+    BASALT_GPU_CHECK(cudaMemcpy(dwa, wa.data(), wa.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dwb, wb.data(), wb.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, TM, s);
     for (int j = 0; j < TM; ++j) {
         basalt::kernels::native_mmvq(a.type, dwa, (const uint8_t*) xq + j * qcol, ra + (std::size_t) j * a.n_out, a.n_in,
@@ -387,8 +388,8 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
         float* dy = m == 0 ? ya : yb;
         float* dr = m == 0 ? ra : rb;
         std::vector<float> ref((std::size_t) TM * c.n_out), got((std::size_t) (TM + 1) * TM * c.n_out);
-        cudaMemcpy(ref.data(), dr, ref.size() * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(got.data(), dy, got.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(ref.data(), dr, ref.size() * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(got.data(), dy, got.size() * 4, cudaMemcpyDeviceToHost));
         long long bits = 0;
         const float* g8 = got.data() + (std::size_t) TM * TM * c.n_out;
         for (int T = 1; T <= TM; ++T)
@@ -415,7 +416,7 @@ bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
                     (unsigned long long) h, k ? "PASS" : "FAIL");
         ok = ok && k;
     }
-    cudaFree(dwa); cudaFree(dwb); cudaFree(xq); cudaFree(dx); cudaFree(ra); cudaFree(rb); cudaFree(ya); cudaFree(yb);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dwa)); BASALT_GPU_CHECK_QUIET(cudaFree(dwb)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(ra)); BASALT_GPU_CHECK_QUIET(cudaFree(rb)); BASALT_GPU_CHECK_QUIET(cudaFree(ya)); BASALT_GPU_CHECK_QUIET(cudaFree(yb));
     return ok;
 }
 
@@ -424,32 +425,32 @@ template<typename F>
 double time_graph(F&& call, int NL, cudaStream_t s, int reps = 7) {
     cudaGraph_t g;
     cudaGraphExec_t ge;
-    cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal);
+    BASALT_GPU_CHECK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
     {
         basalt::kernels::PdlScope ps(true);   // with PDL=1, as the verify graphs launch them
         for (int l = 0; l < NL; ++l) call(l);
     }
-    cudaStreamEndCapture(s, &g);
-    cudaGraphInstantiate(&ge, g, 0);
+    BASALT_GPU_CHECK(cudaStreamEndCapture(s, &g));
+    BASALT_GPU_CHECK(cudaGraphInstantiate(&ge, g, 0));
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
-    cudaGraphLaunch(ge, s);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
+    BASALT_GPU_CHECK(cudaGraphLaunch(ge, s));
     std::vector<float> ms;
     for (int r = 0; r < reps; ++r) {
-        cudaEventRecord(e0, s);
-        cudaGraphLaunch(ge, s);
-        cudaEventRecord(e1, s);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, s));
+        BASALT_GPU_CHECK(cudaGraphLaunch(ge, s));
+        BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float m = 0;
-        cudaEventElapsedTime(&m, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&m, e0, e1));
         ms.push_back(m);
     }
     std::sort(ms.begin(), ms.end());
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge));
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     return 1000.0 * ms[ms.size() / 2] / NL;
 }
 
@@ -483,17 +484,17 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
         uint8_t* dw = nullptr;
         void* xq = nullptr;
         float *dx = nullptr, *y = nullptr;
-        cudaMalloc(&dw, wb * NL);
-        for (int l = 0; l < (warm ? 1 : NL); ++l) cudaMemcpy(dw + wb * l, w.data(), wb, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc(&dw, wb * NL));
+        for (int l = 0; l < (warm ? 1 : NL); ++l) BASALT_GPU_CHECK(cudaMemcpy(dw + wb * l, w.data(), wb, cudaMemcpyHostToDevice));
         constexpr int TB = 224;   // the widest window timed
-        cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(c->n_in, TB));
-        cudaMalloc(&dx, (std::size_t) TB * c->n_in * 4);
-        cudaMalloc(&y, (std::size_t) TB * c->n_out * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(c->n_in, TB)));
+        BASALT_GPU_CHECK(cudaMalloc(&dx, (std::size_t) TB * c->n_in * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&y, (std::size_t) TB * c->n_out * 4));
         std::vector<float> x((std::size_t) TB * c->n_in);
         std::normal_distribution<float> nd(0.f, 1.f);
         for (auto& v : x) v = nd(rng);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         basalt::kernels::native_quantize_q8_1(dx, xq, c->n_in, TB, s);
         std::printf("%-12s %5d x %5d  %.1f MB  floor %.2f us at 1.79 TB/s\n", c->name, c->n_in, c->n_out, wb / 1e6,
                     wb / 1.79e6);
@@ -513,7 +514,7 @@ void bench(cudaStream_t s, const char* pick, bool warm) {
             }, NL, s);
             std::printf("  %3d  %8.2f %7.0f %8.2f %7.0f   %.2fx   %8.2f\n", T, tn, wb / tn / 1e3, td, wb / td / 1e3, tn / td, t8);
         }
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(y));
     }
 }
 
@@ -532,21 +533,21 @@ void bench_pair(cudaStream_t s, bool warm) {
         uint8_t* dw = nullptr;
         void* xq = nullptr;
         float *dx = nullptr, *y0 = nullptr, *y1 = nullptr;
-        cudaMalloc(&dw, wb * NW);
+        BASALT_GPU_CHECK(cudaMalloc(&dw, wb * NW));
         const std::size_t off1 = (wba + 255) & ~(std::size_t) 255;
         for (int l = 0; l < NW; ++l) {
-            cudaMemcpy(dw + wb * l, w0.data(), wba, cudaMemcpyHostToDevice);
-            cudaMemcpy(dw + wb * l + off1, w1.data(), wbb, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(dw + wb * l, w0.data(), wba, cudaMemcpyHostToDevice));
+            BASALT_GPU_CHECK(cudaMemcpy(dw + wb * l + off1, w1.data(), wbb, cudaMemcpyHostToDevice));
         }
-        cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(a.n_in, 8));
-        cudaMalloc(&dx, (std::size_t) 8 * a.n_in * 4);
-        cudaMalloc(&y0, (std::size_t) 8 * a.n_out * 4);
-        cudaMalloc(&y1, (std::size_t) 8 * b.n_out * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(a.n_in, 8)));
+        BASALT_GPU_CHECK(cudaMalloc(&dx, (std::size_t) 8 * a.n_in * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&y0, (std::size_t) 8 * a.n_out * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&y1, (std::size_t) 8 * b.n_out * 4));
         std::vector<float> x((std::size_t) 8 * a.n_in);
         std::normal_distribution<float> nd(0.f, 1.f);
         for (auto& v : x) v = nd(rng);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, 8, s);
         std::printf("%-10s + %-10s %.1f MB  floor %.2f us at 1.79 TB/s\n   T   serial us   pair us   GB/s\n", a.name,
                     b.name, (wba + wbb) / 1e6, (wba + wbb) / 1.79e6);
@@ -563,7 +564,7 @@ void bench_pair(cudaStream_t s, bool warm) {
             }, NL, s);
             std::printf("  %2d  %8.2f  %8.2f  %6.0f\n", T, ts, tp, (wba + wbb) / tp / 1e3);
         }
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(y0); cudaFree(y1);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(y0)); BASALT_GPU_CHECK_QUIET(cudaFree(y1));
     }
 }
 
@@ -588,22 +589,22 @@ bool swiglu_down_identity(int n_ff, int n_embd, cudaStream_t s) {
     uint8_t* dw = nullptr;
     uint8_t* xq = nullptr;
     float *dg = nullptr, *du = nullptr, *y = nullptr;
-    cudaMalloc(&dw, w.size());
-    cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(n_ff, TM));
-    cudaMalloc(&dg, gate.size() * 4);
-    cudaMalloc(&du, up.size() * 4);
-    cudaMalloc(&y, (std::size_t) TM * n_embd * 4);
-    cudaMemcpyAsync(dw, w.data(), w.size(), cudaMemcpyHostToDevice, s);
-    cudaMemcpyAsync(dg, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice, s);
-    cudaMemcpyAsync(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMalloc(&dw, w.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&xq, basalt::kernels::native_q8_1_bytes(n_ff, TM)));
+    BASALT_GPU_CHECK(cudaMalloc(&dg, gate.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&du, up.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&y, (std::size_t) TM * n_embd * 4));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dw, w.data(), w.size(), cudaMemcpyHostToDevice, s));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dg, gate.data(), gate.size() * 4, cudaMemcpyHostToDevice, s));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(du, up.data(), up.size() * 4, cudaMemcpyHostToDevice, s));
     std::vector<float> ref((std::size_t) TM * n_embd), got((std::size_t) 3 * n_embd);
     long long diff = 0;
     for (const int T : {32, 1, 3, 4, 8}) {   // the unfused window, the widest first
         basalt::kernels::native_swiglu_quantize_q8_1(dg, du, xq, n_ff, T, s);
         basalt::kernels::native_mmvq(1001, dw, xq, y, n_ff, n_embd, T, s);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         std::vector<float> win((std::size_t) T * n_embd);
-        cudaMemcpy(win.data(), y, win.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(win.data(), y, win.size() * 4, cudaMemcpyDeviceToHost));
         if (T == 32) ref = win;
         else
             for (int j = 0; j < T; ++j)
@@ -612,12 +613,12 @@ bool swiglu_down_identity(int n_ff, int n_embd, cudaStream_t s) {
     // the fused launch's columns against the same rows of the widest window
     for (const int T : {1, 2, 3}) {
         basalt::kernels::native_i8row_swiglu_down(dg, du, dw, y, n_ff, n_embd, T, s);
-        cudaStreamSynchronize(s);
-        cudaMemcpy(got.data(), y, (std::size_t) T * n_embd * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
+        BASALT_GPU_CHECK(cudaMemcpy(got.data(), y, (std::size_t) T * n_embd * 4, cudaMemcpyDeviceToHost));
         for (int j = 0; j < T; ++j)
             diff += std::memcmp(&got[(std::size_t) j * n_embd], &ref[(std::size_t) j * n_embd], 4 * n_embd) != 0;
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dg); cudaFree(du); cudaFree(y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dg)); BASALT_GPU_CHECK_QUIET(cudaFree(du)); BASALT_GPU_CHECK_QUIET(cudaFree(y));
     std::printf("swiglu-down %d -> %d  fused T=1..3 and unfused T=1,3,4,8 vs the T=32 window: %lld columns differ  %s\n", n_ff,
                 n_embd, diff, diff == 0 ? "PASS" : "FAIL");
     return diff == 0;
@@ -642,10 +643,10 @@ bool i8_wide_identity(const Case& a, const Case* b, cudaStream_t s) {
         !ck(cudaMalloc(&ya, (std::size_t) TM * a.n_out * 4), "malloc") || !ck(cudaMalloc(&oa, (std::size_t) TM * a.n_out * 4), "malloc") ||
         !ck(cudaMalloc(&yb, (std::size_t) TM * (nb + 1) * 4), "malloc") || !ck(cudaMalloc(&ob, (std::size_t) TM * (nb + 1) * 4), "malloc"))
         return false;
-    cudaMemcpy(dwa, wa.data(), wa.size(), cudaMemcpyHostToDevice);
-    if (b) cudaMemcpy(dwb, wb.data(), wb.size(), cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaMemcpy(dwa, wa.data(), wa.size(), cudaMemcpyHostToDevice));
+    if (b) BASALT_GPU_CHECK(cudaMemcpy(dwb, wb.data(), wb.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, TM, s);
     auto run = [&](const void* xc, float* y0, float* y1, int cols) {
         if (b) basalt::kernels::dense_tc_pair(a.type, dwa, y0, a.n_out, b->type, dwb, y1, nb, xc, a.n_in, cols, s);
@@ -654,36 +655,36 @@ bool i8_wide_identity(const Case& a, const Case* b, cudaStream_t s) {
     for (int j = 0; j < TM; ++j)   // each column alone
         run((const uint8_t*) xq + j * qcol, oa + (std::size_t) j * a.n_out, ob + (std::size_t) j * nb, 1);
     std::vector<float> one_a((std::size_t) TM * a.n_out), one_b((std::size_t) TM * nb);
-    cudaMemcpyAsync(one_a.data(), oa, one_a.size() * 4, cudaMemcpyDeviceToHost, s);
-    if (b) cudaMemcpyAsync(one_b.data(), ob, one_b.size() * 4, cudaMemcpyDeviceToHost, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(one_a.data(), oa, one_a.size() * 4, cudaMemcpyDeviceToHost, s));
+    if (b) BASALT_GPU_CHECK(cudaMemcpyAsync(one_b.data(), ob, one_b.size() * 4, cudaMemcpyDeviceToHost, s));
     long long diff = 0;
     std::vector<float> got_a(one_a.size()), got_b(one_b.size());
     for (int T : widths) {
-        cudaMemsetAsync(ya, 0xff, (std::size_t) TM * a.n_out * 4, s);
-        cudaMemsetAsync(yb, 0xff, (std::size_t) TM * (nb + 1) * 4, s);
+        BASALT_GPU_CHECK(cudaMemsetAsync(ya, 0xff, (std::size_t) TM * a.n_out * 4, s));
+        BASALT_GPU_CHECK(cudaMemsetAsync(yb, 0xff, (std::size_t) TM * (nb + 1) * 4, s));
         run(xq, ya, yb, T);
-        cudaMemcpyAsync(got_a.data(), ya, (std::size_t) T * a.n_out * 4, cudaMemcpyDeviceToHost, s);
-        if (b) cudaMemcpyAsync(got_b.data(), yb, (std::size_t) T * nb * 4, cudaMemcpyDeviceToHost, s);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(got_a.data(), ya, (std::size_t) T * a.n_out * 4, cudaMemcpyDeviceToHost, s));
+        if (b) BASALT_GPU_CHECK(cudaMemcpyAsync(got_b.data(), yb, (std::size_t) T * nb * 4, cudaMemcpyDeviceToHost, s));
         if (!ck(cudaStreamSynchronize(s), "run")) return false;
         diff += std::memcmp(got_a.data(), one_a.data(), (std::size_t) T * a.n_out * 4) != 0 ? 1 : 0;
         if (b) diff += std::memcmp(got_b.data(), one_b.data(), (std::size_t) T * nb * 4) != 0 ? 1 : 0;
     }
     std::printf("%-10s%s%-10s T=41..256 columns vs alone: %lld widths differ  %s\n", a.name, b ? " + " : "", b ? b->name : "",
                 diff, diff == 0 ? "PASS" : "FAIL");
-    cudaFree(dwa); cudaFree(dwb); cudaFree(xq); cudaFree(dx); cudaFree(ya); cudaFree(yb); cudaFree(oa); cudaFree(ob);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dwa)); BASALT_GPU_CHECK_QUIET(cudaFree(dwb)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(ya)); BASALT_GPU_CHECK_QUIET(cudaFree(yb)); BASALT_GPU_CHECK_QUIET(cudaFree(oa)); BASALT_GPU_CHECK_QUIET(cudaFree(ob));
     return diff == 0;
 }
 
 int main(int argc, char** argv) {
     int dev = 0, major = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     if (major < 9) {
         std::printf("dense_tc needs thread-block clusters; skipped\n");
         return 77;
     }
     cudaStream_t s;
-    cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking);
+    BASALT_GPU_CHECK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     bool only_bench = false, run_bench = false, pair_only = false, bench_pair_on = false, warm = false;
     const char *pick = nullptr, *parity_pick = nullptr;
     for (int i = 1; i < argc; ++i) {

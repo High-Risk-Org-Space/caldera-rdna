@@ -5,6 +5,7 @@
 // by the reference's largest magnitude); a row's values are the same at any row count.
 
 #include "basalt/models/qwen4exp/kernels/dmtp_ops.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -133,7 +134,7 @@ int main() {
     {   // block init: the T1 row takes delta, then every stream is the row
         float* d_delta = up(delta);
         k::dmtp_block_init(d_emb, d_delta, T1, T, HC, N, d_o, s);
-        cudaFree(d_delta);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_delta));
         std::vector<double> ref((size_t) T * WIDE);
         for (int t = 0; t < T; ++t)
             for (int i = 0; i < HC; ++i)
@@ -191,7 +192,7 @@ int main() {
             for (size_t i = 0; i < inj.size(); ++i) injf[i] = (float) inj[i];
             float* d_inj = up(injf);
             k::dmtp_hc_combine_inj(d_x, d_y, d_inj, T, HC, N, clamp, s);
-            cudaFree(d_inj);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_inj));
         } else {
             k::dmtp_hc_combine(d_x, d_y, d_xhat, d_b, T, HC, N, clamp, s);
         }
@@ -207,8 +208,8 @@ int main() {
         std::vector<double> ref(N);
         for (int c = 0; c < N; ++c) ref[c] = (double) h[c] * inv * (double) cg[c];
         report("dmtp_conditioner_norm", down(d_o, N), ref, 1e-5);
-        cudaFree(d_cg);
-        cudaFree(d_h);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_cg));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_h));
     }
     std::printf("%s\n", g_fail ? "dmtp_ops_test: FAIL" : "dmtp_ops_test: all passed");
     return g_fail ? 1 : 0;

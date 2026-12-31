@@ -5,6 +5,7 @@
 // by the FWHT first).  Then a cold microbench line per window shape.
 //   qsa_verify_attn_parity [iters]
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
@@ -229,22 +230,22 @@ int main(int argc, char** argv) {
         if (iters > 0) {   // cold: the L2 flushed before each call
             static unsigned char* flush = dalloc<unsigned char>((size_t) 128 << 20);
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
             double tot = 0;
             for (int it = 0; it < iters; ++it) {
-                cudaMemsetAsync(flush, it & 255, (size_t) 128 << 20, cs);
-                cudaEventRecord(e0, cs);
+                BASALT_GPU_CHECK(cudaMemsetAsync(flush, it & 255, (size_t) 128 << 20, cs));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, cs));
                 window();
-                cudaEventRecord(e1, cs);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, cs));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 tot += ms;
             }
             std::printf("    %.1f us a call (cold)\n", 1e3 * tot / iters);
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
         }
     }
   }

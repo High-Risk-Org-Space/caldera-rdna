@@ -11,6 +11,7 @@
 // [rows][n_embd] and the conditioner's delta [n_embd], float32.  The Python test diffs them against the reference.
 
 #include "basalt/core/loader.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 
 #include <cuda_runtime.h>
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
         at += n;
     }
     if (!d.draft_core(0, (const float*) emb, (const float*) h_mtp, c.block_pos, nullptr, err)) return fail("draft: " + err);
-    cudaStreamSynchronize(nullptr);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
     if (cudaGetLastError() != cudaSuccess) return fail("the block forward failed on the device");
 
     std::vector<float> hidden((size_t) rows * N), delta(N);
@@ -165,8 +166,8 @@ int main(int argc, char** argv) {
     f.write((const char*) hidden.data(), (std::streamsize) hidden.size() * 4);
     f.write((const char*) delta.data(), (std::streamsize) delta.size() * 4);
     if (!f) return fail("the output does not write");
-    cudaFree(taps);
-    cudaFree(h_mtp);
-    cudaFree(emb);
+    BASALT_GPU_CHECK_QUIET(cudaFree(taps));
+    BASALT_GPU_CHECK_QUIET(cudaFree(h_mtp));
+    BASALT_GPU_CHECK_QUIET(cudaFree(emb));
     return 0;
 }

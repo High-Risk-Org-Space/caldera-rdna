@@ -10,6 +10,7 @@
 //      records EVERY intermediate (key, value, gate, gated, normalized, conv_out, result), so a mismatch can be
 //      attributed to a stage instead of guessed at.
 #include "basalt/models/qwen4exp/kernels/ple.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -225,7 +226,7 @@ int history_advance_regression() {
     ck(cudaGraphExecDestroy(executable), "history graph exec destroy");
     ck(cudaGraphDestroy(graph), "history graph destroy");
     ck(cudaStreamDestroy(stream), "history stream destroy");
-    cudaFree(history_storage); cudaFree(norm_storage);
+    BASALT_GPU_CHECK_QUIET(cudaFree(history_storage)); BASALT_GPU_CHECK_QUIET(cudaFree(norm_storage));
     return bad;
 }
 
@@ -931,7 +932,7 @@ int main(int argc, char** argv) {
                 if (!std::all_of(ends.begin(), ends.end(), [](uint8_t x) { return x == 0xa5; })) ++bad;
             }
             ck(cudaStreamDestroy(stream), "native PLE key stream destroy");
-            cudaFree(raw_projection); cudaFree(q_storage); cudaFree(native_storage);
+            BASALT_GPU_CHECK_QUIET(cudaFree(raw_projection)); BASALT_GPU_CHECK_QUIET(cudaFree(q_storage)); BASALT_GPU_CHECK_QUIET(cudaFree(native_storage));
             ck(cudaMemcpy(d_emb, cap.emb.data(), nd * 4, cudaMemcpyHostToDevice), "native PLE restore input");
             k::ple_block(d_emb, d_hid, d_hist, w, out, ple_ws, nullptr);
             ck(cudaDeviceSynchronize(), "native PLE default restore sync");
@@ -960,7 +961,7 @@ int main(int argc, char** argv) {
             std::printf("  PLE separate exports and in-place hidden result: %s\n", equal ? "byte-identical" : "FAIL");
             if (!equal) ++bad;
             ck(cudaMemcpy(d_hid, cap.hidden.data(), hcd * sizeof(float), cudaMemcpyHostToDevice), "restore PLE hidden input");
-            cudaFree(compact_workspace);
+            BASALT_GPU_CHECK_QUIET(cudaFree(compact_workspace));
         }
 
         // slide the conv state by one NORMALIZED row, which is what the next token's window needs
@@ -969,7 +970,7 @@ int main(int argc, char** argv) {
                 hist_state[r + (size_t) k::NG_HIST * c] = hist_state[(r + 1) + (size_t) k::NG_HIST * c];
         for (size_t c = 0; c < hcd; ++c)
             hist_state[((size_t) k::NG_HIST - 1) + (size_t) k::NG_HIST * c] = dev_norm[c];
-        cudaFree(ple_ws);
+        BASALT_GPU_CHECK_QUIET(cudaFree(ple_ws));
     }
 
     // ---- the trap that matters most: gated vs normalized as the conv input --------------------------

@@ -3,6 +3,7 @@
 // 1..8 rows at every block phase, with and without a rotary offset, then measures the separate and fused stages.
 //   qsa_dec_fused_parity [iters] [split] [q4] [fp4]   (fp4: NVFP4 blocks instead of Q4_0; needs q4)
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
@@ -311,15 +312,15 @@ int main(int argc, char** argv) {
     for (int n : {1, 2, 3, 4, 8}) {
         float ms[2] = {0, 0};
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (int w = 0; w < 2; ++w) {
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, cs);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, cs));
                 for (int it = 0; it < iters; ++it) run(w, n);
-                cudaEventRecord(e1, cs);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[w], e0, e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, cs));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[w], e0, e1));
             }
         }
         // Main input/output rows and both packed pools. Ignore indexer metadata and cached norm weights.
