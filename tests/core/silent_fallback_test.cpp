@@ -52,7 +52,7 @@ void test_exl3_shapes() {
     check(exl3_wrapper_range_ok(1, 0, 256, 256, 128), "wrapper legit range");
     check(!exl3_wrapper_range_ok(-1, 0, 256, 256, 128), "wrapper nt<0 rejected");
     check(!exl3_wrapper_range_ok(1, 0, 384, 256, 128), "wrapper past matrix rejected");
-    check(!exl3_wrapper_range_ok(1, 0, 200, 256, 128), "wrapper rounding past matrix rejected");
+    check(!exl3_wrapper_range_ok(1, 0, 130, 200, 128), "wrapper rounding past matrix rejected");
 #if !defined(_WIN32)
     // The entry point itself aborts on the bad shape (was: silent no-op /
     // OOB index). Child process so the abort is the evidence.
