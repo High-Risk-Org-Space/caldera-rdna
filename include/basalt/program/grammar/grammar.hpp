@@ -124,7 +124,9 @@ struct Triggers {
     /// match. A pattern wrapped in ^...$ is first matched against the whole output.
     std::vector<std::string> patterns;
     bool lazy() const { return !words.empty() || !tokens.empty() || !patterns.empty(); }
-    /// False, with `err` set, if a pattern is not a valid regex.
+    /// False, with `err` set, if a pattern is not a valid regex or breaks a safety cap (length, nesting depth,
+    /// a quantified group that already quantifies, a backreference or lookaround: std::regex backtracks with
+    /// no match budget, so those shapes are refused before it is constructed).
     bool valid(std::string& err) const;
 };
 
@@ -141,7 +143,7 @@ public:
     bool accepting() const;
     /// No continuation exists.
     bool dead() const { return active_ && set_id_ == 0; }
-    /// Whether this state carries regex trigger patterns (whose inactive tail buffer can grow unboundedly).
+    /// Whether this state carries regex trigger patterns (the inactive tail they search is safety-capped).
     bool has_patterns() const { return !triggers_.patterns.empty(); }
     /// Bytes currently buffered in the inactive trigger tail.
     size_t tail_size() const { return tail_.size(); }
@@ -163,7 +165,9 @@ public:
     bool forced_token(int32_t& token_id) const;
 
     /// Packed allow bitmask (bit `id & 31` of word `id >> 5` is 1 iff `id` is allowed; padding bits past vocab.size()
-    /// are 0; end tokens follow accepting(); inactive allows all tokens except those that trigger and immediately fail).
+    /// are 0; end tokens follow accepting(); inactive allows all tokens except those that trigger and immediately
+    /// fail; past a safety work budget for pattern triggers the inactive mask allows all tokens instead of
+    /// regex-searching every vocabulary entry, and accept() still refuses a triggering token that fails).
     /// Returns a direct pointer into the shared mask cache on hit without copying into `scratch`. The pointer stays valid
     /// until the next fill_bitmask_view call on this state or a clone sharing its arena.
     const uint32_t* fill_bitmask_view(const Vocab& vocab, std::vector<uint32_t>& scratch, bool use_cache = true) const;
@@ -201,7 +205,8 @@ private:
     int32_t set_id_ = 0;             ///< interned stack-set id in arena_; 0 is the empty set
     Utf8 utf8_;
     std::shared_ptr<const PatternSet> patterns_;
-    std::string tail_;               ///< inactive: the last bytes seen (all of them with patterns)
+    std::string tail_;               ///< inactive: the last bytes seen (safety-capped with patterns)
+    bool tail_dropped_ = false;      ///< older inactive bytes were trimmed past the safety cap
     struct Piece {
         int32_t token;
         size_t begin, end;           ///< span in tail_

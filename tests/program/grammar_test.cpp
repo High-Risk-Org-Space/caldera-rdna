@@ -595,6 +595,64 @@ static void test_patterns() {
     GrammarState ws(cg, wb);
     CHECK(ws.accept("xcall", 1) && !ws.active());
     CHECK(ws.accept(" callq", 2) && ws.active() && ws.accept("!", 3) && !ws.active());
+
+    // Crafted trigger patterns are refused before std::regex is constructed (phase 4 theme 4): nesting that
+    // would exhaust the stack, a catastrophic quantified group, backreferences/lookarounds, and over-long
+    // patterns. The legitimate patterns above (21 bytes at most) are accepted and fire.
+    for (const std::string& pattern : {std::string(50000, '(') + "a" + std::string(50000, ')'),
+                                       std::string("(a+)+$"), std::string("((a*)*)*b"), std::string("(a)\\1"),
+                                       std::string("(?=a)b"), std::string(5000, 'a')}) {
+        Triggers crafted;
+        crafted.patterns = {pattern};
+        std::string perr;
+        CHECK(!crafted.valid(perr) && !perr.empty());
+        bool refused = false;
+        try {
+            GrammarState cs(g, crafted);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+    {
+        Triggers many;
+        many.patterns.assign(17, "a");
+        std::string perr;
+        CHECK(!many.valid(perr) && !perr.empty());
+        Triggers legit;
+        legit.patterns = {"<\\|message_model\\|>[^<]", "(?:foo|bar)+", "[\\s\\S]*?(<c>)"};
+        CHECK(legit.valid(perr));
+    }
+    // An unbounded pattern retains only the safety-capped tail over a long inactive output, and a short
+    // trigger at the end still fires.
+    {
+        Triggers ut;
+        ut.patterns = {"\\bcall"};
+        GrammarState us(cg, ut);
+        const std::string chunk(4096, 'x');
+        for (int i = 0; i < 64; ++i) CHECK(us.accept(chunk, 1) && !us.active());
+        CHECK(us.tail_size() <= 131328);   // twice the 65536 safety cap plus trim slack, never the whole output
+        CHECK(us.accept(" callq", 2) && us.active() && us.accept("!", 3) && !us.active());
+    }
+    // The inactive mask past its work budget allows every token instead of regex-searching the whole
+    // vocabulary over a long tail; accept() still refuses a triggering token that fails the grammar.
+    {
+        std::vector<std::string> big;
+        for (int i = 0; i < 200000; ++i) big.push_back("t" + std::to_string(i));
+        big[0] = "xcall";
+        Vocab big_vocab(big, {});
+        Triggers ut;
+        ut.patterns = {"\\bcall"};
+        GrammarState us(cg, ut);
+        const std::string chunk(4096, 'x');
+        for (int i = 0; i < 32; ++i) CHECK(us.accept(chunk, 1) && !us.active());
+        std::vector<uint32_t> scratch;
+        const uint32_t* bits = us.fill_bitmask_view(big_vocab, scratch);
+        CHECK(bits != nullptr);
+        CHECK(((bits[0] >> 0) & 1u) != 0u);   // budget fallback: allowed by the mask...
+        CHECK(!us.allows(" call1", 2));       // ...but accept() still refuses the failing trigger
+        CHECK(us.accept(" callq", 2) && us.active());
+    }
 }
 
 // A byte sequence split across tokens: a prefix is fine while some completion can match.

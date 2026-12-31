@@ -1,11 +1,15 @@
 // tests/program/protocol_lines_test.cpp - the protocol lines the server reads for the conversation cache and for a
 // prompt that does not fit the context or the KV pool (include/basalt/protocol.hpp): their exact form, one line each.
 #include "basalt/protocol.hpp"
+#include "basalt/program/request_limits.hpp"
+
+#include <cmath>
 
 #include <cstdio>
 #include <string>
 
 static int g_fail = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++g_fail; } } while (0)
 static void expect(const std::string& got, const std::string& want, int line) {
     if (got != want) {
         std::printf("FAIL line %d:\n  got  %s  want %s", line, got.c_str(), want.c_str());
@@ -70,6 +74,61 @@ int main() {
            "ERR context_kv_room prompt=700000: prompt (700000 tokens) exceeds the context the KV pool has room for (elastic KV: "
            "700416 cells of KV (+8017 MiB) would take the expert cache below the 452 slots the next prompt chunk needs (9734 "
            "now, 112 MiB free above the reserve))\n");
+
+    // Request-surface safety caps and strict parsing (phase 4 theme 4): crafted values are refused whole,
+    // legitimate ones pass. The caps sit far above the largest legitimate values in the tree (a 248320-entry
+    // vocabulary, a 262144-token context, the HTTP layer's 256 MiB body cap).
+    {
+        using namespace basalt::program;
+        CHECK(kMaxVocabEntries == 4194304 && kMaxRequestPayloadBytes == (size_t{256} << 20));
+        int32_t i32 = 0;
+        int64_t i64 = 0;
+        uint64_t u64 = 0;
+        float f = 0.0f;
+        CHECK(parse_int_strict("20", i32) && i32 == 20);
+        CHECK(parse_int_strict("-1", i32) && i32 == -1);
+        CHECK(!parse_int_strict("99999999999999999999", i32));   // atoi overflow was UB
+        CHECK(!parse_int_strict("20x", i32));
+        CHECK(!parse_int_strict("", i32));
+        CHECK(!parse_int_strict("+20", i32));
+        CHECK(parse_int_strict("9223372036854775807", i64));
+        CHECK(!parse_int_strict("9223372036854775808", i64));
+        CHECK(parse_int_strict("18446744073709551615", u64));
+        CHECK(!parse_int_strict("-1", u64));   // seed must not wrap
+        CHECK(parse_float_strict("0.5", f) && f == 0.5f);
+        CHECK(parse_float_strict("1e-05", f));
+        CHECK(!parse_float_strict("1x", f));   // a partial value was accepted
+        CHECK(!parse_float_strict("nan", f));
+        CHECK(!parse_float_strict("inf", f));
+        CHECK(!parse_float_strict("0x1p3", f));
+        int32_t seq[4] = {-1, -1, -1, -1};
+        int32_t seq_n = 0;
+        CHECK(parse_think_close_seq("10,11,12", seq, seq_n) && seq_n == 3 && seq[2] == 12);
+        CHECK(!parse_think_close_seq("10,11,12,13,14", seq, seq_n));
+        CHECK(!parse_think_close_seq("10,", seq, seq_n));
+        CHECK(!parse_think_close_seq("10,x", seq, seq_n));
+
+        // Sampling validation: every check independent. The crafted request that once passed whole
+        // (list filter taken, relax=nan, logprobs=999) is refused; the legitimate form passes.
+        SamplingValues v;
+        v.tfs = 0.5f;
+        v.top_k = 20;
+        v.relax = std::nan("");
+        v.logprobs = 999;
+        CHECK(sampling_range_error(v, true, 4096, 64, 20) != nullptr);
+        v.relax = 0.5f;
+        CHECK(sampling_range_error(v, true, 4096, 64, 20) != nullptr);   // logprobs still checked
+        v.logprobs = 20;
+        CHECK(sampling_range_error(v, true, 4096, 64, 20) == nullptr);
+        CHECK(sampling_range_error(v, false, 4096, 64, 20) != nullptr);   // more-samplers gate
+        SamplingValues plain;
+        plain.temperature = 0.7f;
+        plain.top_p = 0.95f;
+        plain.top_k = 40;
+        CHECK(sampling_range_error(plain, false, 4096, 64, 20) == nullptr);
+        plain.top_k = -2;
+        CHECK(sampling_range_error(plain, false, 4096, 64, 20) != nullptr);
+    }
 
     if (g_fail == 0) std::printf("protocol lines OK\n");
     return g_fail == 0 ? 0 : 1;

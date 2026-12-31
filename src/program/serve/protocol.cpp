@@ -6,6 +6,7 @@
 #include "basalt_version.h"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/program/request_limits.hpp"
 
 namespace basalt::program::serve {
 
@@ -218,6 +219,7 @@ bool Runtime::next_line(std::string& out) {
     if (in_lines.empty()) return false;
     out = std::move(in_lines.front());
     in_lines.pop_front();
+    in_room_cv.notify_one();
     return true;
 }
 
@@ -231,6 +233,7 @@ int Runtime::next_line_within(std::string& out, int ms) {
     if (in_lines.empty()) return -1;
     out = std::move(in_lines.front());
     in_lines.pop_front();
+    in_room_cv.notify_one();
     return 1;
 }
 
@@ -246,6 +249,7 @@ bool Runtime::try_next_line(std::string& out) {
     if (in_lines.empty()) return false;
     out = std::move(in_lines.front());
     in_lines.pop_front();
+    in_room_cv.notify_one();
     return true;
 }
 
@@ -293,7 +297,14 @@ int Runtime::init_protocol() {
         // stdin's lock, which getline holds while it waits for input - an engine ending on an error (every
         // std::exit) would hang in exit(), and the server would wait for it forever
         std::string l, buf;
+        size_t buf_pos = 0;   // consumed prefix of buf; advancing an offset, never erasing the front (quadratic)
+        bool discarding_line = false;   // a line past the safety cap: drop through its newline, stay in sync
         char chunk[4096];
+        auto buf_avail = [&]() { return buf.size() - buf_pos; };
+        auto buf_compact = [&]() {
+            if (buf_pos == buf.size()) { buf.clear(); buf_pos = 0; }
+            else if (buf_pos > 65536 && buf_pos > buf.size() / 2) { buf.erase(0, buf_pos); buf_pos = 0; }
+        };
         // the next bytes of stdin, waited for in slices so that the runtime's end stops this thread before its state
         // goes; -2 when it has
         auto read_some = [&]() -> std::ptrdiff_t {
@@ -303,19 +314,37 @@ int Runtime::init_protocol() {
         };
         auto getline_fd = [&](std::string& out) -> bool {
             for (;;) {
-                const size_t nlpos = buf.find('\n');
+                const size_t nlpos = buf.find('\n', buf_pos);
                 if (nlpos != std::string::npos) {
-                    out.assign(buf, 0, nlpos);
-                    buf.erase(0, nlpos + 1);
+                    const size_t len = nlpos - buf_pos;
+                    if (discarding_line || len > kMaxRequestLineBytes) {
+                        out = "ERR_GENT request line too large";
+                        discarding_line = false;
+                    } else {
+                        out.assign(buf, buf_pos, len);
+                    }
+                    buf_pos = nlpos + 1;
+                    buf_compact();
                     return true;
+                }
+                if (buf_avail() > kMaxRequestLineBytes || discarding_line) {
+                    discarding_line = true;   // bounded memory: drop what is held, then through the newline
+                    buf.clear();
+                    buf_pos = 0;
                 }
                 const std::ptrdiff_t n = read_some();
                 if (n == -2) return false;
                 if (n < 0 && errno == EINTR) continue;
                 if (n <= 0) {
-                    if (buf.empty()) return false;
-                    out.swap(buf);
+                    if (discarding_line) {
+                        discarding_line = false;
+                        out = "ERR_GENT request line too large";
+                        return true;
+                    }
+                    if (buf_avail() == 0) return false;
+                    out.assign(buf, buf_pos, buf_avail());
                     buf.clear();
+                    buf_pos = 0;
                     return true;
                 }
                 buf.append(chunk, (size_t) n);
@@ -323,15 +352,33 @@ int Runtime::init_protocol() {
         };
         // exactly n raw bytes: what the line reader already holds, then the pipe
         auto read_exact = [&](size_t n, std::string& out) -> bool {
-            while (buf.size() < n) {
+            while (buf_avail() < n) {
                 const std::ptrdiff_t got = read_some();
                 if (got == -2) return false;
                 if (got < 0 && errno == EINTR) continue;
                 if (got <= 0) return false;
                 buf.append(chunk, (size_t) got);
             }
-            out.assign(buf, 0, n);
-            buf.erase(0, n);
+            out.assign(buf, buf_pos, n);
+            buf_pos += n;
+            buf_compact();
+            return true;
+        };
+        // Queue one line for the main loop, with backpressure at the safety caps (count and bytes) instead of
+        // unbounded growth. False when the runtime is ending.
+        auto queue_line = [&](const std::string& line) -> bool {
+            std::unique_lock<std::mutex> lk(in_mu);
+            for (;;) {
+                size_t queued = 0;
+                for (const std::string& q : in_lines) queued += q.size();
+                if (in_lines.empty() ||
+                    (in_lines.size() < kMaxQueuedLines && queued + line.size() <= kMaxQueuedLineBytes))
+                    break;
+                if (reader_stop_.load()) return false;
+                in_room_cv.wait_for(lk, std::chrono::milliseconds(100));
+            }
+            in_lines.push_back(line);
+            in_cv.notify_one();
             return true;
         };
         // PROMPT <nbytes> [plain=a:b,...] [cut=c,...] + nbytes of text: the same, held by handle and answered at once
@@ -358,13 +405,13 @@ int Runtime::init_protocol() {
                 else if (tk[i] == "sp=0") sp = false;
                 else if (tk[i].find('=') != std::string::npos) head += " " + tk[i];
                 else if (nbytes < 0) {
-                    char* nb_end = nullptr;
-                    errno = 0;
-                    const long long parsed = std::strtoll(tk[i].c_str(), &nb_end, 10);
-                    if (nb_end != tk[i].c_str() && *nb_end == '\0' && errno == 0) nbytes = parsed;
+                    int64_t parsed = -1;
+                    if (parse_int_strict(tk[i], parsed)) nbytes = parsed;
                 }
             }
-            if (tk.size() < lead || nbytes < 0 || nbytes > (1LL << 31)) {
+            // Safety cap before the payload is read or copied: past the HTTP layer's own body cap a payload
+            // cannot be a legitimate prompt (it was 2 GiB, read and copied before any context limit).
+            if (tk.size() < lead || nbytes < 0 || (uint64_t) nbytes > kMaxRequestPayloadBytes) {
                 line_out = "ERR_GENT bad header: GENT <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...]";
                 return true;
             }
@@ -373,30 +420,47 @@ int Runtime::init_protocol() {
             if (!text_tokenizer_note.empty()) { line_out = "ERR_GENT " + text_tokenizer_note; return true; }
             std::vector<basalt::program::Tokenizer::Span> spans;
             for (size_t p = 0; p < plain_text.size();) {
-                char* e1 = nullptr;
-                const unsigned long long a = std::strtoull(plain_text.c_str() + p, &e1, 10);
-                if (*e1 != ':') break;
-                char* e2 = nullptr;
-                const unsigned long long b = std::strtoull(e1 + 1, &e2, 10);
+                const size_t colon = plain_text.find(':', p);
+                const size_t comma = plain_text.find(',', p);
+                uint64_t a = 0, b = 0;
+                const bool ok = colon != std::string::npos &&
+                                parse_int_strict(std::string_view(plain_text).substr(p, colon - p), a) &&
+                                parse_int_strict(std::string_view(plain_text).substr(
+                                                     colon + 1, (comma == std::string::npos ? plain_text.size() : comma) -
+                                                                    colon - 1),
+                                                 b) &&
+                                a <= b && b <= payload.size() && spans.size() < kMaxRequestTokens;
+                if (!ok) { line_out = "ERR_GENT bad plain list: byte spans into the text"; return true; }
                 spans.push_back({(size_t) a, (size_t) b});
-                p = (size_t) (e2 - plain_text.c_str());
-                if (p < plain_text.size() && plain_text[p] == ',') ++p;
+                if (comma == std::string::npos) break;
+                p = comma + 1;
+                if (p >= plain_text.size()) { line_out = "ERR_GENT bad plain list: byte spans into the text"; return true; }
             }
             std::vector<size_t> cuts;
             for (size_t p = 0; p < cut_text.size();) {
-                char* e = nullptr;
-                const unsigned long long c = std::strtoull(cut_text.c_str() + p, &e, 10);
-                if (e == cut_text.c_str() + p || (!cuts.empty() && c <= cuts.back()) || c > payload.size()) {
+                const size_t comma = cut_text.find(',', p);
+                uint64_t c = 0;
+                if (!parse_int_strict(std::string_view(cut_text).substr(
+                                          p, (comma == std::string::npos ? cut_text.size() : comma) - p),
+                                      c) ||
+                    (!cuts.empty() && c <= cuts.back()) || c > payload.size() || cuts.size() >= kMaxRequestTokens) {
                     line_out = "ERR_GENT bad cut list: ascending byte offsets into the text";
                     return true;
                 }
                 cuts.push_back((size_t) c);
-                p = (size_t) (e - cut_text.c_str());
-                if (p < cut_text.size() && cut_text[p] == ',') ++p;
+                if (comma == std::string::npos) break;
+                p = comma + 1;
+                if (p >= cut_text.size()) {
+                    line_out = "ERR_GENT bad cut list: ascending byte offsets into the text";
+                    return true;
+                }
             }
             std::vector<int32_t> tids;
             std::string terr;
-            if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr)) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
+            if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr, kMaxRequestTokens)) {
+                line_out = "ERR_GENT tokenizer: " + terr;
+                return true;
+            }
             if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return true; }
             if (tk[0] == "PROMPT") {
                 const size_t n = tids.size();
@@ -410,7 +474,13 @@ int Runtime::init_protocol() {
             const uint64_t seq = ++gent_seq;
             gent_ids[seq] = std::move(tids);
             constexpr size_t kGentIdsMax = 256;
-            while (gent_ids.size() > kGentIdsMax) gent_ids.erase(gent_ids.begin());   // cap unclaimed requests
+            // Cap unclaimed requests by count and by held id bytes: the oldest goes first either way.
+            for (;;) {
+                size_t held = 0;
+                for (const auto& [held_seq, held_ids] : gent_ids) held += held_ids.size() * sizeof(int32_t);
+                if (gent_ids.size() <= 1 || (gent_ids.size() <= kGentIdsMax && held <= kMaxHeldPromptIdBytes)) break;
+                gent_ids.erase(gent_ids.begin());
+            }
             line_out = head + " @" + std::to_string(seq);
             return true;
         };
@@ -448,15 +518,11 @@ int Runtime::init_protocol() {
                 }
                 l = rewritten;
                 if (!framed) {   // the input ended inside the payload: report it
-                    std::lock_guard<std::mutex> lk(in_mu);
-                    in_lines.push_back(l);
-                    in_cv.notify_one();
+                    (void) queue_line(l);
                     break;
                 }
             }
-            std::lock_guard<std::mutex> lk(in_mu);
-            in_lines.push_back(l);
-            in_cv.notify_one();
+            if (!queue_line(l)) break;
         }
         stdin_lost.store(true);
         stop_req.store(true);

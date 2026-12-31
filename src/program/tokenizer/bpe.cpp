@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "basalt/program/json_scan.hpp"
+#include "basalt/program/request_limits.hpp"
 #include "unicode_flags.hpp"
 
 namespace basalt::program {
@@ -91,7 +92,8 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
         if (!sc.eat(']')) {
             do {
                 int64_t t = 0;
-                if (!sc.integer(t)) { err = "token_type.json: bad entry"; return false; }
+                if (!sc.integer(t) || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
+                if (types.size() >= kMaxVocabEntries) { err = "token_type.json: too many entries"; return false; }
                 types.push_back((int8_t) t);
             } while (sc.eat(','));
         }
@@ -108,6 +110,10 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
             do {
                 int64_t id = 0;
                 if (!sc.str(key) || !sc.eat(':') || !sc.integer(id)) { err = "vocab.json: bad entry"; return false; }
+                // Safety cap before any per-id allocation: one crafted entry ({"a":2000000000}) must not size
+                // the tables. The sparse check below bounds the tables by the entries actually present.
+                if (id < 0 || (uint64_t) id >= kMaxVocabEntries) { err = "vocab.json: token id out of range"; return false; }
+                if (entries.size() >= kMaxVocabEntries) { err = "vocab.json: too many entries"; return false; }
                 entries.emplace_back(key, id);
                 max_id = std::max(max_id, id);
             } while (sc.eat(','));
@@ -115,6 +121,12 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
         }
     }
     if (max_id < 0) { err = "vocab.json: empty"; return false; }
+    // A vocabulary with holes (unused ids omitted) is legitimate, but the id space may not dwarf the entries
+    // present: past 16 entries' worth of holes per entry (plus slack) the tables are the payload, not the pack.
+    if ((uint64_t) max_id + 1 > (uint64_t) entries.size() * 16 + 4096) {
+        err = "vocab.json: token ids too sparse for the entries present";
+        return false;
+    }
     raw_.assign((size_t) max_id + 1, std::string());
     special_.assign((size_t) max_id + 1, 0);
     std::vector<uint8_t> have((size_t) max_id + 1, 0);   // 1: an entry outside the byte alphabet, 2: a pure one
@@ -186,6 +198,7 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
     size_t n_merges = 0;
     for (char c : merges_txt) n_merges += c == '\n';
     n_merges += merges_txt.empty() ? 0 : 1;
+    if (n_merges > kMaxVocabEntries) { err = "merges.txt: too many merges"; return false; }
     size_t cap = 1024;
     while (cap < n_merges * 2) cap <<= 1;
     merges_.assign(cap, Merge());
@@ -458,7 +471,7 @@ void Tokenizer::memo_grow() {
     memo_.swap(bigger);
 }
 
-bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, std::string& err) {
+bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, std::string& err, size_t max_out) {
     pretokenize_(text.data(), text.size(), ends_);
     size_t begin = 0;
     for (const size_t end : ends_) {
@@ -477,6 +490,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
                 const MemoEntry& e = memo_[slot];
                 if (e.hash == h && e.key_len == n && std::memcmp(memo_keys_.data() + e.key_off, p, n) == 0) {
                     out.insert(out.end(), memo_ids_.begin() + e.ids_off, memo_ids_.begin() + e.ids_off + e.ids_len);
+                    if (out.size() > max_out) { err = "the prompt has too many tokens"; return false; }
                     hit = true;
                     break;
                 }
@@ -486,6 +500,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
         }
         const size_t before = out.size();
         if (!merge_piece((const uint8_t*) p, n, out, err)) return false;
+        if (out.size() > max_out) { err = "the prompt has too many tokens"; return false; }
         if (memoable && memo_used_ < kMemoMaxEntries) {
             if ((memo_used_ + 1) * 2 > memo_.size()) {
                 memo_grow();
@@ -502,11 +517,11 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
 }
 
 bool Tokenizer::encode(std::string_view text, bool parse_special, const std::vector<Span>& plain,
-                       const std::vector<size_t>& cuts, std::vector<int32_t>& out, std::string& err) {
+                       const std::vector<size_t>& cuts, std::vector<int32_t>& out, std::string& err, size_t max_out) {
     out.clear();
     err.clear();
     if (!loaded()) { err = "the tokenizer is not loaded"; return false; }
-    out.reserve(text.size() / 3 + 16);
+    out.reserve(std::min(text.size() / 3 + 16, max_out));
     const LiteralSet& set = parse_special ? all_ : always_;
     size_t pos = 0, scan = 0;
     const size_t n = text.size();
@@ -515,10 +530,10 @@ bool Tokenizer::encode(std::string_view text, bool parse_special, const std::vec
     auto encode_run = [&](size_t a, size_t b) -> bool {
         while (next_cut < cuts.size() && cuts[next_cut] <= a) ++next_cut;
         for (; next_cut < cuts.size() && cuts[next_cut] < b; ++next_cut) {
-            if (!encode_plain(text.substr(a, cuts[next_cut] - a), out, err)) return false;
+            if (!encode_plain(text.substr(a, cuts[next_cut] - a), out, err, max_out)) return false;
             a = cuts[next_cut];
         }
-        return encode_plain(text.substr(a, b - a), out, err);
+        return encode_plain(text.substr(a, b - a), out, err, max_out);
     };
     const Span* plain_spans = nullptr;
     size_t plain_count = 0;
@@ -584,6 +599,7 @@ bool Tokenizer::encode(std::string_view text, bool parse_special, const std::vec
         scan = end;
         if (inside) continue;
         if (at > pos && !encode_run(pos, at)) return false;
+        if (out.size() >= max_out) { err = "the prompt has too many tokens"; return false; }
         out.push_back(hit->id);
         pos = end;
     }

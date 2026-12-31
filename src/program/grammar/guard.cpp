@@ -8,6 +8,7 @@
 
 #include "basalt/program/grammar/schema.hpp"
 #include "basalt/program/json_scan.hpp"
+#include "basalt/program/request_limits.hpp"
 #include "basalt/log.hpp"
 
 namespace basalt::program::grammar {
@@ -58,6 +59,9 @@ const ReplyForm& reply_form() { return g_reply_form; }
 bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json, size_t n_vocab,
                        const std::vector<int32_t>& end_ids, std::vector<std::string>& bytes,
                        PackVocab& out, std::string& err) {
+    // Safety cap before any per-id allocation: n_vocab comes from pack geometry, and a crafted value must not
+    // size the tables (the geometry bounds refuse this too; this is the allocation site's own guard).
+    if (n_vocab > kMaxVocabEntries) { err = "vocabulary size out of range"; return false; }
     std::vector<int8_t> types(n_vocab, -1);
     {
         Scan sc{types_json};
@@ -66,7 +70,8 @@ bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json,
         if (!sc.eat(']')) {
             do {
                 int64_t t = 0;
-                if (!sc.integer(t)) { err = "token_type.json: bad entry"; return false; }
+                if (!sc.integer(t) || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
+                if (id >= kMaxVocabEntries) { err = "token_type.json: too many entries"; return false; }
                 if (id < n_vocab) types[id] = (int8_t) t;
                 ++id;
             } while (sc.eat(','));
@@ -85,10 +90,12 @@ bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json,
     Scan sc{vocab_json};
     if (!sc.eat('{')) { err = "vocab.json: not an object"; return false; }
     std::string key;
+    size_t entries = 0;
     if (!sc.eat('}')) {
         do {
             int64_t id = 0;
             if (!sc.str(key) || !sc.eat(':') || !sc.integer(id)) { err = "vocab.json: bad entry"; return false; }
+            if (++entries > kMaxVocabEntries) { err = "vocab.json: too many entries"; return false; }
             if (id < 0 || (size_t) id >= n_vocab) continue;
             const int ty = types[(size_t) id];
             std::string& b = bytes[(size_t) id];

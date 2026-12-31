@@ -3,6 +3,7 @@
 #include "basalt/core/progress.hpp"
 #include "../cli/tokens.hpp"
 #include "logprobs.hpp"
+#include "basalt/program/request_limits.hpp"
 
 #include <algorithm>
 
@@ -19,7 +20,19 @@ Flow Request::parse() {
         return Flow::next;
     }
     endp = nullptr;
-    max_new = std::strtoll(runtime_.line.c_str() + (geni ? 5 : 4), &endp, 10);
+    {
+        // Strict, whole-token, safety-capped: an overflowing or partial max_new is refused, never wrapped.
+        const char* at = runtime_.line.c_str() + (geni ? 5 : 4);
+        const char* gap = std::strchr(at, ' ');
+        const std::string_view tok(at, gap ? (size_t) (gap - at) : std::strlen(at));
+        int64_t parsed = 0;
+        if (!parse_int_strict(tok, parsed) || parsed < 1 || parsed > kMaxRequestNewTokens) {
+            std::printf("ERR bad request: max_new\n");
+            return Flow::next;
+        }
+        max_new = parsed;
+        endp = const_cast<char*>(at + tok.size());
+    }
     // optional sampling keys between max_new and the ids: temperature=F, top_p=F, top_k=N, min_p=F,
     // penalty_last_n=N, penalty_repeat=F, penalty_freq=F, penalty_present=F, seed=N (text requests
     // only).  Absent keys keep today's behavior: greedy, no penalties.
@@ -64,6 +77,11 @@ Flow Request::parse() {
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_clip = 0;   // clip=1 (GENT): max_new is a cap, cut to the room the context leaves after the prompt
     auto req_script_filter = runtime_.o.script_filter;
+    // Every known key's value is parsed strictly and whole: atoi/atoll overflow was undefined behaviour, a
+    // partial value ("temperature=1x") was accepted, and seed wrapped. A bad value refuses the request.
+    // Unknown keys stay ignored on purpose: the protocol tolerates keys a newer server sends an older engine
+    // (cvec= is the standing example), and an unknown key cannot size anything.
+    const char* bad_key = nullptr;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
         for (;;) {
@@ -75,105 +93,71 @@ Flow Request::parse() {
             const size_t eq = tok.find('=');
             if (eq == std::string::npos) { endp = const_cast<char*>(start); break; }
             const std::string key = tok.substr(0, eq);
-            const float fv = std::strtof(tok.c_str() + eq + 1, nullptr);
+            const std::string_view val(tok.data() + eq + 1, tok.size() - eq - 1);
+            float fv = 0.0f;
+            auto need_float = [&]() { return parse_float_strict(val, fv); };
             if (key == "logit_bias") { req_bias_text = tok.substr(eq + 1); req_bias_present = true; }
             else if (key == "grammar") req_grammar_text = tok.substr(eq + 1);
             else if (key == "script_filter") {
-                const std::string val = tok.substr(eq + 1);
                 if (val == "off") req_script_filter = basalt::program::CommonOptions::ScriptFilter::off;
                 else if (val == "auto") req_script_filter = basalt::program::CommonOptions::ScriptFilter::auto_mode;
                 else if (val == "ban-cjk") req_script_filter = basalt::program::CommonOptions::ScriptFilter::ban_cjk;
                 else { std::printf("ERR script_filter: expected off, auto, or ban-cjk\n"); return Flow::next; }
             }
-            else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
-            else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
-            else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "temperature") req_temperature = fv;
-            else if (key == "think_temp") req_think_temperature = fv;
-            else if (key == "think_close") req_think_close = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "reply") { if (!parse_int_strict(val, req_reply) || req_reply < -1) bad_key = "reply"; }
+            else if (key == "gprompt") { if (!parse_int_strict(val, req_gprompt) || req_gprompt < -1) bad_key = "gprompt"; }
+            else if (key == "cvec") { if (!parse_int_strict(val, req_cvec) || (req_cvec != 0 && req_cvec != 1)) bad_key = "cvec"; }
+            else if (key == "temperature") { if (!need_float()) bad_key = "temperature"; else req_temperature = fv; }
+            else if (key == "think_temp") { if (!need_float()) bad_key = "think_temp"; else req_think_temperature = fv; }
+            else if (key == "think_close") { if (!parse_int_strict(val, req_think_close)) bad_key = "think_close"; }
             else if (key == "think_close_seq") {
-                const char* c = tok.c_str() + eq + 1;
-                req_think_close_seq_n = 0;
-                while (*c != 0 && req_think_close_seq_n < 4) {
-                    req_think_close_seq[req_think_close_seq_n++] = (int32_t) std::atoi(c);
-                    while (*c != 0 && *c != 44) ++c;   // 44: ,
-                    if (*c == 44) ++c;
-                }
+                if (!parse_think_close_seq(val, req_think_close_seq, req_think_close_seq_n)) bad_key = "think_close_seq";
             }
-            else if (key == "top_p") req_top_p = fv;
-            else if (key == "top_k") req_top_k = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "min_p") req_min_p = fv;
-            else if (key == "penalty_last_n") req_penalty_last_n = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "penalty_repeat") req_penalty_repeat = fv;
-            else if (key == "penalty_freq") req_penalty_freq = fv;
-            else if (key == "penalty_present") req_penalty_present = fv;
-            else if (key == "tfs") req_tfs = fv;
-            else if (key == "typ") req_typical = fv;
-            else if (key == "top_a") req_top_a = fv;
-            else if (key == "xtc_p") req_xtc_prob = fv;
-            else if (key == "xtc_t") req_xtc_thresh = fv;
-            else if (key == "dyna_lo") req_dyna_low = fv;
-            else if (key == "dyna_hi") req_dyna_high = fv;
-            else if (key == "dyna_exp") req_dyna_exp = fv;
-            else if (key == "sm_f") req_smooth_factor = fv;
-            else if (key == "sm_c") req_smooth_curve = fv;
-            else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
-            else if (key == "relax") req_relax = fv;
-            else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
-            else if (key == "score") req_score = std::atoll(tok.c_str() + eq + 1);
-            else if (key == "score_top") req_score_top = std::atoi(tok.c_str() + eq + 1);
-            // unknown keys are skipped: the ids start at the first token without '='
+            else if (key == "top_p") { if (!need_float()) bad_key = "top_p"; else req_top_p = fv; }
+            else if (key == "top_k") { if (!parse_int_strict(val, req_top_k)) bad_key = "top_k"; }
+            else if (key == "min_p") { if (!need_float()) bad_key = "min_p"; else req_min_p = fv; }
+            else if (key == "penalty_last_n") { if (!parse_int_strict(val, req_penalty_last_n)) bad_key = "penalty_last_n"; }
+            else if (key == "penalty_repeat") { if (!need_float()) bad_key = "penalty_repeat"; else req_penalty_repeat = fv; }
+            else if (key == "penalty_freq") { if (!need_float()) bad_key = "penalty_freq"; else req_penalty_freq = fv; }
+            else if (key == "penalty_present") { if (!need_float()) bad_key = "penalty_present"; else req_penalty_present = fv; }
+            else if (key == "tfs") { if (!need_float()) bad_key = "tfs"; else req_tfs = fv; }
+            else if (key == "typ") { if (!need_float()) bad_key = "typ"; else req_typical = fv; }
+            else if (key == "top_a") { if (!need_float()) bad_key = "top_a"; else req_top_a = fv; }
+            else if (key == "xtc_p") { if (!need_float()) bad_key = "xtc_p"; else req_xtc_prob = fv; }
+            else if (key == "xtc_t") { if (!need_float()) bad_key = "xtc_t"; else req_xtc_thresh = fv; }
+            else if (key == "dyna_lo") { if (!need_float()) bad_key = "dyna_lo"; else req_dyna_low = fv; }
+            else if (key == "dyna_hi") { if (!need_float()) bad_key = "dyna_hi"; else req_dyna_high = fv; }
+            else if (key == "dyna_exp") { if (!need_float()) bad_key = "dyna_exp"; else req_dyna_exp = fv; }
+            else if (key == "sm_f") { if (!need_float()) bad_key = "sm_f"; else req_smooth_factor = fv; }
+            else if (key == "sm_c") { if (!need_float()) bad_key = "sm_c"; else req_smooth_curve = fv; }
+            else if (key == "seed") {
+                uint64_t seed = 0;
+                if (!parse_int_strict(val, seed)) bad_key = "seed";
+                else { req_seed = seed; req_seed_given = true; }
+            }
+            else if (key == "relax") { if (!need_float()) bad_key = "relax"; else req_relax = fv; }
+            else if (key == "logprobs") { if (!parse_int_strict(val, req_logprobs)) bad_key = "logprobs"; }
+            else if (key == "clip") { if (!parse_int_strict(val, req_clip) || (req_clip != 0 && req_clip != 1)) bad_key = "clip"; }
+            else if (key == "ppl") { if (!parse_int_strict(val, req_ppl) || req_ppl < -1) bad_key = "ppl"; }
+            else if (key == "ppl_t") { if (!parse_int_strict(val, req_ppl_t) || req_ppl_t < 1) bad_key = "ppl_t"; }
+            else if (key == "score") { if (!parse_int_strict(val, req_score) || req_score < -1) bad_key = "score"; }
+            else if (key == "score_top") { if (!parse_int_strict(val, req_score_top) || req_score_top < 1) bad_key = "score_top"; }
+            if (bad_key != nullptr) {
+                std::printf("ERR bad request: %s value\n", bad_key);
+                return Flow::next;
+            }
         }
     }
 
-    // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling)
-    const char* bad = nullptr;
-    if (!std::isfinite(req_temperature) || req_temperature < 0.0f) bad = "temperature: a number >= 0";
-    else if (!std::isfinite(req_think_temperature) || req_think_temperature < -1.0f) bad = "think_temp: a number >= -1";
-    else if (req_think_close < -1) bad = "think_close: an integer >= -1";
-    else if (!(req_top_p > 0.0f && req_top_p <= 1.0f)) bad = "top_p: 0 < top_p <= 1";
-    else if (req_top_k < -1) bad = "top_k: an integer >= 0 (0 or -1 = off)";
-    else if (!(req_min_p >= 0.0f && req_min_p <= 1.0f)) bad = "min_p: 0 <= min_p <= 1";
-    else if (req_penalty_last_n < 0 || req_penalty_last_n > runtime_.kPenaltyWindowCap)
-        bad = "penalty_last_n: 0 to the engine's penalty window (4096)";
-    else if (!std::isfinite(req_penalty_repeat) || req_penalty_repeat <= 0.0f) bad = "penalty_repeat: a number > 0";
-    else if (!std::isfinite(req_penalty_freq) || !std::isfinite(req_penalty_present))
-        bad = "penalty_freq, penalty_present: numbers";
-    else if (!std::isfinite(req_tfs) || req_tfs < 0.0f || req_tfs > 1.0f) bad = "tfs: 0 <= tfs <= 1 (0 or 1 = off)";
-    else if (!std::isfinite(req_typical) || req_typical < 0.0f || req_typical > 1.0f)
-        bad = "typ: 0 <= typical <= 1 (0 or 1 = off)";
-    else if (!std::isfinite(req_top_a) || req_top_a < 0.0f || req_top_a > 1.0f) bad = "top_a: 0 <= top_a <= 1";
-    else if (!std::isfinite(req_xtc_prob) || req_xtc_prob < 0.0f || req_xtc_prob > 1.0f)
-        bad = "xtc_p: 0 <= xtc_p <= 1";
-    else if (!std::isfinite(req_xtc_thresh) || req_xtc_thresh < 0.0f || req_xtc_thresh > 0.5f)
-        bad = "xtc_t: 0 <= xtc_t <= 0.5";
-    else if (!std::isfinite(req_dyna_low) || !std::isfinite(req_dyna_high) || req_dyna_low < 0.0f || req_dyna_high < 0.0f)
-        bad = "dyna_lo, dyna_hi: numbers >= 0";
-    else if (!std::isfinite(req_dyna_exp) || req_dyna_exp < 0.0f) bad = "dyna_exp: a number >= 0";
-    else if (!std::isfinite(req_smooth_factor) || req_smooth_factor < 0.0f) bad = "sm_f: a number >= 0";
-    else if (!std::isfinite(req_smooth_curve)) bad = "sm_c: a number";
-    else if (!runtime_.o.more_samplers &&
-             ((req_tfs > 0.0f && req_tfs < 1.0f) || (req_typical > 0.0f && req_typical < 1.0f) || req_top_a > 0.0f ||
-              req_xtc_prob > 0.0f || req_dyna_low != req_dyna_high || req_smooth_factor > 0.0f))
-        bad = "tfs, typ, top_a, xtc_p, dyna_*, sm_f: start the engine with --more-samplers on";
-    else if ((req_tfs > 0.0f && req_tfs < 1.0f) || (req_typical > 0.0f && req_typical < 1.0f) || req_top_a > 0.0f ||
-             req_xtc_prob > 0.0f) {
-        // the list filters run on the top_k survivors (koboldcpp's chain applies them after top_k too); the
-        // wide path (top_k off or over 64) does not carry them
-        if (req_top_k <= 0 || req_top_k > basalt::kernels::kSamplerNarrowMax)
-            bad = "tfs, typ, top_a, xtc_p: the list filters need top_k 1..64";
-    } else if (req_dyna_low != req_dyna_high || req_smooth_factor > 0.0f) {
-        // dynatemp and smoothing reshape the list the pick softmaxes; the engine implements them on the
-        // narrow path only (the same list scope), so they are refused on the wide path too
-        if (req_top_k <= 0 || req_top_k > basalt::kernels::kSamplerNarrowMax)
-            bad = "dyna_lo/dyna_hi, sm_f: the dynamic temperature needs top_k 1..64";
-    }
-    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
-    else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
-    if (bad != nullptr) {
+    // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling);
+    // every check is independent, so the list-filter branch cannot skip relax/logprobs
+    const SamplingValues sampling{req_temperature, req_think_temperature, req_think_close, req_top_p, req_top_k,
+                                  req_min_p, req_penalty_last_n, req_penalty_repeat, req_penalty_freq,
+                                  req_penalty_present, req_tfs, req_typical, req_top_a, req_xtc_prob, req_xtc_thresh,
+                                  req_dyna_low, req_dyna_high, req_dyna_exp, req_smooth_factor, req_smooth_curve,
+                                  req_relax, req_logprobs};
+    if (const char* bad = sampling_range_error(sampling, runtime_.o.more_samplers, runtime_.kPenaltyWindowCap,
+                                               basalt::kernels::kSamplerNarrowMax, kMaxTopLogprobs)) {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;
     }
@@ -197,8 +181,10 @@ Flow Request::parse() {
     if (endp != nullptr) {
         while (*endp == ' ') ++endp;
         if (*endp == '@') {
+            uint64_t seq = 0;
             std::lock_guard<std::mutex> lk(runtime_.gent_mu);
-            const auto it = runtime_.gent_ids.find(std::strtoull(endp + 1, nullptr, 10));
+            const auto it = parse_int_strict(std::string_view(endp + 1), seq) ? runtime_.gent_ids.find(seq)
+                                                                              : runtime_.gent_ids.end();
             if (it != runtime_.gent_ids.end()) {
                 ids.assign(it->second.begin(), it->second.end());
                 runtime_.gent_ids.erase(runtime_.gent_ids.begin(), std::next(it));
@@ -207,9 +193,13 @@ Flow Request::parse() {
                 pe = "the tokenized prompt is gone";
             }
         } else if (*endp == '#') {   // a prompt held by handle, then the ids this request adds after it
-            char* after = nullptr;
+            const char* plus = std::strchr(endp + 1, '+');
+            uint64_t handle = 0;
+            const bool handle_ok = parse_int_strict(
+                std::string_view(endp + 1, plus ? (size_t) (plus - (endp + 1)) : std::strlen(endp + 1)), handle);
+            char* after = const_cast<char*>(plus ? plus : endp + std::strlen(endp));
             std::lock_guard<std::mutex> lk(runtime_.gent_mu);
-            const auto it = runtime_.prompts.find(std::strtoull(endp + 1, &after, 10));
+            const auto it = handle_ok ? runtime_.prompts.find(handle) : runtime_.prompts.end();
             if (it == runtime_.prompts.end()) {
                 pe = "the held prompt is gone";
             } else {
@@ -225,6 +215,7 @@ Flow Request::parse() {
             ids_ok = cli::parse_i64_list(endp, ids, pe);
         }
     }
+    if (ids_ok && ids.size() > kMaxRequestTokens) { ids_ok = false; pe = "prompt has too many tokens"; }
     if (max_new < 1 || endp == nullptr || (geni && emb_path.empty()) || !ids_ok || ids.empty()) {
         const char* why = !pe.empty() ? pe.c_str() : (max_new >= 1 && ids_ok && ids.empty() ? "prompt is empty" : "max_new");
         std::printf("ERR bad request: %s\n", why);
