@@ -5,6 +5,7 @@
 //   - Multi-query attention over compressed blocks + sliding window with per-head attn_sink
 //   - Inverse interleaved RoPE on VHA-mixed attention output
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/mma_f16.cuh"
 #include "basalt/kernels/pdl.hpp"
@@ -780,13 +781,13 @@ void hca_q_rope(float* q, const int32_t* pos, int n_tokens, int n_heads, int hea
                 const RopeTable& rt, void* stream) {
     if (n_tokens <= 0) return;
     hca_q_norm_rope_kernel<<<dim3(n_heads, n_tokens), 32, 0, (cudaStream_t) stream>>>(q, pos, n_heads, head_dim,
-                                                                                      rms_eps, rt);
+                                                                                      rms_eps, rt); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_inv_rope(float* o, const int32_t* pos, int n_tokens, int n_heads, int head_dim, const RopeTable& rt,
                   void* stream) {
     if (n_tokens <= 0) return;
-    hca_inv_rope_kernel<<<dim3(n_heads, n_tokens), 32, 0, (cudaStream_t) stream>>>(o, pos, n_heads, head_dim, rt);
+    hca_inv_rope_kernel<<<dim3(n_heads, n_tokens), 32, 0, (cudaStream_t) stream>>>(o, pos, n_heads, head_dim, rt); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_kv_norm_rope(const float* kv_in, const float* kv_norm_w, const int32_t* pos, int n_tokens, int head_dim,
@@ -794,7 +795,7 @@ void hca_kv_norm_rope(const float* kv_in, const float* kv_norm_w, const int32_t*
     if (n_tokens <= 0) return;
     const size_t smem = (size_t) (head_dim + 16) * sizeof(float);
     hca_kv_norm_rope_kernel<<<n_tokens, 256, smem, (cudaStream_t) stream>>>(kv_in, kv_norm_w, pos, head_dim, rms_eps,
-                                                                            rt, kv_rot);
+                                                                            rt, kv_rot); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_win_commit(const float* kv_rot, const int32_t* pos, int n_tokens, int head_dim, int win_size,
@@ -805,7 +806,7 @@ void hca_win_commit(const float* kv_rot, const int32_t* pos, int n_tokens, int h
     const int start_t = n_tokens - n_write;
     const size_t smem = (size_t) (head_dim + 16) * sizeof(float);
     hca_win_commit_kernel<<<n_write, 256, smem, (cudaStream_t) stream>>>(kv_rot, pos, start_t, head_dim, cap,
-                                                                         win_cache, fp8);
+                                                                         win_cache, fp8); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_kv_store_window(const float* kv_in, const float* kv_norm_w, const int32_t* pos, int n_tokens, int head_dim,
@@ -815,7 +816,7 @@ void hca_kv_store_window(const float* kv_in, const float* kv_norm_w, const int32
     const int start_t = n_tokens - n_write;
     const size_t smem = (size_t) (head_dim + 16) * sizeof(float);
     hca_kv_store_kernel<<<n_write, 256, smem, (cudaStream_t) stream>>>(kv_in, kv_norm_w, pos, start_t, head_dim,
-                                                                       win_size, rms_eps, rt, win_cache, fp8);
+                                                                       win_size, rms_eps, rt, win_cache, fp8); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_compress(const float* ckv, const float* cscore, const float* ape, const float* norm_w, const int32_t* pos,
@@ -830,21 +831,21 @@ void hca_compress(const float* ckv, const float* cscore, const float* ape, const
         const int lead = rem0 == 0 ? 0 : std::min(n_tokens, ratio - rem0);
         if (lead > 0) {
             hca_compress_kernel<<<1, head_dim, smem, st>>>(ckv, cscore, ape, norm_w, pos, lead, ratio, head_dim,
-                                                           rms_eps, comp_rt, state_kv, state_score, comp_cache, fp8);
+                                                           rms_eps, comp_rt, state_kv, state_score, comp_cache, fp8); BASALT_GPU_CHECK_LAUNCH();
         }
         const int left = n_tokens - lead;
         const int n_full = left / ratio;
         if (n_full > 0) {
             hca_compress_blocks_kernel<<<n_full, head_dim, smem, st>>>(
                 ckv + (size_t) lead * head_dim, cscore + (size_t) lead * head_dim, ape, norm_w,
-                (int) (pos0_hint + lead), ratio, head_dim, rms_eps, comp_rt, comp_cache, fp8);
+                (int) (pos0_hint + lead), ratio, head_dim, rms_eps, comp_rt, comp_cache, fp8); BASALT_GPU_CHECK_LAUNCH();
         }
         const int tail = left - n_full * ratio;
         if (tail > 0) {
             const int off = lead + n_full * ratio;
             hca_compress_kernel<<<1, head_dim, smem, st>>>(
                 ckv + (size_t) off * head_dim, cscore + (size_t) off * head_dim, ape, norm_w, pos + off, tail, ratio,
-                head_dim, rms_eps, comp_rt, state_kv, state_score, comp_cache, fp8);
+                head_dim, rms_eps, comp_rt, state_kv, state_score, comp_cache, fp8); BASALT_GPU_CHECK_LAUNCH();
         }
         return;
     }
@@ -870,22 +871,22 @@ void hca_attention(const float* q, const uint8_t* comp_cache, const uint8_t* win
             if (mma_usable) {
                 const dim3 grid((n_heads + 16 * kMmaG - 1) / (16 * kMmaG), n_tokens);
                 if (fp8)
-                    hca_attention_mma512_kernel<true><<<grid, 256, mma512_smem(), (cudaStream_t) stream>>>(
-                        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, out);
+                    { hca_attention_mma512_kernel<true><<<grid, 256, mma512_smem(), (cudaStream_t) stream>>>(
+                        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, out); BASALT_GPU_CHECK_LAUNCH(); }
                 else
-                    hca_attention_mma512_kernel<false><<<grid, 256, mma512_smem(), (cudaStream_t) stream>>>(
-                        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, out);
+                    { hca_attention_mma512_kernel<false><<<grid, 256, mma512_smem(), (cudaStream_t) stream>>>(
+                        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, out); BASALT_GPU_CHECK_LAUNCH(); }
                 return;
             }
         }
 #endif
         hca_attention_gqa512_kernel<<<dim3((n_heads + 7) / 8, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-            q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, fp8, out);
+            q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, win_size, cap, ratio, fp8, out); BASALT_GPU_CHECK_LAUNCH();
         return;
     }
     const size_t smem = (size_t) (2 * head_dim + 16) * sizeof(float);
     hca_attention_kernel<<<dim3(n_heads, n_tokens), 256, smem, (cudaStream_t) stream>>>(
-        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, head_dim, win_size, cap, ratio, fp8, out);
+        q, comp_cache, win_cache, kv_rot, attn_sink, pos, n_heads, head_dim, win_size, cap, ratio, fp8, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 

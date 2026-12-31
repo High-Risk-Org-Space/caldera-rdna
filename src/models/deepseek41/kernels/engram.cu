@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/models/deepseek41/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -92,8 +93,8 @@ void engram_apply(const float* kv, const float* gate_w, const float* keep, int n
                   float* x, void* stream) {
     if (a.n_embd % 4) throw std::invalid_argument("deepseek41 engram_apply: n_embd");
     engram_kernel<<<n_tokens * kHcMult, kThreads, 0, (cudaStream_t) stream>>>(kv, gate_w, keep, a.n_embd,
-                                                                               a.rms_eps, x);
-    if (!stream) cudaStreamSynchronize(nullptr);
+                                                                               a.rms_eps, x); BASALT_GPU_CHECK_LAUNCH();
+    if (!stream) BASALT_GPU_CHECK(cudaStreamSynchronize(nullptr));
 }
 
 }  // namespace basalt::models::deepseek41

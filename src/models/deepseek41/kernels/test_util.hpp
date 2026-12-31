@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -37,7 +38,7 @@ struct Dev {
     Dev(const std::vector<T>& h) : Dev(h.size()) { up(h); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     void up(const std::vector<T>& h) { check(basalt::core::device_copy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
     std::vector<T> down() const {
         std::vector<T> h(n);
@@ -202,16 +203,16 @@ inline double bench_us(const std::function<void()>& fn, int iters = 300) {
     for (int i = 0; i < 20; ++i) fn();
     check(cudaDeviceSynchronize(), "warmup");
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a, nullptr);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a, nullptr));
     for (int i = 0; i < iters; ++i) fn();
-    cudaEventRecord(b, nullptr);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b, nullptr));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     return 1000.0 * ms / iters;
 }
 
@@ -222,17 +223,17 @@ inline double bench_stream_us(const std::function<void(void*)>& fn, int iters = 
     for (int i = 0; i < 20; ++i) fn(st);
     check(cudaStreamSynchronize(st), "warmup");
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a, st);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a, st));
     for (int i = 0; i < iters; ++i) fn(st);
-    cudaEventRecord(b, st);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b, st));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     return 1000.0 * ms / iters;
 }
 

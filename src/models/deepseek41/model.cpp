@@ -1,5 +1,6 @@
 // src/models/deepseek41/model.cpp - loads a DeepSeek-V4.1 pack onto the GPU.
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -119,7 +120,7 @@ DsModel::~DsModel() {
     for (auto& [name, t] : dev_) {
         if (!t.ptr) continue;
         core::OnDevice here(t.device);
-        cudaFree(t.ptr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(t.ptr));
     }
     if (embd_fd_ >= 0) platform::close_fd(embd_fd_);
     if (experts_fd_ >= 0) platform::close_fd(experts_fd_);
@@ -654,7 +655,7 @@ model::Result DsModel::plan(const model::LoadRequest& req, core::LoadPlan& reads
     std::string err;
     if (!open_pack(req.paths.front(), pack_, err)) return {model::Status::Error, "deepseek41: " + err};
     path_ = req.paths.front();
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     const Geometry& g = pack_.geo;
     desc_.arch = "deepseek41";
     desc_.n_layers = g.n_layers;

@@ -5,6 +5,7 @@
 // keep the causal order inside the chunk. With gpu-mode split the layers divide over two cards: a layer and its
 // buffers stand on the card that runs it, and the chunk crosses the cut through staging the hand-off orders around.
 #include "basalt/core/device.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
@@ -69,37 +70,37 @@ public:
         for (int il = 0; il < g_.n_layers && (size_t) il * 3 + 2 < ev_.size(); ++il) {
             core::OnDevice here(dev_[(size_t) m_.card_of(il)]);
             for (int q = 0; q < 3; ++q)
-                if (ev_[(size_t) il * 3 + q]) cudaEventDestroy(ev_[(size_t) il * 3 + q]);
+                if (ev_[(size_t) il * 3 + q]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_[(size_t) il * 3 + q]));
         }
         if (!ev_.empty() && ev_.back()) {
             core::OnDevice here(dev_[0]);
-            cudaEventDestroy(ev_.back());
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_.back()));
         }
         for (int c = 0; c < nc_; ++c) {
             core::OnDevice here(dev_[c]);
             if (cd_[c].batch_open) op_[c]->close_batch();
-            if (cd_[c].stage_st) cudaStreamSynchronize(cd_[c].stage_st);   // a copy still landing reads rows_all
-            for (void* p : cd_[c].allocs) cudaFree(p);
+            if (cd_[c].stage_st) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(cd_[c].stage_st));   // a copy still landing reads rows_all
+            for (void* p : cd_[c].allocs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
             for (cudaEvent_t e : cd_[c].wait_ev)
-                if (e) cudaEventDestroy(e);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
             for (cudaEvent_t e : cd_[c].stage_host)
-                if (e) cudaEventDestroy(e);
-            if (cd_[c].stage_free) cudaEventDestroy(cd_[c].stage_free);
-            if (cd_[c].stage_ready) cudaEventDestroy(cd_[c].stage_ready);
-            if (cd_[c].stage_raw) cudaFree(cd_[c].stage_raw);
-            if (cd_[c].stage_st) cudaStreamDestroy(cd_[c].stage_st);
+                if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+            if (cd_[c].stage_free) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(cd_[c].stage_free));
+            if (cd_[c].stage_ready) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(cd_[c].stage_ready));
+            if (cd_[c].stage_raw) BASALT_GPU_CHECK_QUIET(cudaFree(cd_[c].stage_raw));
+            if (cd_[c].stage_st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cd_[c].stage_st));
             cd_[c].ffn.reset();
         }
         if (ev_link_) {
             core::OnDevice here(dev_[0]);
-            cudaEventDestroy(ev_link_);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_link_));
         }
         if (ev_in_) {
             core::OnDevice here(dev_[1]);
-            cudaEventDestroy(ev_in_);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev_in_));
         }
-        if (h_x_) cudaFreeHost(h_x_);
-        if (h_c_) cudaFreeHost(h_c_);
+        if (h_x_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x_));
+        if (h_c_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_c_));
     }
 
     bool init(std::string& err) {
@@ -108,7 +109,7 @@ public:
         dump_dir_ = m_.diag_dump();
         if (nc_ > 1) {   // the chunk crosses the cut over the link where the cards reach each other's memory
             int can = 0;
-            cudaDeviceCanAccessPeer(&can, dev_[0], dev_[1]);
+            BASALT_GPU_CHECK(cudaDeviceCanAccessPeer(&can, dev_[0], dev_[1]));
             peer_ = can != 0;
             if (cudaMallocHost((void**) &h_x_, C * kHcMult * n * sizeof(float)) != cudaSuccess ||
                 cudaMallocHost((void**) &h_c_, C * kHcCoef * sizeof(float)) != cudaSuccess) {
@@ -157,9 +158,9 @@ public:
                 return false;
             }
             // the host slots and rows_all start out free
-            cudaEventRecord(cd.stage_host[0], cd.stage_st);
-            cudaEventRecord(cd.stage_host[1], cd.stage_st);
-            cudaEventRecord(cd.stage_free, st_[c]);
+            BASALT_GPU_CHECK(cudaEventRecord(cd.stage_host[0], cd.stage_st));
+            BASALT_GPU_CHECK(cudaEventRecord(cd.stage_host[1], cd.stage_st));
+            BASALT_GPU_CHECK(cudaEventRecord(cd.stage_free, st_[c]));
             const EngramInfo& en0 = m_.pack().engram;
             if (!en0.layers.empty()) {
                 cd.stage_raw_bytes = (size_t) cap_ * (size_t) en0.hash.n_cols() * en0.row_bytes;
@@ -531,8 +532,8 @@ private:
         return t ? (const float*) t->ptr : nullptr;
     }
     void sync_streams() {
-        cudaStreamSynchronize(st_[0]);
-        if (nc_ > 1) cudaStreamSynchronize(st_[1]);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st_[0]));
+        if (nc_ > 1) BASALT_GPU_CHECK(cudaStreamSynchronize(st_[1]));
     }
 
     // The chunk's rows and the last FFN's pre-mix cross to card 1, which runs layer `xcut_` on from here: over the
@@ -700,7 +701,7 @@ private:
         // event belongs to the card whose layer it brackets, and card 1's span starts at the hand-off
         {
             core::OnDevice here(dev_[0]);
-            cudaEventRecord(ev_.back(), st_[0]);
+            BASALT_GPU_CHECK(cudaEventRecord(ev_.back(), st_[0]));
         }
 
         // a host function queued after each layer reports the layers done when the GPU gets there: no synchronization
@@ -717,9 +718,9 @@ private:
             for (size_t k = 0; k < en.layers.size(); ++k) {
                 if (en.layers[k] != il || embd) continue;   // picture rows get no Engram contribution
                 if (!staged[k] && !stage_one(k)) return false;   // the reads had not landed yet: wait here
-                cudaEventRecord(cd.wait_ev[2 * k], st);
+                BASALT_GPU_CHECK(cudaEventRecord(cd.wait_ev[2 * k], st));
                 DS_CUDA(cudaStreamWaitEvent(st, cd.stage_ready, 0));   // the rows are whole before this layer reads them
-                cudaEventRecord(cd.wait_ev[2 * k + 1], st);
+                BASALT_GPU_CHECK(cudaEventRecord(cd.wait_ev[2 * k + 1], st));
                 const DevTensor* kvw = m_.tensor(il, "engram_kv.weight");
                 const DevTensor* gw = m_.tensor(il, "engram_gate.weight");
                 if (!kvw || !gw) return fail("layer " + std::to_string(il) + " has no Engram tensors");
@@ -753,11 +754,11 @@ private:
                 hc_pre_first(cd, T, n, st);
                 rms_norm(cd.cur, wf(il, "attn_norm.weight"), T, (int) n, g_.rms_eps, cd.normed, st);
             }
-            cudaEventRecord(ev_[(size_t) il * 3], st);
+            BASALT_GPU_CHECK(cudaEventRecord(ev_[(size_t) il * 3], st));
             if (il == yl && cut > 0 && !op_[card]->compress_batch(il, pos0, cut, cd.normed, st, err)) return fail(err);
             if (Tf > 0 && !op_[card]->attention_batch(il, pos0 + r1, Tf, tokens + r1, cd.normed + (size_t) r1 * n, cd.attn + (size_t) r1 * n, (int) n, st, err))
                 return fail(err);
-            cudaEventRecord(ev_[(size_t) il * 3 + 1], st);
+            BASALT_GPU_CHECK(cudaEventRecord(ev_[(size_t) il * 3 + 1], st));
             if (Tf > 0) {
                 dump_rows("attn_out", il, pos0 + r1, Tf, cd.attn + (size_t) r1 * n, n, card);
                 hc_post(cd.attn + (size_t) r1 * n, cd.x + (size_t) r1 * 4 * n, cd.coef_a + (size_t) r1 * kHcCoef, kHcCoef, Tf, (int) n, cd.x2 + (size_t) r1 * 4 * n, st);
@@ -793,10 +794,10 @@ private:
                 dump_rows("l_out", il, pos0 + r1, Tf, cd.x + (size_t) r1 * 4 * n, 4 * n, card);
                 pre_prev = coef_f;
             }
-            cudaEventRecord(ev_[(size_t) il * 3 + 2], st);
+            BASALT_GPU_CHECK(cudaEventRecord(ev_[(size_t) il * 3 + 2], st));
             if (live && il + 1 < n_run) {   // the chunk's end is reported by `progress`
                 ticks_[(size_t) il] = {&live, off + (int) ((int64_t) T * (il + 1) / n_run)};
-                cudaLaunchHostFunc(st, &PrefillImpl::tick, &ticks_[(size_t) il]);
+                BASALT_GPU_CHECK(cudaLaunchHostFunc(st, &PrefillImpl::tick, &ticks_[(size_t) il]));
             }
         }
         DS_CUDA(cudaStreamSynchronize(st_[0]));
@@ -849,7 +850,7 @@ private:
         if (dump_dir_.empty()) return;
         core::OnDevice here(dev_[card]);
         std::vector<float> h((size_t) T * width);
-        cudaStreamSynchronize(st_[card]);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st_[card]));
         basalt::core::device_copy(h.data(), dev, h.size() * sizeof(float), cudaMemcpyDeviceToHost);
         for (int t = 0; t < T; ++t) {
             const std::string path = dump_dir_ + "/" + name + "." + std::to_string(layer) + "." +
@@ -863,8 +864,8 @@ private:
 
     // First layer: the collapse input is the stream 0 of each token.
     void hc_pre_first(const Card& cd, int T, size_t n, cudaStream_t st) {
-        cudaMemcpy2DAsync(cd.cur, n * sizeof(float), cd.x, 4 * n * sizeof(float), n * sizeof(float), (size_t) T,
-                          cudaMemcpyDeviceToDevice, st);
+        BASALT_GPU_CHECK(cudaMemcpy2DAsync(cd.cur, n * sizeof(float), cd.x, 4 * n * sizeof(float), n * sizeof(float), (size_t) T,
+                          cudaMemcpyDeviceToDevice, st));
     }
 
     DsModel& m_;

@@ -1,5 +1,6 @@
 // src/models/deepseek41/attn_dense.cu - small kernels of the batched attention's dense stages.
 #include "models/deepseek41/attn_dense.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -26,7 +27,7 @@ __global__ void __launch_bounds__(256) rms_norm_rows_kernel(float* x, const floa
 }  // namespace
 
 void rms_norm_rows(float* x, const float* w, int n, float eps, int rows, void* stream) {
-    if (rows > 0) rms_norm_rows_kernel<<<rows, 256, 0, (cudaStream_t) stream>>>(x, w, n, eps);
+    if (rows > 0) { rms_norm_rows_kernel<<<rows, 256, 0, (cudaStream_t) stream>>>(x, w, n, eps); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 }  // namespace basalt::models::deepseek41

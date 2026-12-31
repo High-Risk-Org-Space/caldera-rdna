@@ -21,6 +21,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 #include "basalt/models/deepseek41/attn_index.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/prefill_index.hpp"
 #include "cache_rows.cuh"
 
@@ -1745,7 +1746,7 @@ __global__ void compress_state_kernel(const float* __restrict__ ckv, const float
 int device_sms() {
     static std::atomic<int> sms[64];
     int dev = 0;
-    cudaGetDevice(&dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
     if (dev >= 0 && dev < 64) {
         int n = sms[dev].load(std::memory_order_acquire);
         if (n > 0) return n;
@@ -1762,7 +1763,7 @@ void launch_idx_score_tc(dim3 g, cudaStream_t s, const float* iq, const float* i
                          const uint8_t* ik, int n_comp, int ratio, float w_scale, float* scores) {
     constexpr size_t kSmem = tc_smem_bytes<kTok>();
     static_assert(kSmem <= 49152, "MXFP4 indexer smem fits in default 48 KB dynamic shared memory");
-    idx_score_tc_kernel<kTok><<<g, kTok * 64, kSmem, s>>>(iq, iw, pos, n_tokens, ik, n_comp, ratio, w_scale, scores);
+    idx_score_tc_kernel<kTok><<<g, kTok * 64, kSmem, s>>>(iq, iw, pos, n_tokens, ik, n_comp, ratio, w_scale, scores); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void run_level2_tc(const IndexerArgs& a, const float* iq, const float* iw, const int32_t* pos, int n_tokens,
@@ -1909,11 +1910,11 @@ void select_top(const float* scores, int n, int K, int32_t* out, int out_ld, int
     const size_t stride = sel_stride(n);
     const int grid = std::min((n + kSelThreads - 1) / kSelThreads, kSelBlocks);
     select_begin_kernel<<<dim3(1, n_tok), kTopkThreads, 0, s>>>(scores, n, K, out, out_ld, out_n, pos, ratio, block_size,
-                                                                 st, stride);
+                                                                 st, stride); BASALT_GPU_CHECK_LAUNCH();
     for (int pass = 0; pass < 4; ++pass)
-        select_pass_kernel<<<dim3(grid, n_tok), kSelThreads, 0, s>>>(scores, n, K, pos, ratio, block_size, pass, st, stride);
-    select_mask_kernel<<<dim3(grid, n_tok), kSelThreads, 0, s>>>(scores, n, K, pos, ratio, block_size, st, stride);
-    select_final_kernel<<<dim3(1, n_tok), kTopkThreads, 0, s>>>(n, out, out_ld, out_n, pos, ratio, block_size, st, stride);
+        select_pass_kernel<<<dim3(grid, n_tok), kSelThreads, 0, s>>>(scores, n, K, pos, ratio, block_size, pass, st, stride); BASALT_GPU_CHECK_LAUNCH();
+    select_mask_kernel<<<dim3(grid, n_tok), kSelThreads, 0, s>>>(scores, n, K, pos, ratio, block_size, st, stride); BASALT_GPU_CHECK_LAUNCH();
+    select_final_kernel<<<dim3(1, n_tok), kTopkThreads, 0, s>>>(n, out, out_ld, out_n, pos, ratio, block_size, st, stride); BASALT_GPU_CHECK_LAUNCH();
 }
 }  // namespace
 
@@ -1926,7 +1927,7 @@ void top_rows(const float* scores, int n, int K, int32_t* out, int out_ld, int32
               int block_size, void* workspace, void* stream) {
     cudaStream_t s = as_stream(stream);
     if (workspace) select_top(scores, n, K, out, out_ld, out_n, pos, ratio, block_size, static_cast<SelState*>(workspace), 1, s);
-    else topk_kernel<<<1, kTopkThreads, 0, s>>>(scores, n, K, out, out_ld, out_n, pos, ratio, block_size);
+    else { topk_kernel<<<1, kTopkThreads, 0, s>>>(scores, n, K, out, out_ld, out_n, pos, ratio, block_size); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 size_t top_rows_workspace_bytes(int max_rows) { return sel_bytes(max_rows); }
@@ -1947,7 +1948,7 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
     cudaStream_t s = as_stream(stream);
     const IdxWs w = carve(workspace, a.n_comp);
     gemv_bf16(a.w_q, qr, n_tokens, 1280, kIdxHeads * kIdxDim, w.iq, stream);
-    idx_rope_round_kernel<<<dim3(n_tokens, kIdxHeads), kIdxDim, 0, s>>>(w.iq, pos, a.rope_freq, a.format == CacheFormat::Fp8);
+    idx_rope_round_kernel<<<dim3(n_tokens, kIdxHeads), kIdxDim, 0, s>>>(w.iq, pos, a.rope_freq, a.format == CacheFormat::Fp8); BASALT_GPU_CHECK_LAUNCH();
     const int n_blk = (a.n_comp + a.block_size - 1) / a.block_size;
     const float w_scale = 1.0f / sqrtf((float) (kIdxHeads * kIdxDim));
     if (a.format == CacheFormat::Fp8 && a.mode == IndexMode::Level2) {
@@ -1960,7 +1961,7 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
         if (n_tokens == 1) {
             const dim3 g(std::max(1, std::min(n_tiles, 6 * sms)), 1);
             idx_score_l2_tc_kernel<<<g, kL2Threads, kL2Smem, s>>>(
-                w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio, a.block_size, nullptr, nullptr, w_scale, w.scores);
+                w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio, a.block_size, nullptr, nullptr, w_scale, w.scores); BASALT_GPU_CHECK_LAUNCH();
         } else if (n_tokens == 2) {
             const dim3 g(std::max(1, std::min(n_tiles, 6 * sms)), 1);
             launch_idx_score_tc<2>(g, s, w.iq, w.iw, pos, n_tokens, a.comp_ik, a.n_comp, a.ratio, w_scale, w.scores);
@@ -1973,8 +1974,8 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
         }
     } else {
         if (a.mode == IndexMode::Level2)
-            mark_blocks_kernel<<<n_tokens, 256, 0, s>>>(a.cand_ids, a.cand_n, n_blk, pos, a.n_comp, a.ratio,
-                                                        a.block_size, w.blk_ok);
+            { mark_blocks_kernel<<<n_tokens, 256, 0, s>>>(a.cand_ids, a.cand_n, n_blk, pos, a.n_comp, a.ratio,
+                                                        a.block_size, w.blk_ok); BASALT_GPU_CHECK_LAUNCH(); }
         dim3 grid(std::min((a.n_comp + 127) / 128, kScoreBlocks), n_tokens);
         idx_score_kernel<<<grid, 128, 0, s>>>(w.iq, w.iw, pos, a.comp_ik, a.n_comp, a.ratio, a.block_size,
                                               a.mode == IndexMode::Level2 ? w.blk_ok : nullptr, n_blk, w_scale,
@@ -1983,7 +1984,7 @@ void indexer_rank(const IndexerArgs& a, const float* qr, const int32_t* pos, int
     check_launch("idx_score");
     if (a.mode == IndexMode::Level1) {
         dim3 g((n_blk + 127) / 128, n_tokens);
-        block_max_kernel<<<g, 128, 0, s>>>(w.scores, pos, a.n_comp, a.ratio, a.block_size, w.bscore);
+        block_max_kernel<<<g, 128, 0, s>>>(w.scores, pos, a.n_comp, a.ratio, a.block_size, w.bscore); BASALT_GPU_CHECK_LAUNCH();
         select_top(w.bscore, n_blk, std::min(a.cand_blocks, kMaxCandBlocks), a.cand_ids, kMaxCandBlocks, a.cand_n, pos, a.ratio,
                    a.block_size, w.sel, n_tokens, s);
         check_launch("cand_blocks");
@@ -2066,7 +2067,7 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
     cudaStream_t s = as_stream(stream);
     const IdxWs w = carve_batch(workspace, n_tokens, a.n_comp);
     gemm_bf16(a.w_q, qr, n_tokens, 1280, kIdxHeads * kIdxDim, w.iq, stream);
-    idx_rope_round_kernel<<<dim3(n_tokens, kIdxHeads), kIdxDim, 0, s>>>(w.iq, pos, a.rope_freq, a.format == CacheFormat::Fp8);
+    idx_rope_round_kernel<<<dim3(n_tokens, kIdxHeads), kIdxDim, 0, s>>>(w.iq, pos, a.rope_freq, a.format == CacheFormat::Fp8); BASALT_GPU_CHECK_LAUNCH();
     gemm_bf16(a.w_proj, x, n_tokens, a.n_embd, kIdxHeads, w.iw, stream);
     const int n_blk = (a.n_comp + a.block_size - 1) / a.block_size;
     const float w_scale = 1.0f / sqrtf((float) (kIdxHeads * kIdxDim));
@@ -2074,8 +2075,8 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
         run_level2_tc(a, w.iq, w.iw, pos, n_tokens, w_scale, w.scores, s);
         return;
     }
-    if (a.mode == IndexMode::Level2) mark_blocks_kernel<<<n_tokens, 256, 0, s>>>(a.cand_ids, a.cand_n, n_blk, pos, a.n_comp, a.ratio,
-                                                          a.block_size, w.blk_ok);
+    if (a.mode == IndexMode::Level2) { mark_blocks_kernel<<<n_tokens, 256, 0, s>>>(a.cand_ids, a.cand_n, n_blk, pos, a.n_comp, a.ratio,
+                                                          a.block_size, w.blk_ok); BASALT_GPU_CHECK_LAUNCH(); }
     // the fp16 cache keeps idx_score_kernel
     if (a.format == CacheFormat::Fp8) {
         const int n_tiles = (a.n_comp + kTcRows - 1) / kTcRows;
@@ -2091,7 +2092,7 @@ void indexer_select_batch(const IndexerArgs& a, const float* qr, const float* x,
     check_launch("idx_score");
     if (a.mode == IndexMode::Level1) {
         dim3 g((n_blk + 127) / 128, n_tokens);
-        block_max_kernel<<<g, 128, 0, s>>>(w.scores, pos, a.n_comp, a.ratio, a.block_size, w.bscore);
+        block_max_kernel<<<g, 128, 0, s>>>(w.scores, pos, a.n_comp, a.ratio, a.block_size, w.bscore); BASALT_GPU_CHECK_LAUNCH();
         topk_kernel<<<n_tokens, kTopkThreads, 0, s>>>(w.bscore, n_blk, std::min(a.cand_blocks, kMaxCandBlocks), a.cand_ids,
                                                       kMaxCandBlocks, a.cand_n, pos, a.ratio, a.block_size);
         check_launch("cand_blocks");

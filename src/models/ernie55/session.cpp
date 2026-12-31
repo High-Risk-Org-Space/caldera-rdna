@@ -7,6 +7,7 @@
 //     the logits, the sampling and the drafter); every card-bound state lives in a CardState, set_card rotates the
 //     active one into the members, and the mHC rows cross the cut on hand_off's link, device or pinned path
 #include "models/ernie55/session.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
@@ -131,7 +132,7 @@ bool dalloc(T*& p, size_t count, const char* what, std::string& err) {
 
 template <typename T>
 void dfree(T*& p) {
-    if (p) { cudaFree(p); p = nullptr; }
+    if (p) { BASALT_GPU_CHECK_QUIET(cudaFree(p)); p = nullptr; }
 }
 
 struct HcaLayerState {
@@ -305,16 +306,16 @@ struct PromptBufs {
 
     void release() {
         for (int i = 0; i < 2; ++i) {
-            if (stage[i].copied) { cudaEventDestroy(stage[i].copied); stage[i].copied = nullptr; }
-            if (stage[i].done) { cudaEventDestroy(stage[i].done); stage[i].done = nullptr; }
+            if (stage[i].copied) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(stage[i].copied)); stage[i].copied = nullptr; }
+            if (stage[i].done) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(stage[i].done)); stage[i].done = nullptr; }
         }
-        auto destroy_ev = [](cudaEvent_t& e) { if (e) { cudaEventDestroy(e); e = nullptr; } };
+        auto destroy_ev = [](cudaEvent_t& e) { if (e) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e)); e = nullptr; } };
         destroy_ev(ev_route);
         destroy_ev(ev_ids);
         destroy_ev(ev_xlat);
         destroy_ev(ev_map);
-        for (void* p : dev_owned) cudaFree(p);
-        for (void* p : host_owned) cudaFreeHost(p);
+        for (void* p : dev_owned) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : host_owned) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
         dev_owned.clear();
         host_owned.clear();
         ready = false;
@@ -340,7 +341,7 @@ public:
         split_ = nc_ > 1;
         cut_ = m_.cut();
         dev_ = cs_[(size_t) 0].dev = m_.card_device(0);
-        cudaSetDevice(dev_);
+        BASALT_GPU_CHECK(cudaSetDevice(dev_));
         if (split_) {
             cs_[(size_t) 1].dev = m_.card_device(1);
             same_dev_ = cs_[(size_t) 0].dev == cs_[(size_t) 1].dev;
@@ -349,9 +350,9 @@ public:
             (void) cudaGetLastError();
             peer_ = can != 0 && !same_dev_;
             if (peer_) {   // the cut's copy crosses the link in both directions: enable it once per direction
-                cudaSetDevice(cs_[(size_t) 0].dev);
+                BASALT_GPU_CHECK(cudaSetDevice(cs_[(size_t) 0].dev));
                 const cudaError_t e0 = cudaDeviceEnablePeerAccess(cs_[(size_t) 1].dev, 0);
-                cudaSetDevice(cs_[(size_t) 1].dev);
+                BASALT_GPU_CHECK(cudaSetDevice(cs_[(size_t) 1].dev));
                 const cudaError_t e1 = cudaDeviceEnablePeerAccess(cs_[(size_t) 0].dev, 0);
                 peer_ = (e0 == cudaSuccess || e0 == cudaErrorPeerAccessAlreadyEnabled) &&
                         (e1 == cudaSuccess || e1 == cudaErrorPeerAccessAlreadyEnabled);
@@ -411,10 +412,10 @@ public:
             err = "ernie55: cublasCreate failed";
             return false;
         }
-        cublasSetStream(cublas_, stream_);
+        BASALT_BLAS_CHECK(cublasSetStream(cublas_, stream_));
         // a workspace of its own, so the router's GEMM can be captured into the decode windows' graphs
         if (!ck(cudaMalloc(&cublas_ws_, kCublasWorkspace), "cublas workspace", err)) return false;
-        cublasSetWorkspace(cublas_, cublas_ws_, kCublasWorkspace);
+        BASALT_BLAS_CHECK(cublasSetWorkspace(cublas_, cublas_ws_, kCublasWorkspace));
         // MMQ keeps a context per card: it stands up on the card that is current while it is built
         mmq_own_ = std::make_unique<prefill::mmq::Context>();
         mmq_ = mmq_own_.get();
@@ -443,10 +444,10 @@ public:
                     !ck(cudaMalloc(&s.state_kv, s.state_bytes), "hca state_kv", err) ||
                     !ck(cudaMalloc(&s.state_score, s.state_bytes), "hca state_score", err))
                     return false;
-                cudaMemsetAsync(s.win_cache, 0, s.win_bytes, stream_);
-                cudaMemsetAsync(s.comp_cache, 0, s.comp_bytes, stream_);
-                cudaMemsetAsync(s.state_kv, 0, s.state_bytes, stream_);
-                cudaMemsetAsync(s.state_score, 0, s.state_bytes, stream_);
+                BASALT_GPU_CHECK(cudaMemsetAsync(s.win_cache, 0, s.win_bytes, stream_));
+                BASALT_GPU_CHECK(cudaMemsetAsync(s.comp_cache, 0, s.comp_bytes, stream_));
+                BASALT_GPU_CHECK(cudaMemsetAsync(s.state_kv, 0, s.state_bytes, stream_));
+                BASALT_GPU_CHECK(cudaMemsetAsync(s.state_score, 0, s.state_bytes, stream_));
                 kv_bytes_ += (int64_t) (s.win_bytes + s.comp_bytes + 2 * s.state_bytes);
             } else {
                 auto& s = dsa_[(size_t) l];
@@ -655,7 +656,7 @@ public:
 
     void set_card(int to) {
         if (!split_) return;
-        if (to == card_) { cudaSetDevice(dev_); return; }
+        if (to == card_) { BASALT_GPU_CHECK(cudaSetDevice(dev_)); return; }
         ring_join();   // no ring thread may read this card's members while they rotate out
         CardState& k = cs_[(size_t) card_];
         CardState& g = cs_[(size_t) to];
@@ -715,7 +716,7 @@ public:
         CARRY(d_bias); CARRY(d_mask); CARRY(d_hist_cap); CARRY(d_feat);
 #undef CARRY
         card_ = to;
-        cudaSetDevice(dev_);
+        BASALT_GPU_CHECK(cudaSetDevice(dev_));
     }
 
     struct ToCard {   // temporarily on another card, back to the caller's on the way out
@@ -1121,11 +1122,11 @@ public:
             return {model::Status::Error, "ernie55: row_logprobs out of range"};
         const ToCard head{*this, m_.head_card()};   // the window's logits stand on the head card
         std::string err;
-        cudaMemcpyAsync(d_picks_, picks, (size_t) n * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_picks_, picks, (size_t) n * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
         kernels::row_logprobs(d_logits_ + (size_t) row0 * g_.n_vocab, n, g_.n_vocab, d_picks_, top, d_lp_out_,
                               d_lp_scratch_, stream_);
-        cudaMemcpyAsync(out, d_lp_out_, (size_t) n * kernels::kLogprobStride * sizeof(float), cudaMemcpyDeviceToHost,
-                        stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(out, d_lp_out_, (size_t) n * kernels::kLogprobStride * sizeof(float), cudaMemcpyDeviceToHost,
+                        stream_));
         if (!ck(cudaStreamSynchronize(stream_), "logprobs sync", err)) return {model::Status::Error, err};
         return {};
     }
@@ -1134,8 +1135,8 @@ public:
         if (row < 0 || row >= last_window_n_) return {model::Status::Error, "ernie55: copy_logits out of range"};
         const ToCard head{*this, m_.head_card()};   // the window's logits stand on the head card
         std::string err;
-        cudaMemcpyAsync(out, d_logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * sizeof(float),
-                        cudaMemcpyDeviceToHost, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(out, d_logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * sizeof(float),
+                        cudaMemcpyDeviceToHost, stream_));
         if (!ck(cudaStreamSynchronize(stream_), "copy_logits sync", err)) return {model::Status::Error, err};
         return {};
     }
@@ -1329,11 +1330,11 @@ public:
 
     static size_t free_on_device(int device) {
         int was = 0;
-        cudaGetDevice(&was);
-        cudaSetDevice(device);
+        BASALT_GPU_CHECK_QUIET(cudaGetDevice(&was));
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(device));
         size_t free_b = 0, total_b = 0;
         if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) free_b = 0;
-        cudaSetDevice(was);
+        BASALT_GPU_CHECK_QUIET(cudaSetDevice(was));
         return free_b;
     }
 
@@ -1439,7 +1440,7 @@ public:
                 const uint64_t need_c = grow_bytes_card(c, target);
                 if (need_c == 0) continue;
                 ToCard tc{*this, c};
-                cudaStreamSynchronize(stream_);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
                 if (attempt == 0) {
                     if (ring_) ring_close();
                     tier->shrink();
@@ -1463,7 +1464,7 @@ public:
         EndCall end_call{*this};
         for (int c = 0; c < nc_; ++c) {
             ToCard tc{*this, c};
-            cudaStreamSynchronize(stream_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         }
         const size_t dsa_r = dsa_row_bytes(), idx_r = idx_row_bytes();
         for (int l = 0; l < g_.n_layers; ++l) {
@@ -1725,7 +1726,7 @@ private:
                     ok = false;
                     break;
                 }
-                cudaEventRecord(b.stage[i].done, stream_);
+                BASALT_GPU_CHECK(cudaEventRecord(b.stage[i].done, stream_));
             }
             if (ok && (cudaEventCreateWithFlags(&b.ev_route, cudaEventDisableTiming) != cudaSuccess ||
                        cudaEventCreateWithFlags(&b.ev_ids, cudaEventDisableTiming) != cudaSuccess ||
@@ -1733,7 +1734,7 @@ private:
                        cudaEventCreateWithFlags(&b.ev_map, cudaEventDisableTiming) != cudaSuccess)) {
                 ok = false;
             }
-            if (ok) cudaEventRecord(b.ev_map, stream_);
+            if (ok) BASALT_GPU_CHECK(cudaEventRecord(b.ev_map, stream_));
         }
         if (!ok) {
             b.release();
@@ -1846,7 +1847,7 @@ private:
 
     bool open_prompt_card(int total, std::string& err) {
         if (big_.ready) return true;
-        cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         core::ExpertTier* tier = m_.shared_tier(card_).tier.get();
 
         // Pre-load MMQ MXFP4 & Q8_0 modules before any async copy stream starts
@@ -2001,7 +2002,7 @@ private:
         prompt_rows_ = 0;
         for (int c = 0; c < nc_; ++c) {
             ToCard there{*this, c};
-            if (stream_) cudaStreamSynchronize(stream_);
+            if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
         }
         close_split_shares();   // free partner-card PeerShare buffers before tier->reclaim() so decode gets 100% VRAM
         for (int c = 0; c < nc_; ++c) {
@@ -2030,8 +2031,8 @@ private:
             ring_close();   // belt and braces: a ring only ever opens beside a ready prompt chunk
             return;
         }
-        cudaStreamSynchronize(stream_);
-        cudaStreamSynchronize(copy_stream_);
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
+        BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(copy_stream_));
         ring_close();
         big_.release();
         if (core::ExpertTier* tier = m_.shared_tier(card_).tier.get(); tier && lent_) {
@@ -2114,7 +2115,7 @@ private:
             if (cudaMalloc((void**) &ring_, expert_ring_bytes(cap)) == cudaSuccess) {
                 size_t after_free = 0;
                 if (basalt::core::gpu_mem_info(&after_free, &total_b) == cudaSuccess && after_free >= kMmqHeadroom) break;
-                cudaFree(ring_);   // MMQ still needs its own room beside the ring
+                BASALT_GPU_CHECK_QUIET(cudaFree(ring_));   // MMQ still needs its own room beside the ring
                 ring_ = nullptr;
             } else {
                 cudaGetLastError();
@@ -2125,7 +2126,7 @@ private:
         // the whole ring starts zeroed, the read-past bytes above the last slot of slot 1 included
         if (cudaMemset(ring_, 0, expert_ring_bytes(cap)) != cudaSuccess) {
             cudaGetLastError();
-            cudaFree(ring_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(ring_));
             ring_ = nullptr;
             return false;
         }
@@ -2153,16 +2154,16 @@ private:
     void ring_close() {
         ring_join();
         if (!ring_) return;
-        cudaStreamSynchronize(ring_stream_);
-        cudaStreamSynchronize(stream_);
-        cudaFree(ring_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(ring_stream_));
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ring_));
         ring_ = nullptr;
         ring_cap_ = 0;
         ring_pos_[0].clear();
         ring_pos_[1].clear();
         for (int i = 0; i < 2; ++i) {
-            if (ring_copied_[i]) cudaEventDestroy(ring_copied_[i]);
-            if (ring_done_[i]) cudaEventDestroy(ring_done_[i]);
+            if (ring_copied_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ring_copied_[i]));
+            if (ring_done_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ring_done_[i]));
             ring_copied_[i] = ring_done_[i] = nullptr;
         }
     }
@@ -2179,7 +2180,7 @@ private:
         uint8_t* base = ring_ + (size_t) slot * (size_t) ring_cap_ * stride_;
         std::vector<int32_t>& pos = ring_pos_[slot];
         pos.assign((size_t) g_.n_expert, -1);
-        cudaStreamWaitEvent(ring_stream_, ring_done_[slot], 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ring_stream_, ring_done_[slot], 0));
 
         int local = 0;
         for (int e = 0; e < g_.n_expert; ++e) {
@@ -2207,16 +2208,16 @@ private:
                             break;
                         ++n;
                     }
-                    cudaMemcpyAsync(dst, src.pinned, (size_t) n * el.blob_bytes, cudaMemcpyHostToDevice, ring_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.pinned, (size_t) n * el.blob_bytes, cudaMemcpyHostToDevice, ring_stream_));
                     for (int j = 0; j < n; ++j) pos[(size_t) (e + j)] = p + j;
                     e += n - 1;
                     p += n;
                     continue;
                 }
                 if (src.dev)
-                    cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, ring_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, ring_stream_));
                 else
-                    cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, ring_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, ring_stream_));
                 pos[(size_t) e] = p;
                 ++p;
             }
@@ -2226,9 +2227,9 @@ private:
         // packed experts, so a layer that packed fewer of them than the one before never reads that one's bytes.
         if (p < ring_cap_) {
             const size_t zero_n = std::min(expert_past(), (size_t) (ring_cap_ - p) * stride_);
-            cudaMemsetAsync(base + (size_t) p * stride_, 0, zero_n, ring_stream_);
+            BASALT_GPU_CHECK(cudaMemsetAsync(base + (size_t) p * stride_, 0, zero_n, ring_stream_));
         }
-        cudaEventRecord(ring_copied_[slot], ring_stream_);
+        BASALT_GPU_CHECK(cudaEventRecord(ring_copied_[slot], ring_stream_));
         return true;
     }
 
@@ -2244,7 +2245,7 @@ private:
         ring_ok_[slot] = false;
         const int dev = dev_;
         ring_thr_[slot] = std::thread([this, moe_l, slot, dev] {
-            cudaSetDevice(dev);
+            BASALT_GPU_CHECK(cudaSetDevice(dev));
             const double t0 = now_ms();
             ring_ok_[slot] = ring_copy(moe_l);
             t_ring_ms_ += now_ms() - t0;
@@ -2293,15 +2294,15 @@ private:
         for (int grp = 0; grp < G; ++grp) {
             for (int t = 0; t < A; ++t) hi[(size_t) grp * A + t] = t * G + grp;
         }
-        cudaMemcpyAsync(big_.oa_bounds, hb.data(), hb.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-        cudaMemcpyAsync(big_.oa_ids, hi.data(), hi.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(big_.oa_bounds, hb.data(), hb.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(big_.oa_ids, hi.data(), hi.size() * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
         big_.oa_cached_A = A;
     }
 
     void set_mmq_bounds(int tw) {
         if (last_mmq_bounds_t_ != tw) {
             const int32_t bounds[2] = {0, tw};
-            cudaMemcpyAsync(d_mmq_bounds_, bounds, sizeof(bounds), cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(d_mmq_bounds_, bounds, sizeof(bounds), cudaMemcpyHostToDevice, stream_));
             last_mmq_bounds_t_ = tw;
         }
     }
@@ -2386,8 +2387,8 @@ private:
     // BF16 matmul using pre-converted BF16 activations x_bf16[T, n_in] via cuBLAS Tensor Cores (FP32 accumulate).
     void matmul_bf16_preconv(const DevTensor* w, const uint16_t* x_bf16, float* y, int n_in, int n_out, int T) {
         const float alpha = 1.0f, beta = 0.0f;
-        cublasGemmEx(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, n_out, T, n_in, &alpha, w->ptr, CUDA_R_16BF, n_in,
-                     x_bf16, CUDA_R_16BF, n_in, &beta, y, CUDA_R_32F, n_out, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        BASALT_BLAS_CHECK(cublasGemmEx(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, n_out, T, n_in, &alpha, w->ptr, CUDA_R_16BF, n_in,
+                     x_bf16, CUDA_R_16BF, n_in, &beta, y, CUDA_R_32F, n_out, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
     }
 
     // BF16 matmul y[T, n_out] = x[T, n_in] @ W[n_out, n_in]^T (MMVF GEMV for T <= 8, cuBLAS BF16 GEMM for T > 8).
@@ -2427,7 +2428,7 @@ private:
     // F32 matmul y[T, n_out] = x[T, n_in] @ W[n_out, n_in]^T via cuBLAS SGEMM.
     void matmul_f32(const float* w, const float* x, float* y, int n_in, int n_out, int T) {
         const float alpha = 1.0f, beta = 0.0f;
-        cublasSgemm(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, n_out, T, n_in, &alpha, w, n_in, x, n_in, &beta, y, n_out);
+        BASALT_BLAS_CHECK(cublasSgemm(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, n_out, T, n_in, &alpha, w, n_in, x, n_in, &beta, y, n_out));
     }
 
     // ---- Fast Prompt MoE (Basalt Tensor-Core MMQ + Copy-Stream Double-Buffering + Dual-GPU PeerShare) ----
@@ -2628,8 +2629,8 @@ private:
                     }
                     used.erase(std::remove_if(used.begin(), used.end(), [&](int e) { return taken[(size_t) e] != 0; }),
                                used.end());
-                    cudaStreamWaitEvent(copy_stream_, big_.ev_xlat, 0);
-                    cudaMemcpyAsync(cpu_x_, x_lat, (size_t) T * L * sizeof(float), cudaMemcpyDeviceToHost, copy_stream_);
+                    BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_stream_, big_.ev_xlat, 0));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(cpu_x_, x_lat, (size_t) T * L * sizeof(float), cudaMemcpyDeviceToHost, copy_stream_));
                     if (!ck(cudaStreamSynchronize(copy_stream_), "moe_prompt cpu_x sync", err)) return false;
                     n_prompt_cpu_ += (int64_t) cpu.jobs.size();
                     n_prompt_cpu_rows_ += (int64_t) cpu.pair.size();
@@ -2707,7 +2708,7 @@ private:
             ring_start(moe_l + 1);   // the next layer's copies queue on ring_stream_ while this layer's MMQ runs
         if (ringed) {
             const int slot = moe_l & 1;
-            cudaStreamWaitEvent(stream_, ring_copied_[slot], 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, ring_copied_[slot], 0));
             const uint8_t* rbase = ring_ + (size_t) slot * (size_t) ring_cap_ * stride_;
             const std::vector<int32_t>& rpos = ring_pos_[slot];
             std::vector<int> in_ring, rest;
@@ -2772,10 +2773,10 @@ private:
                 // The tok/bounds tables ride stream_ (which owns them); the blobs are already on the card, so this
                 // launch reads them straight from its ring slot instead of a stage_[2] blob buffer.
                 MmqStage& B = big_.stage[launch_idx++ & 1];
-                cudaMemcpyAsync(B.tok, big_.h_launch_tok + tok_off, (size_t) rows * sizeof(int32_t),
-                                cudaMemcpyHostToDevice, stream_);
-                cudaMemcpyAsync(B.bounds, big_.h_launch_bounds + bnd_off, (size_t) (nb + 1) * sizeof(int32_t),
-                                cudaMemcpyHostToDevice, stream_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(B.tok, big_.h_launch_tok + tok_off, (size_t) rows * sizeof(int32_t),
+                                cudaMemcpyHostToDevice, stream_));
+                BASALT_GPU_CHECK(cudaMemcpyAsync(B.bounds, big_.h_launch_bounds + bnd_off, (size_t) (nb + 1) * sizeof(int32_t),
+                                cudaMemcpyHostToDevice, stream_));
                 mmq::gather_q8(big_.xq_lat, T, B.tok, big_.xq1, rows, L, stream_);
                 const uint8_t* w = rbase + (size_t) p0 * stride_;
                 mmq::Product p;
@@ -2813,11 +2814,11 @@ private:
                 d.dst = big_.pair_rows;
                 d.ld_dst = L;
                 mmq_->run(d, stream_);
-                cudaEventRecord(B.done, stream_);   // the overflow staging may recycle B only once its MMQ is done
+                BASALT_GPU_CHECK(cudaEventRecord(B.done, stream_));   // the overflow staging may recycle B only once its MMQ is done
                 pos_cur += rows;
                 rb0 = rb1;
             }
-            cudaEventRecord(ring_done_[slot], stream_);   // the slot's ring bytes are read: it may be refilled
+            BASALT_GPU_CHECK(cudaEventRecord(ring_done_[slot], stream_));   // the slot's ring bytes are read: it may be refilled
         }
 
         // Flatten GPU-0 experts into slices of <= kLaunchRows so even a single super-hot expert at wide chunks never overruns
@@ -2886,7 +2887,7 @@ private:
                 std::string ign;
                 (void) reader.wait(ign);
                 for (int s = 0; s < 2; ++s) {
-                    if (busy[s] && bufs.stage[s].copied) (void) cudaEventSynchronize(bufs.stage[s].copied);
+                    if (busy[s] && bufs.stage[s].copied) BASALT_GPU_CHECK_QUIET(cudaEventSynchronize(bufs.stage[s].copied));
                 }
             }
         } bounce_drain{file_reader_, big_, bounce_busy};
@@ -2922,36 +2923,36 @@ private:
 
             if (!file_reader_.wait(err)) return false;
 
-            cudaStreamWaitEvent(copy_stream_, B.done, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_stream_, B.done, 0));
             bool used_bounce = false;
             for (int q = 0; q < lp.nb; ++q) {
                 const int e = slices[lp.b0 + (size_t) q].e;
                 uint8_t* dst = B.blobs + (size_t) q * stride_;
                 const core::ExpertTier::Source src = tier->locate(moe_l, e);
                 if (src.dev) {
-                    cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, copy_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, copy_stream_));
                     ++n_prompt_dev_;
                 } else if (src.pinned) {
-                    cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, copy_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, copy_stream_));
                     ++n_prompt_bus_;
                 } else if (src.peer) {
                     core::PeerExperts* pe = tier->peer_for(moe_l);
-                    cudaMemcpyPeerAsync(dst, dev_, src.peer, pe->device(), el.blob_bytes, copy_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyPeerAsync(dst, dev_, src.peer, pe->device(), el.blob_bytes, copy_stream_));
                 } else {
                     uint8_t* b = file_bounce_[cur] + (size_t) q * stride_;
-                    cudaMemcpyAsync(dst, b, el.blob_bytes, cudaMemcpyHostToDevice, copy_stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, b, el.blob_bytes, cudaMemcpyHostToDevice, copy_stream_));
                     ++n_prompt_file_;
                     used_bounce = true;
                 }
             }
-            cudaEventRecord(B.copied, copy_stream_);
+            BASALT_GPU_CHECK(cudaEventRecord(B.copied, copy_stream_));
             if (used_bounce) bounce_busy[cur] = true;
 
-            cudaStreamWaitEvent(stream_, B.copied, 0);
-            cudaMemcpyAsync(B.tok, big_.h_launch_tok + lp.tok_off, (size_t) lp.rows * sizeof(int32_t),
-                            cudaMemcpyHostToDevice, stream_);
-            cudaMemcpyAsync(B.bounds, big_.h_launch_bounds + lp.bnd_off, (size_t) (lp.nb + 1) * sizeof(int32_t),
-                            cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, B.copied, 0));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(B.tok, big_.h_launch_tok + lp.tok_off, (size_t) lp.rows * sizeof(int32_t),
+                            cudaMemcpyHostToDevice, stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(B.bounds, big_.h_launch_bounds + lp.bnd_off, (size_t) (lp.nb + 1) * sizeof(int32_t),
+                            cudaMemcpyHostToDevice, stream_));
 
             mmq::gather_q8(big_.xq_lat, T, B.tok, big_.xq1, lp.rows, L, stream_);
             mmq::Product p;
@@ -2989,7 +2990,7 @@ private:
             d.dst = big_.pair_rows;
             d.ld_dst = L;
             mmq_->run(d, stream_);
-            cudaEventRecord(B.done, stream_);
+            BASALT_GPU_CHECK(cudaEventRecord(B.done, stream_));
 
             if (li + 1 < plans.size() && !start_file_prefetch(nxt, plans[li + 1])) return false;
         }
@@ -3007,12 +3008,12 @@ private:
 
         if (!cpu.jobs.empty()) {
             cpu.join();
-            cudaMemcpyAsync(big_.pair_rows + (size_t) cpu.at * L, cpu_rows_,
-                            cpu.pair.size() * (size_t) L * sizeof(float), cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(big_.pair_rows + (size_t) cpu.at * L, cpu_rows_,
+                            cpu.pair.size() * (size_t) L * sizeof(float), cudaMemcpyHostToDevice, stream_));
         }
 
-        cudaMemcpyAsync(big_.pair_map, map_h, n_pairs * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-        cudaEventRecord(big_.ev_map, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(big_.pair_map, map_h, n_pairs * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaEventRecord(big_.ev_map, stream_));
         weighted_sum_mapped_f32(big_.pair_rows, big_.pair_map, exp_w, T, K, L, lat_sum, stream_);
         t_prompt_moe_ms_ += now_ms() - t0;
         return true;
@@ -3052,9 +3053,9 @@ private:
             const int32_t* ids_w = exp_ids + (size_t) t0 * (size_t) K;
             float* exp_out_w = d_exp_out_ + (size_t) t0 * (size_t) K * (size_t) Ldim;
 
-            cudaMemcpyAsync(h_ids_.data(), ids_w, (size_t) entries * sizeof(int32_t), cudaMemcpyDeviceToHost, stream_);
-            cudaMemcpyAsync(st.h_x, x_lat_w, (size_t) tw * (size_t) Ldim * sizeof(float), cudaMemcpyDeviceToHost,
-                            stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(h_ids_.data(), ids_w, (size_t) entries * sizeof(int32_t), cudaMemcpyDeviceToHost, stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(st.h_x, x_lat_w, (size_t) tw * (size_t) Ldim * sizeof(float), cudaMemcpyDeviceToHost,
+                            stream_));
             if (!ck(core::window_sync::host_sync(stream_), "moe sync", err)) return false;
 
             tier->begin_token(tw);
@@ -3149,15 +3150,15 @@ private:
                 h_grp_start_[(size_t) n_gpu_grp] = n_gpu_ent;
                 if (n_gpu_grp > 0) {
                     tier->await_fetch(stream_);
-                    cudaMemcpyAsync(d_grp_ptr_, h_grp_ptr_.data(), (size_t) n_gpu_grp * sizeof(unsigned long long),
-                                    cudaMemcpyHostToDevice, stream_);
-                    cudaMemcpyAsync(d_grp_start_, h_grp_start_.data(), (size_t) (n_gpu_grp + 1) * sizeof(int32_t),
-                                    cudaMemcpyHostToDevice, stream_);
-                    cudaMemcpyAsync(d_n_groups_, &n_gpu_grp, sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-                    cudaMemcpyAsync(d_ent_dst_, h_ent_dst_.data(), (size_t) n_gpu_ent * sizeof(int32_t),
-                                    cudaMemcpyHostToDevice, stream_);
-                    cudaMemcpyAsync(d_ent_tok_, h_ent_tok_.data(), (size_t) n_gpu_ent * sizeof(int32_t),
-                                    cudaMemcpyHostToDevice, stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_grp_ptr_, h_grp_ptr_.data(), (size_t) n_gpu_grp * sizeof(unsigned long long),
+                                    cudaMemcpyHostToDevice, stream_));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_grp_start_, h_grp_start_.data(), (size_t) (n_gpu_grp + 1) * sizeof(int32_t),
+                                    cudaMemcpyHostToDevice, stream_));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_n_groups_, &n_gpu_grp, sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_ent_dst_, h_ent_dst_.data(), (size_t) n_gpu_ent * sizeof(int32_t),
+                                    cudaMemcpyHostToDevice, stream_));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(d_ent_tok_, h_ent_tok_.data(), (size_t) n_gpu_ent * sizeof(int32_t),
+                                    cudaMemcpyHostToDevice, stream_));
                     kernels::native_expert_grouped(L, d_grp_ptr_, d_grp_start_, d_n_groups_, d_ent_dst_, d_ent_tok_,
                                                    n_gpu_grp, n_gpu_ent, d_xq_, d_exp_scratch_, exp_out_w, stream_);
                     tier->release_fetch(stream_);
@@ -3167,7 +3168,7 @@ private:
                 cpu_join.join();
                 if (peer) {
                     if (!peer->finish(st.h_rows, err)) return false;
-                    cudaSetDevice(dev_);
+                    BASALT_GPU_CHECK(cudaSetDevice(dev_));
                 }
 
                 bool any_read = false;
@@ -3187,8 +3188,8 @@ private:
                 tier->promote(moe_l, lk);
 
                 for (int row : cpu_rows) {
-                    cudaMemcpyAsync(exp_out_w + (size_t) row * Ldim, st.h_rows + (size_t) row * Ldim,
-                                    (size_t) Ldim * sizeof(float), cudaMemcpyHostToDevice, stream_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(exp_out_w + (size_t) row * Ldim, st.h_rows + (size_t) row * Ldim,
+                                    (size_t) Ldim * sizeof(float), cudaMemcpyHostToDevice, stream_));
                 }
                 cpu_rows.clear();
                 offset += batch;
@@ -3216,7 +3217,7 @@ private:
             std::atomic_thread_fence(std::memory_order_acquire);
             return true;
         }
-        (void) cudaStreamQuery(stream_);   // flush the driver queue before spinning
+        BASALT_GPU_IGNORE(cudaStreamQuery(stream_), "polling/flush probe; not-ready is an expected result, not a failure");   // flush the driver queue before spinning
         {   // the spin counts as the window's gpu_wait; the fallback sync below times itself
             core::window_sync::HostSpin spin;
             for (int s = 0; s < (1 << 22); ++s) {
@@ -3269,8 +3270,8 @@ private:
             }
         }
         if (ra_[(size_t) l].n[0] == 0) return;
-        cudaEventRecord(ra_ev_, st);
-        cudaStreamWaitEvent(ra_stream_, ra_ev_, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(ra_ev_, st));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ra_stream_, ra_ev_, 0));
         l2_read_ahead(ra_[(size_t) l], ra_mark_, word, ra_stream_);
     }
 
@@ -3447,7 +3448,7 @@ private:
                 if (jstop_ && !jwork_) return;
                 jwork_ = false;
             }
-            cudaSetDevice(m_.card_device(pend_card_));   // the pending layer's card (the split runs layers on both)
+            BASALT_GPU_CHECK(cudaSetDevice(m_.card_device(pend_card_)));   // the pending layer's card (the split runs layers on both)
             std::string e;
             jok_ = join_body(e);
             jerr_ = e;
@@ -3478,7 +3479,7 @@ private:
         std::string pe;
         if (pd.peer && pd.peer_raised && !pd.peer->finish(nullptr, pe)) ok = false;
         if (pd.peer && !pd.peer_raised) pd.peer->raise(0, nullptr, nullptr, pe);   // the armed share goes out empty
-        cudaSetDevice(m_.card_device(pend_card_));   // the peer's calls may have left its card current before mark_gap
+        BASALT_GPU_CHECK(cudaSetDevice(m_.card_device(pend_card_)));   // the peer's calls may have left its card current before mark_gap
         if (!pe.empty() && err.empty()) err = pe;
         if (pd.word) {
             std::atomic_thread_fence(std::memory_order_release);   // the rows before the word
@@ -3515,11 +3516,11 @@ private:
                 return false;
             }
         }
-        cudaMemcpyAsync(d_pos_, h_stage_pos_, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-        cudaMemcpyAsync(d_x_in_, h_stage_emb_, (size_t) T * H * sizeof(float), cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_pos_, h_stage_pos_, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_x_in_, h_stage_emb_, (size_t) T * H * sizeof(float), cudaMemcpyHostToDevice, stream_));
         if (split_) {   // the head card's layers read the same positions; its rows cross on hand_off
             ToCard there{*this, 1};
-            cudaMemcpyAsync(d_pos_, h_stage_pos_, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(d_pos_, h_stage_pos_, (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
         }
         return true;
     }
@@ -3584,9 +3585,9 @@ private:
             cudaGraphExec_t ne = nullptr;
             cudaError_t ce = cudaStreamEndCapture(s_->stream_, &g);
             if (ce == cudaSuccess && launch) ce = cudaGraphInstantiateWithFlags(&ne, g, 0);
-            if (g != nullptr) cudaGraphDestroy(g);
+            if (g != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
             if (ce != cudaSuccess) {   // a stretch that will not stand as a graph: the window goes with it
-                if (ne != nullptr) cudaGraphExecDestroy(ne);
+                if (ne != nullptr) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ne));
                 *ex_ = nullptr;
                 ok_ = false;
                 err = "ernie55: a decode window graph: " + std::string(cudaGetErrorString(ce));
@@ -3660,11 +3661,11 @@ private:
                     return false;
                 }
             }
-            cudaMemcpyAsync(p_pos, h_pos_.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
-            cudaMemcpyAsync(p_x_in, h_emb_.data(), (size_t) T * (size_t) H * sizeof(float), cudaMemcpyHostToDevice,
-                            stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(p_pos, h_pos_.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(p_x_in, h_emb_.data(), (size_t) T * (size_t) H * sizeof(float), cudaMemcpyHostToDevice,
+                            stream_));
         } else if (!staged_) {   // the rows came over the cut already: this card's part only needs its positions
-            cudaMemcpyAsync(p_pos, h_pos_.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(p_pos, h_pos_.data(), (size_t) T * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
         }
         if (l0 == 0)   // the mHC streams start in the embedding; a later part reads the rows that crossed the cut
             broadcast_streams(p_x_in, T, H, p_res_a, stream_);
@@ -4128,10 +4129,10 @@ private:
                                     const int kn = std::min(kIdxKeyTile, tw_older - k0);
                                     dsa_dequant_idx_k_bf16(ds.idx_k_cache, k0, kn, g_.idx_dim, fp8, big_.idx_k_bf16,
                                                            stream_);
-                                    cublasGemmEx(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, kn, tw * g_.idx_heads, g_.idx_dim,
+                                    BASALT_BLAS_CHECK(cublasGemmEx(cublas_, CUBLAS_OP_T, CUBLAS_OP_N, kn, tw * g_.idx_heads, g_.idx_dim,
                                                  &alpha, big_.idx_k_bf16, CUDA_R_16BF, g_.idx_dim, q_bf16, CUDA_R_16BF,
                                                  g_.idx_dim, &beta, idx_dots_buf, CUDA_R_32F, kn, CUBLAS_COMPUTE_32F,
-                                                 CUBLAS_GEMM_DEFAULT);
+                                                 CUBLAS_GEMM_DEFAULT));
                                     dsa_indexer_reduce_tile(idx_dots_buf, iw_s + (size_t) t0 * g_.idx_heads, pos_s + t0,
                                                             tw, g_.idx_heads, g_.idx_dim, g_.idx_top_k, g_.window, k0,
                                                             kn, idx_scores_buf, idx_scores_stride, stream_);
@@ -4157,20 +4158,20 @@ private:
                                             stream_);
                         const float alpha = 1.0f, beta = 0.0f;
                         const long long stride_kvb = (long long) (g_.mla_qk_nope + g_.mla_v_dim) * g_.mla_kv_lora;
-                        cublasGemmStridedBatchedEx(
+                        BASALT_BLAS_CHECK(cublasGemmStridedBatchedEx(
                             cublas_, CUBLAS_OP_N, CUBLAS_OP_N, g_.mla_kv_lora, A, g_.mla_qk_nope, &alpha, big_.kvb_f16,
                             CUDA_R_16F, g_.mla_kv_lora, stride_kvb, big_.q_nope_f16, CUDA_R_16F, g_.mla_qk_nope,
                             (long long) A * g_.mla_qk_nope, &beta, d_attn_o_, CUDA_R_32F, g_.mla_kv_lora,
-                            (long long) A * g_.mla_kv_lora, g_.mla_heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                            (long long) A * g_.mla_kv_lora, g_.mla_heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
                         dsa_mla_attention_preabsorbed(d_attn_o_, d_q_, ds.kv_cache, (const float*) asink->ptr,
                                                       d_sel_idx_, A, g_.mla_heads, g_.mla_qk_nope, g_.mla_qk_rope,
                                                       g_.mla_kv_lora, sel_w, fp8, big_.o_lat_f16, stream_);
                         const uint16_t* w_uv_f16 = big_.kvb_f16 + (size_t) g_.mla_qk_nope * g_.mla_kv_lora;
-                        cublasGemmStridedBatchedEx(
+                        BASALT_BLAS_CHECK(cublasGemmStridedBatchedEx(
                             cublas_, CUBLAS_OP_T, CUBLAS_OP_N, g_.mla_v_dim, A, g_.mla_kv_lora, &alpha, w_uv_f16,
                             CUDA_R_16F, g_.mla_kv_lora, stride_kvb, big_.o_lat_f16, CUDA_R_16F, g_.mla_kv_lora,
                             (long long) A * g_.mla_kv_lora, &beta, d_attn_o_, CUDA_R_32F, g_.mla_v_dim,
-                            (long long) A * g_.mla_v_dim, g_.mla_heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                            (long long) A * g_.mla_v_dim, g_.mla_heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
                         vha_postmix_f32(d_attn_o_, (const float*) vha_m->ptr, A, g_.mla_heads, g_.mla_v_dim, d_attn_o2_,
                                         stream_, /*head_major=*/true);
                     } else {
@@ -4267,17 +4268,17 @@ private:
                 if (use_prompt_moe) {
                     // Kick async D2H of routed expert IDs on copy_stream_ immediately after split_sigmoid_route
                     const size_t n_pairs = (size_t) T * (size_t) g_.n_used;
-                    cudaEventRecord(big_.ev_route, stream_);
-                    cudaStreamWaitEvent(copy_stream_, big_.ev_route, 0);
-                    cudaMemcpyAsync(big_.h_ids, p_exp_ids, n_pairs * sizeof(int32_t), cudaMemcpyDeviceToHost,
-                                    copy_stream_);
-                    cudaEventRecord(big_.ev_ids, copy_stream_);
+                    BASALT_GPU_CHECK(cudaEventRecord(big_.ev_route, stream_));
+                    BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_stream_, big_.ev_route, 0));
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(big_.h_ids, p_exp_ids, n_pairs * sizeof(int32_t), cudaMemcpyDeviceToHost,
+                                    copy_stream_));
+                    BASALT_GPU_CHECK(cudaEventRecord(big_.ev_ids, copy_stream_));
 
                     // Quantize p_x_norm ONCE for full T, then run ld + shared expert (sg, su, sd) on stream_
                     // while IDs transfer and moe_prompt buckets + starts GPU-0/GPU-1 PCIe staging in parallel.
                     prefill::mmq::quantize(p_x_norm, nullptr, big_.xq1, kTypeQ8_0, H, H, T, stream_);
                     matmul_q8_prequant(ld, big_.xq1, p_x_lat, H, g_.n_latent, T);
-                    cudaEventRecord(big_.ev_xlat, stream_);
+                    BASALT_GPU_CHECK(cudaEventRecord(big_.ev_xlat, stream_));
                     matmul_q8_prequant(sg, big_.xq1, p_ff_g, H, g_.n_ff_exp, T);
                     matmul_q8_prequant(su, big_.xq1, p_ff_u, H, g_.n_ff_exp, T);
                     situ_glu_f32(p_ff_g, p_ff_u, T, g_.n_ff_exp, g_.gate_softcap, g_.up_softcap, p_ff_h, stream_);
@@ -4397,13 +4398,13 @@ private:
         for (int c = 0; c < nc_; ++c) {
             set_card(c);   // the card's state stands in the members, its device is current
             ring_close();  // belt and braces: the ring and its threads die before the streams they use
-            if (ra_stream_) cudaStreamSynchronize(ra_stream_);   // no read ahead may outlive its mark
+            if (ra_stream_) BASALT_GPU_CHECK(cudaStreamSynchronize(ra_stream_));   // no read ahead may outlive its mark
             for (cudaGraphExec_t& ex : gx_moe_)
-                if (ex) { cudaGraphExecDestroy(ex); ex = nullptr; }
+                if (ex) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex)); ex = nullptr; }
             for (cudaGraphExec_t& ex : gx_dense_)
-                if (ex) { cudaGraphExecDestroy(ex); ex = nullptr; }
+                if (ex) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex)); ex = nullptr; }
             for (cudaGraphExec_t& ex : gx_head_)
-                if (ex) { cudaGraphExecDestroy(ex); ex = nullptr; }
+                if (ex) { BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex)); ex = nullptr; }
             dfree(d_pos_); dfree(d_res_a_); dfree(d_res_b_); dfree(d_x_in_); dfree(d_x_norm_); dfree(d_sub_out_);
             dfree(d_mhc_ws_); dfree(d_mhc_coef_); dfree(d_mhc_cnt_); dfree(d_qr_); dfree(d_q_); dfree(d_kv_);
             dfree(d_ckv_); dfree(d_cscore_);
@@ -4422,9 +4423,9 @@ private:
             dfree(ra_mark_); dfree(d_ex_plan_); dfree(d_ex_plan2_);
             // the doorbell's mapped staging (d_words_ and d_ids_dec_ are its device mirrors, d_x_ and d_rows_ the
             // model's SharedTier staging as this card addresses them: the model frees those)
-            if (h_words_) { cudaFreeHost(h_words_); h_words_ = nullptr; }
+            if (h_words_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_words_)); h_words_ = nullptr; }
             d_words_ = nullptr;
-            if (h_ids_dec_) { cudaFreeHost(h_ids_dec_); h_ids_dec_ = nullptr; }
+            if (h_ids_dec_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_dec_)); h_ids_dec_ = nullptr; }
             d_ids_dec_ = nullptr;
             d_x_ = nullptr;
             d_rows_ = nullptr;
@@ -4434,16 +4435,16 @@ private:
             mmq_own_.reset();
             mmq_ = nullptr;
             loaded_mmq_.clear();
-            if (cublas_) { cublasDestroy(cublas_); cublas_ = nullptr; }
-            if (cublas_ws_) { cudaFree(cublas_ws_); cublas_ws_ = nullptr; }
-            if (copy_stream_) { cudaStreamDestroy(copy_stream_); copy_stream_ = nullptr; }
-            if (ring_stream_) { cudaStreamDestroy(ring_stream_); ring_stream_ = nullptr; }
-            if (ra_ev_) { cudaEventDestroy(ra_ev_); ra_ev_ = nullptr; }
-            if (ra_stream_) { cudaStreamDestroy(ra_stream_); ra_stream_ = nullptr; }
-            if (stream_) { cudaStreamDestroy(stream_); stream_ = nullptr; }
+            if (cublas_) { BASALT_GPU_IGNORE(cublasDestroy(cublas_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); cublas_ = nullptr; }
+            if (cublas_ws_) { BASALT_GPU_CHECK_QUIET(cudaFree(cublas_ws_)); cublas_ws_ = nullptr; }
+            if (copy_stream_) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy_stream_)); copy_stream_ = nullptr; }
+            if (ring_stream_) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ring_stream_)); ring_stream_ = nullptr; }
+            if (ra_ev_) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ra_ev_)); ra_ev_ = nullptr; }
+            if (ra_stream_) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ra_stream_)); ra_stream_ = nullptr; }
+            if (stream_) { BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_)); stream_ = nullptr; }
         }
         set_card(0);
-        if (cut_ev_) { cudaEventDestroy(cut_ev_); cut_ev_ = nullptr; }
+        if (cut_ev_) { BASALT_GPU_CHECK_QUIET(cudaEventDestroy(cut_ev_)); cut_ev_ = nullptr; }
         // the caches: each layer's buffers stand on the card that runs the layer
         for (auto& s : hca_) {
             const core::OnDevice here(m_.card_device(m_.card_of((int) (&s - hca_.data()))));
@@ -4456,16 +4457,16 @@ private:
             s.kv_cache = nullptr;
             s.idx_k_cache = nullptr;
         }
-        if (cpu_rows_) { cudaFreeHost(cpu_rows_); cpu_rows_ = nullptr; }
-        if (cpu_x_) { cudaFreeHost(cpu_x_); cpu_x_ = nullptr; }
+        if (cpu_rows_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(cpu_rows_)); cpu_rows_ = nullptr; }
+        if (cpu_x_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(cpu_x_)); cpu_x_ = nullptr; }
         if (cpu_act_) { platform::free_aligned(cpu_act_); cpu_act_ = nullptr; }
         file_reader_.shutdown();
         for (int i = 0; i < 2; ++i) {
-            if (file_bounce_[i]) { cudaFreeHost(file_bounce_[i]); file_bounce_[i] = nullptr; }
+            if (file_bounce_[i]) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(file_bounce_[i])); file_bounce_[i] = nullptr; }
         }
-        if (h_stage_pos_) { cudaFreeHost(h_stage_pos_); h_stage_pos_ = nullptr; }
-        if (h_stage_emb_) { cudaFreeHost(h_stage_emb_); h_stage_emb_ = nullptr; }
-        if (cut_host_) { cudaFreeHost(cut_host_); cut_host_ = nullptr; }
+        if (h_stage_pos_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_stage_pos_)); h_stage_pos_ = nullptr; }
+        if (h_stage_emb_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_stage_emb_)); h_stage_emb_ = nullptr; }
+        if (cut_host_) { BASALT_GPU_CHECK_QUIET(cudaFreeHost(cut_host_)); cut_host_ = nullptr; }
     }
 
     bool device_bias(float*& dev, const float* host, std::string& err) {

@@ -2,6 +2,7 @@
 // and aligner output are fp32; the inputs of the products are bf16. Attention runs one head at a time as two products
 // around a row softmax. The graph follows llama.cpp's mtmd deepseek4v encoder (MIT).
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/vision.hpp"
 
 #include <cublas_v2.h>
@@ -167,8 +168,8 @@ struct VisionEncoder::Impl {
     std::string err;
 
     ~Impl() {
-        for (void* p : owned) cudaFree(p);
-        for (void* p : work) cudaFree(p);
+        for (void* p : owned) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : work) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
 
     // A failed cudaMalloc stays the thread's last error, which the next launch check would read as its own: it is cleared.
@@ -252,7 +253,7 @@ struct VisionEncoder::Impl {
     }
 
     void drop_work() {
-        for (void* p : work) cudaFree(p);
+        for (void* p : work) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         work.clear();
         d_rows = x = g = g2 = q = k = v = ao = S = y = aout = dout = nullptr;
         act = mrg = h1 = nullptr;
@@ -297,7 +298,7 @@ int VisionEncoder::width() const { return impl_->proj; }
 struct VisionBlas::Impl {
     cublasHandle_t blas = nullptr;
     ~Impl() {
-        if (blas) cublasDestroy(blas);
+        if (blas) { BASALT_GPU_IGNORE(cublasDestroy(blas), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
     }
 };
 
@@ -319,17 +320,17 @@ bool VisionBlas::open(std::string& err) {
         float* a = (float*) buf;
         float* b = a + n * n;
         float* c = b + n * n;
-        cudaMemset(buf, 0, 3 * (size_t) n * n * sizeof(float));
+        BASALT_GPU_CHECK(cudaMemset(buf, 0, 3 * (size_t) n * n * sizeof(float)));
         const float one = 1.f, zero = 0.f;
         ok = cublasGemmEx(impl_->blas, CUBLAS_OP_T, CUBLAS_OP_N, n, n, n, &one, a, CUDA_R_32F, n, b, CUDA_R_32F, n, &zero, c,
                           CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) == CUBLAS_STATUS_SUCCESS &&
              cublasGemmEx(impl_->blas, CUBLAS_OP_T, CUBLAS_OP_N, n, n, n, &one, a, CUDA_R_16BF, n, b, CUDA_R_16BF, n, &zero, c,
                           CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) == CUBLAS_STATUS_SUCCESS &&
              cudaStreamSynchronize(nullptr) == cudaSuccess;
-        cudaFree(buf);
+        BASALT_GPU_CHECK_QUIET(cudaFree(buf));
     }
     if (!ok) {
-        cublasDestroy(impl_->blas);
+        BASALT_GPU_IGNORE(cublasDestroy(impl_->blas), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor");
         impl_->blas = nullptr;
         err = "cannot run the first products of the image encoder";
     }
@@ -367,43 +368,43 @@ bool VisionEncoder::encode(const std::vector<float>& rows, const VisionPlan& pl,
     basalt::core::device_copy(s.d_rows, rows.data(), rows.size() * sizeof(float), cudaMemcpyHostToDevice);
     // patch embedding (fp32 product) + bias
     s.gemm(CUDA_R_32F, s.d_rows, kVisionPatchValues, s.wpatch, kVisionPatchValues, s.x, E, n, E, kVisionPatchValues);
-    k_bias_add<<<blocks((size_t) n * E), 256>>>(s.x, s.bpatch, (size_t) n * E, E);
+    k_bias_add<<<blocks((size_t) n * E), 256>>>(s.x, s.bpatch, (size_t) n * E, E); BASALT_GPU_CHECK_LAUNCH();
     bool ok = true;
     for (int l = 0; l < s.layers && ok; ++l) {
         const Impl::Layer& Ly = s.L[l];
-        k_rmsnorm<<<n, 256>>>(s.x, Ly.ln1, s.act, nullptr, s.eps);
+        k_rmsnorm<<<n, 256>>>(s.x, Ly.ln1, s.act, nullptr, s.eps); BASALT_GPU_CHECK_LAUNCH();
         ok &= s.gemm(CUDA_R_16BF, s.act, E, Ly.wqkv, E, s.g, QKV, n, QKV, E);
-        k_qkv<<<blocks((size_t) n * E), 256>>>(s.g, Ly.bqkv, s.q, s.k, s.v, n, pl.gx);
+        k_qkv<<<blocks((size_t) n * E), 256>>>(s.g, Ly.bqkv, s.q, s.k, s.v, n, pl.gx); BASALT_GPU_CHECK_LAUNCH();
         const float one = 1.f, zero = 0.f;
         for (int h = 0; h < H && ok; ++h) {
             // scores S[i][j] = q_i . k_j, row softmax, then out_i = sum_j S[i][j] v_j (column-major views of row-major data)
             ok &= cublasGemmEx(s.blas, CUBLAS_OP_T, CUBLAS_OP_N, n, n, D, &one, s.k + h * D, CUDA_R_32F, E, s.q + h * D, CUDA_R_32F, E,
                                &zero, s.S, CUDA_R_32F, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) == CUBLAS_STATUS_SUCCESS;
-            k_softmax<<<n, 256>>>(s.S, n, 1.0f / 8.0f);
+            k_softmax<<<n, 256>>>(s.S, n, 1.0f / 8.0f); BASALT_GPU_CHECK_LAUNCH();
             ok &= cublasGemmEx(s.blas, CUBLAS_OP_N, CUBLAS_OP_N, D, n, n, &one, s.v + h * D, CUDA_R_32F, E, s.S, CUDA_R_32F, n, &zero,
                                s.ao + h * D, CUDA_R_32F, E, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) == CUBLAS_STATUS_SUCCESS;
         }
-        k_to_bf16<<<blocks((size_t) n * E), 256>>>(s.ao, s.act, (size_t) n * E);
+        k_to_bf16<<<blocks((size_t) n * E), 256>>>(s.ao, s.act, (size_t) n * E); BASALT_GPU_CHECK_LAUNCH();
         ok &= s.gemm(CUDA_R_16BF, s.act, E, Ly.wo, E, s.g, E, n, E, E);
-        k_residual<<<blocks((size_t) n * E), 256>>>(s.x, s.g, Ly.bo, (size_t) n * E, E);
-        k_rmsnorm<<<n, 256>>>(s.x, Ly.ln2, s.act, nullptr, s.eps);
+        k_residual<<<blocks((size_t) n * E), 256>>>(s.x, s.g, Ly.bo, (size_t) n * E, E); BASALT_GPU_CHECK_LAUNCH();
+        k_rmsnorm<<<n, 256>>>(s.x, Ly.ln2, s.act, nullptr, s.eps); BASALT_GPU_CHECK_LAUNCH();
         ok &= s.gemm(CUDA_R_16BF, s.act, E, Ly.wgate, E, s.g, F, n, F, E);
         ok &= s.gemm(CUDA_R_16BF, s.act, E, Ly.wup, E, s.g2, F, n, F, E);
-        k_swiglu<<<blocks((size_t) n * F), 256>>>(s.g, s.g2, s.act, (size_t) n * F);
+        k_swiglu<<<blocks((size_t) n * F), 256>>>(s.g, s.g2, s.act, (size_t) n * F); BASALT_GPU_CHECK_LAUNCH();
         ok &= s.gemm(CUDA_R_16BF, s.act, F, Ly.wdown, F, s.g, E, n, E, F);
-        k_residual<<<blocks((size_t) n * E), 256>>>(s.x, s.g, nullptr, (size_t) n * E, E);
+        k_residual<<<blocks((size_t) n * E), 256>>>(s.x, s.g, nullptr, (size_t) n * E, E); BASALT_GPU_CHECK_LAUNCH();
     }
     if (!ok) {
         err = "a product failed";
         return false;
     }
-    k_rmsnorm<<<n, 256>>>(s.x, s.postw, nullptr, s.y, s.eps);
-    k_merge<<<blocks((size_t) ng * MERGED), 256>>>(s.y, s.mrg, pl.gx, pl.gy, pl.lw, pl.lh);
+    k_rmsnorm<<<n, 256>>>(s.x, s.postw, nullptr, s.y, s.eps); BASALT_GPU_CHECK_LAUNCH();
+    k_merge<<<blocks((size_t) ng * MERGED), 256>>>(s.y, s.mrg, pl.gx, pl.gy, pl.lw, pl.lh); BASALT_GPU_CHECK_LAUNCH();
     ok &= s.gemm(CUDA_R_16BF, s.mrg, MERGED, s.w1, MERGED, s.aout, s.proj, ng, s.proj, MERGED);
-    k_gelu<<<blocks((size_t) ng * s.proj), 256>>>(s.aout, s.b1, s.h1, (size_t) ng * s.proj, s.proj);
+    k_gelu<<<blocks((size_t) ng * s.proj), 256>>>(s.aout, s.b1, s.h1, (size_t) ng * s.proj, s.proj); BASALT_GPU_CHECK_LAUNCH();
     ok &= s.gemm(CUDA_R_16BF, s.h1, s.proj, s.w2, s.proj, s.aout, s.proj, ng, s.proj, s.proj);
-    k_bias_add<<<blocks((size_t) ng * s.proj), 256>>>(s.aout, s.b2, (size_t) ng * s.proj, s.proj);
-    k_assemble<<<ntok, 256>>>(s.aout, s.start, s.endv, s.nl, s.dout, pl.lw, pl.lh, s.proj);
+    k_bias_add<<<blocks((size_t) ng * s.proj), 256>>>(s.aout, s.b2, (size_t) ng * s.proj, s.proj); BASALT_GPU_CHECK_LAUNCH();
+    k_assemble<<<ntok, 256>>>(s.aout, s.start, s.endv, s.nl, s.dout, pl.lw, pl.lh, s.proj); BASALT_GPU_CHECK_LAUNCH();
     out.resize((size_t) ntok * s.proj);
     const cudaError_t ce = basalt::core::device_copy(out.data(), s.dout, out.size() * sizeof(float), cudaMemcpyDeviceToHost);
     if (!ok || ce != cudaSuccess) {

@@ -6,6 +6,7 @@
 //     merged with trailing sliding window [max(0, pos-win+1)..pos]
 //   - Absorbed sparse MLA attention over selected positions with per-head softmax_offset sink and Q8_0 kv_b_proj
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/mma_f16.cuh"
 #include "basalt/kernels/mxfp4_scale.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -1849,7 +1850,7 @@ void dsa_indexer_topk_merge(const float* iq, const float* iweights, const uint8_
     } else {
         const int xblocks = n_tokens <= 2 ? 128 : 64;
         dsa_indexer_score_kernel<<<dim3(xblocks, n_tokens), 256, 0, st>>>(
-            iq, iweights, idx_k_cache, pos, idx_heads, idx_dim, top_k, win_size, fp8, scores_buf, scores_stride);
+            iq, iweights, idx_k_cache, pos, idx_heads, idx_dim, top_k, win_size, fp8, scores_buf, scores_stride); BASALT_GPU_CHECK_LAUNCH();
     }
     dsa_indexer_select_cached(scores_buf, scores_stride, pos, n_tokens, top_k, win_size, out_idx, stream, sel_ws);
 }
@@ -1857,7 +1858,7 @@ void dsa_indexer_topk_merge(const float* iq, const float* iweights, const uint8_
 void dsa_dequant_idx_k_bf16(const uint8_t* idx_k_cache, int k0, int n_keys, int idx_dim, bool fp8, uint16_t* k_bf16,
                             void* stream) {
     if (n_keys <= 0) return;
-    dsa_dequant_idx_k_bf16_kernel<<<n_keys, idx_dim, 0, (cudaStream_t) stream>>>(idx_k_cache, k0, idx_dim, fp8, k_bf16);
+    dsa_dequant_idx_k_bf16_kernel<<<n_keys, idx_dim, 0, (cudaStream_t) stream>>>(idx_k_cache, k0, idx_dim, fp8, k_bf16); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dsa_indexer_reduce_tile(const float* dots, const float* iweights, const int32_t* pos, int n_tokens, int idx_heads,
@@ -1865,7 +1866,7 @@ void dsa_indexer_reduce_tile(const float* dots, const float* iweights, const int
                              int scores_stride, void* stream) {
     if (n_tokens <= 0 || tile_k <= 0) return;
     dsa_indexer_reduce_tile_kernel<<<dim3((tile_k + 255) / 256, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-        dots, iweights, pos, idx_heads, idx_dim, top_k, win_size, k0, tile_k, scores_buf, scores_stride);
+        dots, iweights, pos, idx_heads, idx_dim, top_k, win_size, k0, tile_k, scores_buf, scores_stride); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dsa_mla_attention(const float* q, const uint8_t* kv_cache, const void* kv_b_q8, const float* attn_sink,
@@ -1875,32 +1876,32 @@ void dsa_mla_attention(const float* q, const uint8_t* kv_cache, const void* kv_b
     if (kv_lora == 512 && qk_rope == 64) {
         if (qk_nope == 192 && v_dim == 256) {
             dsa_mla_attention_gqa512_kernel<192, 256><<<dim3((n_heads + 7) / 8, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-                q, kv_cache, (const uint8_t*) kv_b_q8, attn_sink, sel_idx, n_heads, sel_width, fp8, out);
+                q, kv_cache, (const uint8_t*) kv_b_q8, attn_sink, sel_idx, n_heads, sel_width, fp8, out); BASALT_GPU_CHECK_LAUNCH();
             return;
         }
         if (qk_nope == 128 && v_dim == 128) {
             dsa_mla_attention_gqa512_kernel<128, 128><<<dim3((n_heads + 7) / 8, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-                q, kv_cache, (const uint8_t*) kv_b_q8, attn_sink, sel_idx, n_heads, sel_width, fp8, out);
+                q, kv_cache, (const uint8_t*) kv_b_q8, attn_sink, sel_idx, n_heads, sel_width, fp8, out); BASALT_GPU_CHECK_LAUNCH();
             return;
         }
     }
     const size_t smem = (size_t) (qk_nope + 2 * qk_rope + 3 * kv_lora + 16) * sizeof(float);
     dsa_mla_attention_kernel<<<dim3(n_heads, n_tokens), 256, smem, (cudaStream_t) stream>>>(
         q, kv_cache, (const uint8_t*) kv_b_q8, attn_sink, sel_idx, n_heads, qk_nope, qk_rope, kv_lora, v_dim,
-        sel_width, fp8, out);
+        sel_width, fp8, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dequant_q8_0_to_f16(const void* q8_src, uint16_t* f16_dst, int64_t n_blocks, void* stream) {
     if (n_blocks <= 0) return;
     const unsigned grid = (unsigned) ((n_blocks + 7) / 8);
-    dequant_q8_0_to_f16_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) q8_src, f16_dst, n_blocks);
+    dequant_q8_0_to_f16_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>((const uint8_t*) q8_src, f16_dst, n_blocks); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dsa_pack_q_nope_f16(const float* q, uint16_t* q_nope_f16, int n_tokens, int n_heads, int qk_nope, int qk_rope,
                          void* stream) {
     if (n_tokens <= 0) return;
     dsa_pack_q_nope_f16_kernel<<<dim3((qk_nope + 127) / 128, n_heads, n_tokens), 128, 0, (cudaStream_t) stream>>>(
-        q, q_nope_f16, n_tokens, n_heads, qk_nope, qk_rope);
+        q, q_nope_f16, n_tokens, n_heads, qk_nope, qk_rope); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void dsa_mla_attention_preabsorbed(const float* q_lat, const float* q_full, const uint8_t* kv_cache,
@@ -1923,17 +1924,17 @@ void dsa_mla_attention_preabsorbed(const float* q_lat, const float* q_full, cons
         if (mma_usable) {
             const dim3 grid((n_heads + 16 * kDsaMmaG - 1) / (16 * kDsaMmaG), n_tokens);
             if (fp8)
-                dsa_mla_attention_preabsorbed_mma512_kernel<true><<<grid, 256, dsa_mma512_smem(), (cudaStream_t) stream>>>(
-                    q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, o_lat_f16);
+                { dsa_mla_attention_preabsorbed_mma512_kernel<true><<<grid, 256, dsa_mma512_smem(), (cudaStream_t) stream>>>(
+                    q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, o_lat_f16); BASALT_GPU_CHECK_LAUNCH(); }
             else
-                dsa_mla_attention_preabsorbed_mma512_kernel<false><<<grid, 256, dsa_mma512_smem(), (cudaStream_t) stream>>>(
-                    q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, o_lat_f16);
+                { dsa_mla_attention_preabsorbed_mma512_kernel<false><<<grid, 256, dsa_mma512_smem(), (cudaStream_t) stream>>>(
+                    q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, o_lat_f16); BASALT_GPU_CHECK_LAUNCH(); }
             return;
         }
     }
 #endif
     dsa_mla_attention_preabsorbed_gqa512_kernel<<<dim3((n_heads + 7) / 8, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-        q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, fp8, o_lat_f16);
+        q_lat, q_full, kv_cache, attn_sink, sel_idx, n_tokens, n_heads, qk_nope, sel_width, fp8, o_lat_f16); BASALT_GPU_CHECK_LAUNCH();
 }
 
 
@@ -2400,10 +2401,10 @@ bool dsa_mla_attention_split(const float* q, const uint8_t* kv_cache, const void
     const uint8_t* w = (const uint8_t*) kv_b_q8;
     if (!fp8 || !pos) {
         const int ns = attn_splits(n_tokens);
-        dsa_absorb_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(q, w, n_heads, q_lat);
+        dsa_absorb_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(q, w, n_heads, q_lat); BASALT_GPU_CHECK_LAUNCH();
         dsa_attention_split_kernel<192><<<dim3((n_heads + 7) / 8, ns, n_tokens), 256, 0, st>>>(
-            q, q_lat, kv_cache, attn_sink, sel_idx, n_heads, sel_width, fp8, ns, part);
-        dsa_split_combine_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(part, w, n_heads, ns, out);
+            q, q_lat, kv_cache, attn_sink, sel_idx, n_heads, sel_width, fp8, ns, part); BASALT_GPU_CHECK_LAUNCH();
+        dsa_split_combine_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(part, w, n_heads, ns, out); BASALT_GPU_CHECK_LAUNCH();
         return true;
     }
     const int ns = kAttnSplitSlots / n_tokens;   // the part buffer holds kAttnSplitSlots rows x splits
@@ -2418,10 +2419,10 @@ bool dsa_mla_attention_split(const float* q, const uint8_t* kv_cache, const void
                        n_tokens, out);
         return true;
     }
-    dsa_absorb4_kernel<192, 256><<<dim3(n_heads, n_tokens), 128, 0, st>>>(q, w, n_heads, q_lat);
+    dsa_absorb4_kernel<192, 256><<<dim3(n_heads, n_tokens), 128, 0, st>>>(q, w, n_heads, q_lat); BASALT_GPU_CHECK_LAUNCH();
     dsa_attention_split_fp8_kernel<192, 4><<<dim3((n_heads + 7) / 8, ns, n_tokens), 256, 0, st>>>(
-        q, q_lat, kv_cache, attn_sink, sel_idx, pos, n_heads, sel_width, ns, part);
-    dsa_split_combine_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(part, w, n_heads, ns, out);
+        q, q_lat, kv_cache, attn_sink, sel_idx, pos, n_heads, sel_width, ns, part); BASALT_GPU_CHECK_LAUNCH();
+    dsa_split_combine_kernel<192, 256><<<dim3(n_heads, n_tokens), 256, 0, st>>>(part, w, n_heads, ns, out); BASALT_GPU_CHECK_LAUNCH();
     return true;
 }
 

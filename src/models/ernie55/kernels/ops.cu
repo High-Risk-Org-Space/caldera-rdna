@@ -6,6 +6,7 @@
 //   - Split-feature MoE router (sigmoid(l0) + sigmoid(l1) + bias + top-K + renorm + learnable per-expert scale)
 //   - VHA PostMix, sigmoid output gate, LayerNorm, orthonormal Hadamard-128, weighted sum, RoPE tables
 #include "basalt/models/ernie55/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
@@ -816,7 +817,7 @@ void mhc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const 
     cudaStream_t st = (cudaStream_t) stream;
     if (n_tokens > 8 && (flat % 256) == 0) {
         mhc_mixes_prefill_kernel<<<(n_tokens + 7) / 8, 256, 0, st>>>(
-            x, hc_fn, hc_scale, hc_base, n_tokens, flat, rms_eps, hc_eps, sinkhorn_iters, coef);
+            x, hc_fn, hc_scale, hc_base, n_tokens, flat, rms_eps, hc_eps, sinkhorn_iters, coef); BASALT_GPU_CHECK_LAUNCH();
         return;
     }
     bk::launch_pdl(mhc_partial_kernel, dim3(kHcSplits, kHcCoef, n_tokens), dim3(kThreads), 0, st, x, hc_fn, flat, kHcCoef, workspace);
@@ -871,20 +872,20 @@ void put_words(const void* src, void* dst, int n_words, void* stream) {
     if (n_words > kPutWords) throw std::invalid_argument("ernie55 put_words: n_words");
     PutWords w;
     std::memcpy(w.w, src, (size_t) n_words * sizeof(int));
-    put_words_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(w, (int*) dst, n_words);
+    put_words_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(w, (int*) dst, n_words); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void wait_word_mark(const uint32_t* word, uint32_t value, uint32_t* mark, void* stream) {
-    wait_word_mark_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value, mark);
+    wait_word_mark_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(word, value, mark); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void l2_read_ahead(const L2Ranges& r, uint32_t* mark, uint32_t value, void* stream) {
-    l2_read_ahead_kernel<<<kReadAheadBlocks, 32, 0, (cudaStream_t) stream>>>(r, mark, value);
+    l2_read_ahead_kernel<<<kReadAheadBlocks, 32, 0, (cudaStream_t) stream>>>(r, mark, value); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void bf16_widen_f32(const uint16_t* in, float* out, int64_t n, void* stream) {
     if (n <= 0) return;
-    bf16_widen_kernel<<<(unsigned) ((n + 1023) / 1024), 256, 0, (cudaStream_t) stream>>>(in, out, n);
+    bf16_widen_kernel<<<(unsigned) ((n + 1023) / 1024), 256, 0, (cudaStream_t) stream>>>(in, out, n); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void split_sigmoid_route(const float* logits, const float* bias, const float* scale, int n_tokens, int n_expert,
@@ -937,7 +938,7 @@ void weighted_sum_mapped_f32(const float* pair_rows, const int32_t* pair_map, co
                              int top_k, int dim, float* out, void* stream) {
     if (n_tokens <= 0) return;
     weighted_sum_mapped_kernel<<<dim3((dim + 255) / 256, n_tokens), 256, 0, (cudaStream_t) stream>>>(
-        pair_rows, pair_map, weights, top_k, dim, out);
+        pair_rows, pair_map, weights, top_k, dim, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 namespace {
@@ -968,13 +969,13 @@ void hca_groups_merge_f32(const float* src, int n_tokens, int n_groups, int gout
 void hca_group_split_f32(const float* src, int n_tokens, int n_groups, int grp, int gin, float* dst, void* stream) {
     if (n_tokens <= 0) return;
     hca_group_split_kernel<<<dim3((gin + 255) / 256, n_tokens), 256, 0, (cudaStream_t) stream>>>(src, n_groups, grp,
-                                                                                                 gin, dst);
+                                                                                                 gin, dst); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void hca_group_merge_f32(const float* src, int n_tokens, int n_groups, int grp, int gout, float* dst, void* stream) {
     if (n_tokens <= 0) return;
     hca_group_merge_kernel<<<dim3((gout + 255) / 256, n_tokens), 256, 0, (cudaStream_t) stream>>>(src, n_groups, grp,
-                                                                                                  gout, dst);
+                                                                                                  gout, dst); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void add_f32(float* dst, const float* src, int64_t n, void* stream) {

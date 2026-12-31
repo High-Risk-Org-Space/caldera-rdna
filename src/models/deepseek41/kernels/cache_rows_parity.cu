@@ -3,6 +3,7 @@
 // unpacking, bit for bit; and the decoded values against the reference roundings held as fp32 and as fp16 (what an fp16
 // cache of the rounded values would hold).
 #include "basalt/models/deepseek41/attn_index.hpp"
+#include "basalt/gpu/check.hpp"
 #include "cache_rows.cuh"
 #include "test_util.hpp"
 
@@ -74,8 +75,8 @@ void test_kind(Verdict& v, int kind) {
     Dev<float> dx(x), dy((size_t) n * d);
     Dev<uint8_t> dp((size_t) n * rb);
     check(cudaMemset(dp.p, 0, (size_t) n * rb), "memset");
-    pack_kernel<<<n, d>>>(dx.p, d, rb, kind, dp.p);
-    unpack_kernel<<<n, d / 4>>>(dp.p, d, rb, kind, dy.p);
+    pack_kernel<<<n, d>>>(dx.p, d, rb, kind, dp.p); BASALT_GPU_CHECK_LAUNCH();
+    unpack_kernel<<<n, d / 4>>>(dp.p, d, rb, kind, dy.p); BASALT_GPU_CHECK_LAUNCH();
     check(cudaDeviceSynchronize(), "codec");
     const auto got = dp.down();
     const auto y = dy.down();
@@ -102,7 +103,7 @@ void test_kind(Verdict& v, int kind) {
     v.expect(bad_round == 0, "decoded rows equal the reference rounding");
     if (kind == 2) {
         Dev<float> dq((size_t) n * d);
-        round_q_kernel<<<n, d>>>(dx.p, dq.p);
+        round_q_kernel<<<n, d>>>(dx.p, dq.p); BASALT_GPU_CHECK_LAUNCH();
         check(cudaDeviceSynchronize(), "round_q");
         auto want = x;
         ref_round(want.data(), want.size(), k);

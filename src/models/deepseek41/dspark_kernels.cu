@@ -1,5 +1,6 @@
 // src/models/deepseek41/dspark_kernels.cu - device kernels of the DSpark drafter (see dspark_kernels.hpp).
 #include "models/deepseek41/dspark_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/mxfp4_scale.hpp"
 #include "basalt/kernels/q8_1_fm.cuh"
@@ -908,7 +909,7 @@ void dspark_sample_row(const float* logits, int n_vocab, const DsparkDrawMeta* m
     if (n_blocks > kSampleMaxBlocks) throw std::invalid_argument("dspark_sample_row: vocab exceeds 262144");
     auto* cand = static_cast<int2*>(workspace);
     k_dspark_sample_part<<<(unsigned) n_blocks, kSampleWarps * 32, 0, (cudaStream_t) stream>>>(logits, n_vocab, meta,
-                                                                                               cand);
+                                                                                               cand); BASALT_GPU_CHECK_LAUNCH();
     k_dspark_sample_merge<<<1, 32, 0, (cudaStream_t) stream>>>(cand, n_blocks, n_vocab, meta, step_i, pick_out,
                                                                q_ids_out, q_p_out);
     check("dspark_sample_row");
@@ -922,7 +923,7 @@ void dspark_sample_batch(const float* col_batch, int n_vocab, const DsparkDrawMe
     if (n_blocks > kSampleMaxBlocks) throw std::invalid_argument("dspark_sample_batch: vocab exceeds 262144");
     auto* cand = static_cast<int2*>(workspace);
     k_dspark_sample_part_batch<<<dim3((unsigned) n_blocks, (unsigned) n_slots), kSampleWarps * 32, 0,
-                                 (cudaStream_t) stream>>>(col_batch, n_vocab, meta_batch, cand);
+                                 (cudaStream_t) stream>>>(col_batch, n_vocab, meta_batch, cand); BASALT_GPU_CHECK_LAUNCH();
     k_dspark_sample_merge_batch<<<(unsigned) n_slots, 32, 0, (cudaStream_t) stream>>>(
         cand, n_blocks, n_vocab, meta_batch, step_i, dtok_batch, tok_stride, q_rows_per_slot, q_ids_batch, q_p_batch);
     check("dspark_sample_batch");

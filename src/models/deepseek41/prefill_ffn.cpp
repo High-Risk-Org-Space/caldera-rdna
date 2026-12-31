@@ -8,6 +8,7 @@
 // the CPU also takes RAM experts with few rows. Their rows join the main card's before the weighted sum. Shared: the dense
 // matvec over columns of up to eight tokens.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/log.hpp"
 #include "models/deepseek41/prefill_ffn.hpp"
 
@@ -100,35 +101,35 @@ public:
     ~Impl() override {
         core::OnDevice here(device_);
         stop_prefetch();
-        if (copy_) cudaStreamSynchronize(copy_);
-        if (dq_st_) cudaStreamSynchronize(dq_st_);
-        if (ids_st_) cudaStreamSynchronize(ids_st_);
+        if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(copy_));
+        if (dq_st_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(dq_st_));
+        if (ids_st_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(ids_st_));
         for (int i = 0; i < 2; ++i)
-            if (h_done_[i]) cudaEventSynchronize(h_done_[i]);
+            if (h_done_[i]) BASALT_GPU_CHECK_QUIET(cudaEventSynchronize(h_done_[i]));
         for (int i = 0; i < 2; ++i) {
-            if (dq_done_[i]) cudaEventDestroy(dq_done_[i]);
-            if (dq_free_[i]) cudaEventDestroy(dq_free_[i]);
+            if (dq_done_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(dq_done_[i]));
+            if (dq_free_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(dq_free_[i]));
         }
-        if (dq_st_) cudaStreamDestroy(dq_st_);
-        if (blas_) cublasDestroy(blas_);
-        for (cudaEvent_t e : pf_events_) cudaEventDestroy(e);
-        for (const auto& o : pf_out_) cudaEventDestroy(o.first);
+        if (dq_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(dq_st_));
+        if (blas_) { BASALT_GPU_IGNORE(cublasDestroy(blas_), "BLAS descriptor/handle destroy in cleanup; failure only leaks the descriptor"); }
+        for (cudaEvent_t e : pf_events_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        for (const auto& o : pf_out_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(o.first));
         for (Stage& b : stage_) {
-            if (b.copied) cudaEventDestroy(b.copied);
-            if (b.done) cudaEventDestroy(b.done);
+            if (b.copied) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.copied));
+            if (b.done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.done));
         }
         for (Stage& b : dstage_) {
-            if (b.copied) cudaEventDestroy(b.copied);
-            if (b.done) cudaEventDestroy(b.done);
+            if (b.copied) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.copied));
+            if (b.done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b.done));
         }
         for (int i = 0; i < 2; ++i)
-            if (h_done_[i]) cudaEventDestroy(h_done_[i]);
-        if (ids_ev_in_) cudaEventDestroy(ids_ev_in_);
-        if (ids_ev_out_) cudaEventDestroy(ids_ev_out_);
-        if (ids_st_) cudaStreamDestroy(ids_st_);
-        if (copy_) cudaStreamDestroy(copy_);
-        for (void* p : dev_) cudaFree(p);
-        for (void* p : pinned_) cudaFreeHost(p);
+            if (h_done_[i]) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(h_done_[i]));
+        if (ids_ev_in_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ids_ev_in_));
+        if (ids_ev_out_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ids_ev_out_));
+        if (ids_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(ids_st_));
+        if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy_));
+        for (void* p : dev_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     }
 
     bool init(std::string& err) {
@@ -220,7 +221,7 @@ public:
             return false;
         }
         mmq::iota(ident_, (int64_t) E, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         // every tile the products may pick, on each card that runs them: a tile's first launch in a long chunk would wait
         // for the expert copies queued on the card
         std::vector<std::pair<int, int64_t>> routed, all;
@@ -251,7 +252,7 @@ public:
     void chunk_layers(const std::vector<int>& tokens) override {
         core::OnDevice here(device_);
         if (ids_staged_layer_ >= 0) {
-            cudaEventSynchronize(ids_ev_out_);
+            BASALT_GPU_CHECK(cudaEventSynchronize(ids_ev_out_));
             ids_staged_layer_ = -1;
         }
         run_layers_ = (int) tokens.size();
@@ -261,11 +262,11 @@ public:
     void prepare_routed(int il, int T, const int32_t* ids, void* stream) override {
         core::OnDevice here(device_);
         cudaStream_t st = (cudaStream_t) stream;
-        if (ids_staged_layer_ >= 0) cudaEventSynchronize(ids_ev_out_);
-        cudaEventRecord(ids_ev_in_, st);
-        cudaStreamWaitEvent(ids_st_, ids_ev_in_, 0);
-        cudaMemcpyAsync(h_ids_, ids, (size_t) T * (size_t) g_.n_used * 4, cudaMemcpyDeviceToHost, ids_st_);
-        cudaEventRecord(ids_ev_out_, ids_st_);
+        if (ids_staged_layer_ >= 0) BASALT_GPU_CHECK(cudaEventSynchronize(ids_ev_out_));
+        BASALT_GPU_CHECK(cudaEventRecord(ids_ev_in_, st));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(ids_st_, ids_ev_in_, 0));
+        BASALT_GPU_CHECK(cudaMemcpyAsync(h_ids_, ids, (size_t) T * (size_t) g_.n_used * 4, cudaMemcpyDeviceToHost, ids_st_));
+        BASALT_GPU_CHECK(cudaEventRecord(ids_ev_out_, ids_st_));
         ids_staged_layer_ = il;
         ids_staged_tokens_ = T;
         if (il == tier_lo_) {
@@ -316,14 +317,14 @@ public:
         ahead_primed_ = false;
         if (ahead_) return routed_ahead(il, T, x, ids, w, out, st, err);
         if (ids_staged_layer_ == il && ids_staged_tokens_ == T) {
-            cudaEventSynchronize(ids_ev_out_);
+            BASALT_GPU_CHECK(cudaEventSynchronize(ids_ev_out_));
             ids_staged_layer_ = -1;
         } else {
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             basalt::core::device_copy(h_ids_, ids, (size_t) T * K * 4, cudaMemcpyDeviceToHost);
         }
         const int buf = il & 1;
-        cudaEventSynchronize(h_done_[buf]);
+        BASALT_GPU_CHECK(cudaEventSynchronize(h_done_[buf]));
         int32_t* const map_h = h_map_[buf];
         std::vector<std::vector<int32_t>> by((size_t) g_.n_expert);   // pair = t * K + slot
         for (int e = 0; e < T * K; ++e) {
@@ -358,8 +359,8 @@ public:
                 ++nb;
             }
             Stage& B = stage_[launch_++ & 1];
-            cudaEventSynchronize(B.copied);                  // the pinned staging of the launch before last is free
-            cudaStreamWaitEvent(copy_, B.done, 0);           // so is its device buffer
+            BASALT_GPU_CHECK(cudaEventSynchronize(B.copied));                  // the pinned staging of the launch before last is free
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, B.done, 0));           // so is its device buffer
             std::vector<int> from_file;
             for (int q = 0; q < nb; ++q) {
                 const int e = used[b0 + (size_t) q];
@@ -370,11 +371,11 @@ public:
                     B.h_w_gu[q] = src.dev;
                     B.h_w_dn[q] = (const uint8_t*) src.dev + L.down_off;
                 } else if (src.dev) {
-                    cudaMemcpyAsync(dst, src.dev, L.bytes, cudaMemcpyDeviceToDevice, copy_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.dev, L.bytes, cudaMemcpyDeviceToDevice, copy_));
                     B.h_w_gu[q] = dst;
                     B.h_w_dn[q] = dst + L.down_off;
                 } else if (src.pinned) {
-                    cudaMemcpyAsync(dst, src.pinned, L.bytes, cudaMemcpyHostToDevice, copy_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.pinned, L.bytes, cudaMemcpyHostToDevice, copy_));
                     B.h_w_gu[q] = dst;
                     B.h_w_dn[q] = dst + L.down_off;
                 } else {
@@ -403,14 +404,14 @@ public:
                     return false;
                 }
                 for (int q : from_file)
-                    cudaMemcpyAsync(B.blobs + staged_stride(el) * (size_t) q, B.host + slot_ * (size_t) q, L.bytes,
-                                    cudaMemcpyHostToDevice, copy_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(B.blobs + staged_stride(el) * (size_t) q, B.host + slot_ * (size_t) q, L.bytes,
+                                    cudaMemcpyHostToDevice, copy_));
             }
             if (zero_copy) {
-                cudaMemcpyAsync(B.w_gu, B.h_w_gu, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, copy_);
-                cudaMemcpyAsync(B.w_dn, B.h_w_dn, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, copy_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(B.w_gu, B.h_w_gu, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, copy_));
+                BASALT_GPU_CHECK(cudaMemcpyAsync(B.w_dn, B.h_w_dn, (size_t) nb * sizeof(void*), cudaMemcpyHostToDevice, copy_));
             }
-            cudaEventRecord(B.copied, copy_);
+            BASALT_GPU_CHECK(cudaEventRecord(B.copied, copy_));
             int32_t* const tok_h = h_tok_[buf] + pos;
             int32_t* const bnd_h = h_bnd_[buf] + bnd_off;
             int32_t tok_n = 0;
@@ -422,11 +423,11 @@ public:
                 }
                 bnd_h[q + 1] = tok_n;
             }
-            cudaMemcpyAsync(B.tok, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(B.tok, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st));
             int32_t* const bnd_d = bnd_all_ + bnd_off;
-            cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (nb + 1) * 4, cudaMemcpyHostToDevice, st));
             bnd_off += (size_t) (nb + 1);
-            cudaStreamWaitEvent(st, B.copied, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(st, B.copied, 0));
             mmq::gather_q8(xq_tok_, T, B.tok, xq1_, rows, g_.n_embd, st);
             mmq::Product p;
             p.w = zero_copy ? nullptr : B.blobs;
@@ -462,15 +463,15 @@ public:
             d.dst = rows_;
             d.ld_dst = g_.n_embd;
             ctx_.run(d, st);
-            cudaEventRecord(B.done, st);
+            BASALT_GPU_CHECK(cudaEventRecord(B.done, st));
             b0 += (size_t) nb;
             pos += rows;
         }
         if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1)   // the pinned staging is shared: the card's DMA out
-            cudaStreamSynchronize(copy_);                         // of it must end before the other card stages into it
+            BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));                         // of it must end before the other card stages into it
         if (!finish_share(share, stream, err)) return false;
-        cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st);
-        cudaEventRecord(h_done_[buf], st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st));
+        BASALT_GPU_CHECK(cudaEventRecord(h_done_[buf], st));
         weighted_sum_tokens(rows_, map_, w, T, K, g_.n_embd, out, st);
         return true;
     }
@@ -548,14 +549,14 @@ private:
         const ExpertLayer& el = m_.pack().experts[(size_t) il];
         const int tl = il - tier_lo_;
         if (ids_staged_layer_ == il && ids_staged_tokens_ == T) {
-            cudaEventSynchronize(ids_ev_out_);
+            BASALT_GPU_CHECK(cudaEventSynchronize(ids_ev_out_));
             ids_staged_layer_ = -1;
         } else {
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             basalt::core::device_copy(h_ids_, ids, (size_t) T * K * 4, cudaMemcpyDeviceToHost);
         }
         const int buf = il & 1;
-        cudaEventSynchronize(h_done_[buf]);
+        BASALT_GPU_CHECK(cudaEventSynchronize(h_done_[buf]));
         int32_t* const map_h = h_map_[buf];
         int32_t* const tok_h = h_tok_[buf];
         std::vector<std::vector<int32_t>> by((size_t) NE);   // pair = t * K + slot
@@ -606,8 +607,8 @@ private:
         assign_rows(res_small);
         assign_rows(other);
         if (tok_n > 0) {
-            cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
-            cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st));
         }
         if (cublasSetStream(blas_, st) != CUBLAS_STATUS_SUCCESS) {
             err = "deepseek41: cublasSetStream failed in STQ prefill";
@@ -698,7 +699,7 @@ private:
                 std::memcpy(hp + off_dn, dn_off.data(), (size_t) ng * sizeof(uint32_t));
                 std::memcpy(hp + off_gui, gu_idx.data(), (size_t) ng * sizeof(int32_t));
                 std::memcpy(hp + off_di, d_idx.data(), (size_t) ng * sizeof(int32_t));
-                cudaMemcpyAsync(dp, hp, total_words * sizeof(uint32_t), cudaMemcpyHostToDevice, st);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dp, hp, total_words * sizeof(uint32_t), cudaMemcpyHostToDevice, st));
                 kernels::exl3_expert_grouped_v8(n, ff, (const unsigned long long*) dp,
                                                 (const int32_t*) (dp + off_start), (const int32_t*) (dp + off_ng),
                                                 ident_ + batch_pos, tok_all_ + batch_pos, dp + off_vec, dp + off_dn,
@@ -726,25 +727,25 @@ private:
             } else {
                 Stage& B = stage_[stq_stage_seq_++ & 1];
                 staged = &B;
-                cudaStreamWaitEvent(copy_, B.done, 0);
+                BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, B.done, 0));
                 if (src.pinned) {
-                    cudaMemcpyAsync(B.blobs, src.pinned, (size_t) ebytes, cudaMemcpyHostToDevice, copy_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(B.blobs, src.pinned, (size_t) ebytes, cudaMemcpyHostToDevice, copy_));
                 } else {
-                    cudaEventSynchronize(B.copied);
+                    BASALT_GPU_CHECK(cudaEventSynchronize(B.copied));
                     const uint64_t off = m_.pack().experts_range.offset + el.blob_offset(e);
                     if (!platform::pread_all(m_.experts_fd(), B.host, (size_t) ebytes, off)) {
                         err = "deepseek41: short read of an STQ expert blob";
                         return false;
                     }
-                    cudaMemcpyAsync(B.blobs, B.host, (size_t) ebytes, cudaMemcpyHostToDevice, copy_);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(B.blobs, B.host, (size_t) ebytes, cudaMemcpyHostToDevice, copy_));
                 }
-                cudaEventRecord(B.copied, copy_);
+                BASALT_GPU_CHECK(cudaEventRecord(B.copied, copy_));
                 blob_dev = B.blobs;
             }
             // Small-row fast path: run fused exl3_expert_grouped directly on the compressed PAIR1 blob
             // instead of writing and re-reading 70.8 MiB of FP16 weights for a handful of tokens.
             if (ne <= kStqFusedRows) {
-                if (staged) cudaStreamWaitEvent(st, staged->copied, 0);
+                if (staged) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, staged->copied, 0));
                 const size_t pslot = (size_t) buf * (size_t) NE + i;
                 StqFusedPlan& hp = h_fused_plan_[pslot];
                 hp.ptr = (unsigned long long) blob_dev;
@@ -752,21 +753,21 @@ private:
                 hp.start[1] = (int32_t) ne;
                 hp.ng = 1;
                 StqFusedPlan* dp = stq_fused_plan_ + pslot;
-                cudaMemcpyAsync(dp, &hp, sizeof(StqFusedPlan), cudaMemcpyHostToDevice, st);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dp, &hp, sizeof(StqFusedPlan), cudaMemcpyHostToDevice, st));
                 kernels::exl3_expert_grouped(L, &dp->ptr, dp->start, &dp->ng, ident_ + pos, tok_all_ + pos, 1, ne, x,
                                              stq_fused_scr_, rows_, st, 1, limit);
-                if (staged) cudaEventRecord(staged->done, st);
+                if (staged) BASALT_GPU_CHECK(cudaEventRecord(staged->done, st));
                 continue;
             }
             const int d = (int) (stq_dq_seq_++ & 1);
-            if (staged) cudaStreamWaitEvent(dq_st_, staged->copied, 0);
-            cudaStreamWaitEvent(dq_st_, dq_free_[d], 0);
+            if (staged) BASALT_GPU_CHECK(cudaStreamWaitEvent(dq_st_, staged->copied, 0));
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(dq_st_, dq_free_[d], 0));
             kernels::exl3_dequant_gu_f16(L, blob_dev, dq_gu_[d], dq_st_);
             kernels::exl3_dequant_down_f16(L, blob_dev, dq_dn_[d], dq_st_);
-            cudaEventRecord(dq_done_[d], dq_st_);
-            if (staged) cudaEventRecord(staged->done, dq_st_);
+            BASALT_GPU_CHECK(cudaEventRecord(dq_done_[d], dq_st_));
+            if (staged) BASALT_GPU_CHECK(cudaEventRecord(staged->done, dq_st_));
 
-            cudaStreamWaitEvent(st, dq_done_[d], 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(st, dq_done_[d], 0));
             const int64_t chunk_rows = std::min<int64_t>(kStqChunkRows, max_rows_);
             for (int64_t r0 = 0; r0 < ne; r0 += chunk_rows) {
                 const int nc = (int) std::min<int64_t>(chunk_rows, ne - r0);
@@ -785,12 +786,12 @@ private:
                     return false;
                 }
             }
-            cudaEventRecord(dq_free_[d], st);
+            BASALT_GPU_CHECK(cudaEventRecord(dq_free_[d], st));
         }
-        cudaEventRecord(h_done_[buf], st);
+        BASALT_GPU_CHECK(cudaEventRecord(h_done_[buf], st));
         if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1) {
-            cudaStreamSynchronize(copy_);
-            cudaStreamSynchronize(dq_st_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));
+            BASALT_GPU_CHECK(cudaStreamSynchronize(dq_st_));
         }
         weighted_sum_tokens(rows_, map_, w, T, K, n, out, st);
         return true;
@@ -1029,7 +1030,7 @@ private:
         }
         if (s.pair.empty()) return true;
         const size_t rows = s.pair.size(), n = (size_t) g_.n_embd;
-        cudaMemcpyAsync(rows_ + (size_t) s.cpu_at * n, hrows_, rows * n * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(rows_ + (size_t) s.cpu_at * n, hrows_, rows * n * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream));
         return true;
     }
 
@@ -1087,7 +1088,7 @@ private:
         ring_pieces_ = host.ring_pieces;
         if (pf_base_.back() > 0 && ring_pieces_ < kStageExperts) return false;   // a launch's pieces must fit at once
         if (!ahead_buffers()) return false;
-        cudaStreamSynchronize(copy_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));
         for (const auto& o : pf_out_) pf_events_.push_back(o.first);
         pf_out_.clear();
         pf_ready_ = 0;
@@ -1109,7 +1110,7 @@ private:
         while (!pf_out_.empty()) {
             const auto [ev, end] = pf_out_.front();
             if (wait_oldest) {
-                cudaEventSynchronize(ev);
+                BASALT_GPU_CHECK_QUIET(cudaEventSynchronize(ev));
                 wait_oldest = false;
             } else if (cudaEventQuery(ev) != cudaSuccess) {
                 break;
@@ -1177,8 +1178,8 @@ private:
             for (int q = 0; q < kStageExperts && g * kStageExperts + q < g_.n_expert; ++q)
                 if (const int32_t i = pf_idx_[(size_t) l][(size_t) (g * kStageExperts + q)]; i >= 0) last = pf_base_[(size_t) l] + i;
         if (last >= 0 && !wait_ready(last, err)) return false;
-        cudaEventSynchronize(D.copied);
-        cudaStreamWaitEvent(copy_, D.done, 0);
+        BASALT_GPU_CHECK(cudaEventSynchronize(D.copied));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, D.done, 0));
         int nq = 0;
         for (int q = 0; q < kStageExperts; ++q) {
             const int e = g * kStageExperts + q;
@@ -1195,25 +1196,25 @@ private:
                 D.h_w_gu[q] = src.dev;
                 D.h_w_dn[q] = (const uint8_t*) src.dev + L.down_off;
             } else if (src.dev) {
-                cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, copy_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.dev, el.blob_bytes, cudaMemcpyDeviceToDevice, copy_));
                 D.h_w_gu[q] = dst;
                 D.h_w_dn[q] = dst + L.down_off;
             } else if (src.pinned) {
-                cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, copy_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dst, src.pinned, el.blob_bytes, cudaMemcpyHostToDevice, copy_));
                 D.h_w_gu[q] = dst;
                 D.h_w_dn[q] = dst + L.down_off;
             } else {
                 const int64_t seq = pf_base_[(size_t) l] + pf_idx_[(size_t) l][(size_t) e];
-                cudaMemcpyAsync(dst, ring_ + (size_t) (seq % ring_pieces_) * slot_, el.blob_bytes, cudaMemcpyHostToDevice, copy_);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(dst, ring_ + (size_t) (seq % ring_pieces_) * slot_, el.blob_bytes, cudaMemcpyHostToDevice, copy_));
                 D.h_w_gu[q] = dst;
                 D.h_w_dn[q] = dst + L.down_off;
             }
         }
         if (zero_copy && nq > 0) {
-            cudaMemcpyAsync(D.w_gu, D.h_w_gu, (size_t) nq * sizeof(void*), cudaMemcpyHostToDevice, copy_);
-            cudaMemcpyAsync(D.w_dn, D.h_w_dn, (size_t) nq * sizeof(void*), cudaMemcpyHostToDevice, copy_);
+            BASALT_GPU_CHECK(cudaMemcpyAsync(D.w_gu, D.h_w_gu, (size_t) nq * sizeof(void*), cudaMemcpyHostToDevice, copy_));
+            BASALT_GPU_CHECK(cudaMemcpyAsync(D.w_dn, D.h_w_dn, (size_t) nq * sizeof(void*), cudaMemcpyHostToDevice, copy_));
         }
-        cudaEventRecord(D.copied, copy_);
+        BASALT_GPU_CHECK(cudaEventRecord(D.copied, copy_));
         if (last >= 0) {
             cudaEvent_t ev = nullptr;
             if (!pf_events_.empty()) {
@@ -1223,7 +1224,7 @@ private:
                 err = "deepseek41: cannot create a ring event";
                 return false;
             }
-            cudaEventRecord(ev, copy_);
+            BASALT_GPU_CHECK(cudaEventRecord(ev, copy_));
             pf_out_.emplace_back(ev, last + 1);
         }
         ++issued_;
@@ -1245,14 +1246,14 @@ private:
             return false;
         }
         if (ids_staged_layer_ == il && ids_staged_tokens_ == T) {
-            cudaEventSynchronize(ids_ev_out_);
+            BASALT_GPU_CHECK(cudaEventSynchronize(ids_ev_out_));
             ids_staged_layer_ = -1;
         } else {
-            cudaStreamSynchronize(st);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(st));
             basalt::core::device_copy(h_ids_, ids, (size_t) T * K * 4, cudaMemcpyDeviceToHost);
         }
         const int buf = il & 1;
-        cudaEventSynchronize(h_done_[buf]);
+        BASALT_GPU_CHECK(cudaEventSynchronize(h_done_[buf]));
         int32_t* const map_h = h_map_[buf];
         int32_t* const tok_h = h_tok_[buf];
         std::vector<std::vector<int32_t>> by((size_t) NE);   // pair = t * K + slot
@@ -1281,7 +1282,7 @@ private:
             }
             start[(size_t) e + 1] = (int64_t) tok_n;
         }
-        if (tok_n > 0) cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
+        if (tok_n > 0) BASALT_GPU_CHECK(cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st));
         int64_t end = 0;
         if (!peer.empty() && !start_peer(il, T, x, by, peer, (int64_t) tok_n, end, map_h, st, err)) return false;
         if (il + 1 - tier_lo_ < run_layers_) prepare_peer(il + 1);
@@ -1296,7 +1297,7 @@ private:
                 if (!issue_next(err)) return false;
             Stage& D = dstage_[consumed_ % prefillp::kAheadSlots];
             const int e0 = g * kStageExperts, e1 = std::min(NE, e0 + kStageExperts);
-            cudaStreamWaitEvent(st, D.copied, 0);
+            BASALT_GPU_CHECK(cudaStreamWaitEvent(st, D.copied, 0));
             // sub-ranges of experts of at most max_rows_ rows (one range unless the routing is very skewed); an expert
             // without rows here inside a range takes no tile
             for (int q0 = e0; q0 < e1;) {
@@ -1317,7 +1318,7 @@ private:
                     int32_t* const bnd_h = h_bnd_[buf] + bnd_off;
                     int32_t* const bnd_d = bnd_all_ + bnd_off;
                     for (int q = q0; q <= q1; ++q) bnd_h[q - q0] = (int32_t) (start[(size_t) q] - start[(size_t) q0]);
-                    cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (q1 - q0 + 1) * 4, cudaMemcpyHostToDevice, st);
+                    BASALT_GPU_CHECK(cudaMemcpyAsync(bnd_d, bnd_h, (size_t) (q1 - q0 + 1) * 4, cudaMemcpyHostToDevice, st));
                     bnd_off += (size_t) (q1 - q0 + 1);
                     const int32_t* tk = tok_all_ + start[(size_t) q0];
                     const int32_t* pr = ident_ + start[(size_t) q0];
@@ -1362,18 +1363,18 @@ private:
                 }
                 q0 = q1;
             }
-            cudaEventRecord(D.done, st);
+            BASALT_GPU_CHECK(cudaEventRecord(D.done, st));
             ++consumed_;
             while (issued_ < std::min<int64_t>(consumed_ + prefillp::kAheadSlots, (int64_t) run_layers_ * G))
                 if (!issue_next(err)) return false;
         }
         if (!peer.empty() && !active_share(il - tier_lo_)->join(st, err)) return false;
-        cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st);
-        cudaEventRecord(h_done_[buf], st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st));
+        BASALT_GPU_CHECK(cudaEventRecord(h_done_[buf], st));
         weighted_sum_tokens(rows_, map_, w, T, K, g_.n_embd, out, st);
         if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1) {   // the pinned ring is shared: this card leaves no
             stop_prefetch();                                       // read of it queued for the other card's turn
-            cudaStreamSynchronize(copy_);
+            BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));
         }
         return true;
     }

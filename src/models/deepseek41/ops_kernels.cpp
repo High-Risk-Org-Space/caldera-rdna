@@ -2,6 +2,7 @@
 // (window ring, compressor, indexer, query path, sparse MQA, grouped output) with per-layer state owned here. With
 // gpu-mode split one instance runs one card: it allocates only its own layers' state, on that card's device.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/exl3_kernels.hpp"
@@ -140,14 +141,14 @@ struct CardScratch {
     ~CardScratch() {
         core::OnDevice here(dev);
         for (cudaGraphExec_t e : share_g)
-            if (e) cudaGraphExecDestroy(e);
-        for (void* p : dev_allocs) cudaFree(p);
-        for (void* p : host_allocs) cudaFreeHost(p);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
+        for (void* p : dev_allocs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : host_allocs) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     }
     bool alloc(void** p, size_t bytes) {
         void* v = nullptr;
         if (cudaMalloc(&v, bytes) != cudaSuccess) return false;
-        cudaMemset(v, 0, bytes);
+        BASALT_GPU_CHECK(cudaMemset(v, 0, bytes));
         dev_allocs.push_back(v);
         *p = v;
         return true;
@@ -170,17 +171,17 @@ public:
         core::OnDevice here(dev_);
         batch_.reset();
         for (cudaEvent_t e : br_ev_)
-            if (e) cudaEventDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
         for (cudaStream_t s : br_)
-            if (s) cudaStreamDestroy(s);
-        for (void* p : allocs_) cudaFree(p);
+            if (s) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+        for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
 
     bool init(uint64_t extra_fixed, std::string& err) {
         core::OnDevice here(dev_);
         const int nl = g_.n_layers;
         int least = 0, greatest = 0;   // the branches can hold the chain up (the compressor, the selection): the top priority
-        cudaDeviceGetStreamPriorityRange(&least, &greatest);
+        BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&least, &greatest));
         for (cudaStream_t& s : br_)
             if (cudaStreamCreateWithPriority(&s, cudaStreamNonBlocking, greatest) != cudaSuccess) {
                 err = "deepseek41: cannot create the attention's streams";
@@ -273,7 +274,7 @@ public:
                 !c->alloc((void**) &c->sh_h, (size_t) nf * R * 4) || !c->alloc(&c->sh_q1, kernels::native_q8_1_bytes(kAttnEmbd, R)) ||
                 !c->alloc(&c->sh_q2, kernels::native_q8_1_bytes(nf, R)))
                 return false;
-            cudaMemset(c->ids, 0xff, (size_t) R * kTopK * 4);
+            BASALT_GPU_CHECK(cudaMemset(c->ids, 0xff, (size_t) R * kTopK * 4));
             w = c;
         }
         sc_ = std::static_pointer_cast<CardScratch>(w);
@@ -319,7 +320,7 @@ public:
     // the rows' format.
     bool save_cache(void* stream, int64_t positions, std::vector<core::ConversationKv>& kv, std::string& err) override {
         core::OnDevice here(dev_);
-        cudaStreamSynchronize((cudaStream_t) stream);
+        BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) stream));
         kv.clear();
         for (int il = 0; il < g_.n_layers; ++il) {
             if (pk_[(size_t) il].empty()) continue;
@@ -351,7 +352,7 @@ public:
 
     bool restore_cache(void* stream, const std::vector<core::ConversationKv>& kv, std::string& err) override {
         core::OnDevice here(dev_);
-        cudaStreamSynchronize((cudaStream_t) stream);
+        BASALT_GPU_CHECK(cudaStreamSynchronize((cudaStream_t) stream));
         size_t i = 0;
         for (int il = 0; il < g_.n_layers; ++il) {
             if (pk_[(size_t) il].empty()) continue;
@@ -404,8 +405,8 @@ public:
         for (size_t il = 0; il < st_kv_.size(); ++il) {
             if (!st_kv_[il]) continue;
             const size_t n = (size_t) g_.compress_ratio[il] * kLatent * 4;
-            cudaMemset(st_kv_[il], 0, n);
-            cudaMemset(st_sc_[il], 0, n);
+            BASALT_GPU_CHECK(cudaMemset(st_kv_[il], 0, n));
+            BASALT_GPU_CHECK(cudaMemset(st_sc_[il], 0, n));
         }
     }
 
@@ -463,7 +464,7 @@ public:
             // closes after a short read
             lent_here_ = false;
             std::string e;
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             if (!tier_->reclaim(e)) basalt::log::warn("basalt deepseek41", "VRAM expert tier stays closed: %s", e.c_str());
             tier_->grow();
         }
@@ -541,13 +542,13 @@ public:
                 return true;
             }
             if (attempt == 0 && tier_) {
-                cudaDeviceSynchronize();
+                BASALT_GPU_CHECK(cudaDeviceSynchronize());
                 tier_->shrink();
                 continue;
             }
             if (attempt == 1 && tier_) {
                 const int64_t before = tier_->slots();
-                cudaDeviceSynchronize();
+                BASALT_GPU_CHECK(cudaDeviceSynchronize());
                 tier_->lend_all();
                 if (tier_->slots() < before) {   // a prompt path that lent the tier on purpose keeps it
                     lent_here_ = true;
@@ -594,7 +595,7 @@ public:
                 h[3 * kMaxT + t] = ratio ? (p32 + 1) / ratio : 0;
             }
         }
-        cudaMemcpyAsync(dpos_, h_pos_, (size_t) g_.n_layers * kPosStride * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dpos_, h_pos_, (size_t) g_.n_layers * kPosStride * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream));
         staged_pos_ = pos0;
         staged_T_ = T;
         return true;
@@ -1174,7 +1175,7 @@ public:
                 }
                 pl.start[ng] = ne;
                 pl.ng[0] = ng;
-                if (bucket > 0 && bucket % kMaxPlanBuckets == 0) cudaStreamSynchronize(st);
+                if (bucket > 0 && bucket % kMaxPlanBuckets == 0) BASALT_GPU_CHECK(cudaStreamSynchronize(st));
                 void* slot_dev = (uint8_t*) dev_plan_base + (size_t) (bucket % kMaxPlanBuckets) * kPlanSlotBytes;
                 const kernels::NativeExpertLayout lb = kernels::native_expert_layout(gu_t, d_t, n, g_.n_ff_exp);
                 gpu_share_L(lb, pl, slot_dev, ng, ne);
@@ -1263,7 +1264,7 @@ public:
             return;
         }
         sc_->ids_read = true;
-        (void) cudaStreamQuery(st);   // submit the publish before polling its host word
+        BASALT_GPU_IGNORE(cudaStreamQuery(st), "polling/flush probe; not-ready is an expected result, not a failure");   // submit the publish before polling its host word
         constexpr int kSpins = 1 << 22;
         const volatile int32_t* ids = h_ids_;
         {   // the spin counts as the window's gpu_wait; the fallback sync below times itself
@@ -1489,7 +1490,7 @@ public:
                     gpu_share();
                     const cudaError_t ce = cudaStreamEndCapture(st, &g);
                     const cudaError_t ci = ce == cudaSuccess ? cudaGraphInstantiateWithFlags(&exec, g, 0) : ce;
-                    if (g) cudaGraphDestroy(g);
+                    if (g) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
                     if (ci != cudaSuccess) {
                         err = std::string("deepseek41: capturing a layer's experts: ") + cudaGetErrorString(ci);
                         return false;
@@ -1577,11 +1578,11 @@ private:
         if (!w) {
             void* v = nullptr;
             if (cudaMalloc(&v, bytes) != cudaSuccess) return false;
-            cudaMemset(v, 0, bytes);
+            BASALT_GPU_CHECK(cudaMemset(v, 0, bytes));
             const int dev = dev_;
             w = std::shared_ptr<void>(v, [dev](void* q) {
                 core::OnDevice here(dev);
-                cudaFree(q);
+                BASALT_GPU_CHECK_QUIET(cudaFree(q));
             });
         }
         iws_hold_ = w;
@@ -1591,7 +1592,7 @@ private:
     bool alloc(void** p, size_t bytes) {
         void* v = nullptr;
         if (cudaMalloc(&v, bytes) != cudaSuccess) return false;
-        cudaMemset(v, 0, bytes);
+        BASALT_GPU_CHECK(cudaMemset(v, 0, bytes));
         allocs_.push_back(v);
         *p = v;
         return true;

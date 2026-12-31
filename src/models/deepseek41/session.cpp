@@ -3,6 +3,7 @@
 // Per layer: Engram (on its layers), hyper-connection mixes and collapse, attention, expansion, the FFN's mixes and
 // collapse, router, routed and shared experts, expansion. Prefill runs the same path token by token.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/device.hpp"
 #include "basalt/core/elastic_kv.hpp"
@@ -76,8 +77,8 @@ struct WindowRows {
     float *h_handoff = nullptr, *h_coef = nullptr, *h_feat = nullptr, *h_dfeat = nullptr;
     ~WindowRows() {
         core::OnDevice here(dev);
-        for (void* p : dev_allocs) cudaFree(p);
-        for (void* p : host_allocs) cudaFreeHost(p);
+        for (void* p : dev_allocs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        for (void* p : host_allocs) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     }
     template <class P>
     bool buf(P*& p, size_t count) {
@@ -104,10 +105,10 @@ public:
         for (int c = 0; c < nc_; ++c) {
             set_card(c);
             if (drafter_ && c == drafter_card_ && stream_) drafter_->after_staging(stream_);
-            if (stream_) cudaStreamSynchronize(stream_);
-            if (mix_st_) cudaStreamSynchronize(mix_st_);
-            if (eng_st_) cudaStreamSynchronize(eng_st_);
-            if (row_st_) cudaStreamSynchronize(row_st_);
+            if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
+            if (mix_st_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(mix_st_));
+            if (eng_st_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(eng_st_));
+            if (row_st_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(row_st_));
         }
         set_card(0);
         for (auto& reads : eread_)   // reads still out land in eraw_ before it goes
@@ -120,38 +121,38 @@ public:
             op_[(size_t) c].reset();
         }
         for (int c = 0; c < nc_; ++c) free_card(c);
-        for (float* h : erow_h_) cudaFreeHost(h);
-        if (h_next_) cudaFreeHost(h_next_);
-        if (h_emb4_) cudaFreeHost(h_emb4_);
-        if (h_drawn_) cudaFreeHost(h_drawn_);
+        for (float* h : erow_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
+        if (h_next_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_next_));
+        if (h_emb4_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_emb4_));
+        if (h_drawn_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_drawn_));
     }
 
     // One card's streams, graphs and buffers, freed with that card current: a graph belongs to the context of the
     // card whose layer it replays, and a buffer to the device it was allocated on.
     void free_card(int c) {
         set_card(c);
-        for (void* p : allocs_) cudaFree(p);
+        for (void* p : allocs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
         allocs_.clear();
         for (cudaGraphExec_t e : head_g_)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         head_g_.clear();
         for (cudaGraphExec_t e : tail_g_)
-            if (e) cudaGraphExecDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e));
         tail_g_.clear();
         for (cudaEvent_t e : mix_ev_)
-            if (e) cudaEventDestroy(e);
-        if (mix_st_) cudaStreamDestroy(mix_st_);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (mix_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(mix_st_));
         for (cudaEvent_t& e : eng_ev_)
-            if (e) cudaEventDestroy(e);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
         eng_ev_.clear();
-        if (eng_go_) cudaEventDestroy(eng_go_);
-        if (eng_st_) cudaStreamDestroy(eng_st_);
-        if (feat_ev_) cudaEventDestroy(feat_ev_);
-        if (feat_xfer_ev_) cudaEventDestroy(feat_xfer_ev_);
+        if (eng_go_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(eng_go_));
+        if (eng_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(eng_st_));
+        if (feat_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(feat_ev_));
+        if (feat_xfer_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(feat_xfer_ev_));
         for (cudaEvent_t e : row_ev_)
-            if (e) cudaEventDestroy(e);
-        if (row_st_) cudaStreamDestroy(row_st_);
-        if (stream_) cudaStreamDestroy(stream_);
+            if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (row_st_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(row_st_));
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
     }
 
     bool init(std::string& err) {
@@ -164,7 +165,7 @@ public:
         if (split_) {
             cs_[(size_t) 1].dev = m_.card_device(1);
             int can = 0;
-            cudaDeviceCanAccessPeer(&can, cs_[(size_t) 0].dev, cs_[(size_t) 1].dev);
+            BASALT_GPU_CHECK(cudaDeviceCanAccessPeer(&can, cs_[(size_t) 0].dev, cs_[(size_t) 1].dev));
             peer_ = can != 0;
         }
         dump_dir_ = m_.diag_dump();
@@ -922,7 +923,7 @@ public:
     model::Result copy_logits(int row, float* out) override {
         ToCard hc(*this, head_);
         const cudaStream_t st = stream_;
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         if (basalt::core::device_copy(out, logits_ + (size_t) row * g_.n_vocab, (size_t) g_.n_vocab * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess)
             return {model::Status::Error, "the head logits copy failed"};
         return {};
@@ -947,13 +948,13 @@ public:
         };
         const auto lend = [&] {
             if (!t0) return false;
-            cudaStreamSynchronize(stream_on(0));
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_on(0)));
             t0->lend_all();
             return true;
         };
         if (!vis_) {
             release_short_prompt();
-            cudaStreamSynchronize(stream_on(0));
+            BASALT_GPU_CHECK(cudaStreamSynchronize(stream_on(0)));
             vis_borrowed_ = true;
             if (t0) t0->shrink();
             vision::Mmproj mp;
@@ -1083,7 +1084,7 @@ public:
             core::OnDevice here(cs_[(size_t) c].dev);
             core::ExpertTier* t = op_[(size_t) c]->expert_tier(e);
             if (!t || t->closed_wanted(0) == 0) continue;
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             if (!t->reclaim(e)) basalt::log::warn("basalt deepseek41", "VRAM expert tier stays closed: %s", e.c_str());
             t->grow();
         }
@@ -1234,8 +1235,8 @@ protected:
         }
         if (h == 0) return;
         const float* src = lead->blogits_ + (size_t) (sg.row0 + sg.rows - h) * V;
-        cudaMemcpyAsync(logits_, src, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream);
-        if (r.logits) cudaMemcpyAsync(r.logits, logits_, (size_t) (r.n_tokens > 1 ? h : 1) * V * 4, cudaMemcpyDeviceToHost, v.stream);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(logits_, src, (size_t) h * V * 4, cudaMemcpyDeviceToDevice, v.stream));
+        if (r.logits) BASALT_GPU_CHECK(cudaMemcpyAsync(r.logits, logits_, (size_t) (r.n_tokens > 1 ? h : 1) * V * 4, cudaMemcpyDeviceToHost, v.stream));
     }
     // its draws, as step() draws a window's (every row) or one token's
     const int32_t* batch_draw(const model::BatchView& v, int i, std::string& err) override {
@@ -1650,7 +1651,7 @@ private:
     void dump(const char* name, int layer, int64_t pos, const void* dev, size_t bytes) {
         if (dump_dir_.empty()) return;
         std::vector<char> h(bytes);
-        cudaStreamSynchronize(stream_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(stream_));
         basalt::core::device_copy(h.data(), dev, bytes, cudaMemcpyDefault);   // device or mapped host memory
         const std::string path = dump_dir_ + "/" + name + "." + std::to_string(layer) + "." + std::to_string(pos) + ".bin";
         if (FILE* f = std::fopen(path.c_str(), "wb")) {
@@ -1878,11 +1879,11 @@ private:
             cudaGraph_t g = nullptr;
             const cudaError_t ce = cudaStreamEndCapture(stream_, &g);
             if (!ok || ce != cudaSuccess) {
-                if (g) cudaGraphDestroy(g);
+                if (g) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
                 return ok ? fail(std::string("graph capture: ") + cudaGetErrorString(ce)) : false;
             }
             const cudaError_t ci = cudaGraphInstantiateWithFlags(&exec, g, cudaGraphInstantiateFlagUseNodePriority);
-            cudaGraphDestroy(g);
+            BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
             if (ci != cudaSuccess) return fail(std::string("graph instantiate: ") + cudaGetErrorString(ci));
         }
         DS_CUDA(core::window_sync::timed_graph_launch(exec, stream_));
@@ -2399,7 +2400,7 @@ private:
 
     void set_card(int to) {
         if (!split_) return;
-        if (to == card_) { cudaSetDevice(cs_[(size_t) to].dev); return; }
+        if (to == card_) { BASALT_GPU_CHECK(cudaSetDevice(cs_[(size_t) to].dev)); return; }
         CardState& k = cs_[(size_t) card_];
         CardState& g = cs_[(size_t) to];
 #define CARRY(f)               \
@@ -2418,7 +2419,7 @@ private:
         CARRY(eng_ev); CARRY(allocs); CARRY(erow_d); CARRY(ekv); CARRY(eq8); CARRY(head_g); CARRY(tail_g);
 #undef CARRY
         card_ = to;
-        cudaSetDevice(cs_[(size_t) to].dev);
+        BASALT_GPU_CHECK(cudaSetDevice(cs_[(size_t) to].dev));
     }
 
     struct ToCard {

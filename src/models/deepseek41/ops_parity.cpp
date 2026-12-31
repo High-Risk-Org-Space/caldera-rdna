@@ -3,6 +3,7 @@
 // the end, at the decode geometry (5120-wide rows, windows of 1 to 8 rows, 6 ids per row) and short counts. Prints
 // microbench lines.
 #include "models/deepseek41/kernels/test_util.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/deepseek41/ops.hpp"
 
 #include <cuda_runtime.h>
@@ -88,9 +89,9 @@ int main() {
     Dev<int32_t> dw(kMaxWords);
     dstest::bench_line("copy_words 18 to host", dstest::bench_stream_us([&](void* s) { copy_words(dw.p, dwh, 18, s); }),
                        18.0 * 4);
-    cudaFreeHost(xh);
-    cudaFreeHost(wh);
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(xh));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(wh));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf(v.failures ? "FAILED\n" : "PASS\n");
     return v.failures ? 1 : 0;
 }

@@ -3,6 +3,7 @@
 // selected rows, with the sink and the inverse RoPE), and the token's independence of the call's width. Prints
 // microbench lines.
 #include "basalt/models/deepseek41/attn.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "basalt/models/deepseek41/prefill_attn.hpp"
 #include "test_util.hpp"
@@ -122,7 +123,7 @@ Result run(const Case& c, uint32_t seed, bool bench, const char* name) {
     a.sel = c.n_sel ? dsel.p : nullptr; a.n_sel = c.n_sel; a.comp_limit = dlim.p; a.sinks = dsink.p;
     a.pos = dpos.p; a.rope = rope; a.out = dout.p;
     cudaStream_t s;
-    cudaStreamCreate(&s);
+    BASALT_GPU_CHECK(cudaStreamCreate(&s));
     sparse_mqa_tc(a, dws.p, s);
     dstest::check(cudaStreamSynchronize(s), "run");
     const auto got = dout.down();
@@ -158,7 +159,7 @@ Result run(const Case& c, uint32_t seed, bool bench, const char* name) {
     }
     std::printf("%-26s T=%d sel=%3d win=%3d  max_abs %.2e  rms_rel %.2e (vs scalar %.2e)  token-independent %s\n", name, c.T,
                 c.n_sel, c.win_n[0], e.max_abs, e.rms_rel, es.rms_rel, same ? "yes" : "NO");
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     return {e.max_abs, e.rms_rel, same};
 }
 
