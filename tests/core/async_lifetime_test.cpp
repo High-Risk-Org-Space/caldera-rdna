@@ -233,6 +233,17 @@ int main() {
             bool dead = false;
             for (int i = 0; i < 100 && grandchild > 1; ++i) {
                 if (::kill((pid_t) grandchild, 0) != 0) { dead = true; break; }
+                // A zombie is dead: in a container pid 1 may not reap the reparented grandchild,
+                // and kill(pid, 0) still succeeds for it.
+                char proc_path[64];
+                std::snprintf(proc_path, sizeof proc_path, "/proc/%ld/stat", grandchild);
+                if (std::FILE* pf = std::fopen(proc_path, "r")) {
+                    char buf[256] = {};
+                    const size_t n = std::fread(buf, 1, sizeof buf - 1, pf);
+                    std::fclose(pf);
+                    const char* rp = n > 0 ? std::strrchr(buf, ')') : nullptr;
+                    if (rp != nullptr && rp[1] == ' ' && rp[2] == 'Z') { dead = true; break; }
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
             check(dead, "grandchild terminated with the group");
