@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"

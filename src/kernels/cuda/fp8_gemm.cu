@@ -1,6 +1,7 @@
 // src/kernels/cuda/fp8_gemm.cu - see include/basalt/kernels/fp8_gemm.hpp.  NInfer's row-scaled A8 TMA GEMM and its
 // activation quantizer (ninfer src/ops/linear/kernels/fp8/fp8_a8.cu, fp8_a8_tma_mma.cuh; Apache-2.0).
 #include "basalt/log.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/kernels/fp8_gemm.hpp"
 #include "basalt/gpu/runtime.hpp"

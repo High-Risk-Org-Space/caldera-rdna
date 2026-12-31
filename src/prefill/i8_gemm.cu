@@ -5,6 +5,7 @@
 // k32 steps of a stage and accumulate the whole K in registers; the token and row scales are applied once at the end.
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/dp4a.hpp"

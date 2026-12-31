@@ -18,6 +18,7 @@
 // load or a store of its own; the tile's token scales are copied into shared memory at the block's start for the same
 // reason.  FP32 outputs go straight from the accumulators.
 #include "basalt/prefill/fp8_gemm.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"

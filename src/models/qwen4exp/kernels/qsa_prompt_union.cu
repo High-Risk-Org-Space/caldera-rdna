@@ -9,6 +9,7 @@
 // NInfer's hash table. A tile whose union passes the cap (ULIMIT blocks, or less) takes NInfer's split-D kernel instead,
 // per query.
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/log.hpp"
