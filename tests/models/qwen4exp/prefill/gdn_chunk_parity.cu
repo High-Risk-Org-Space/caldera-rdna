@@ -12,6 +12,7 @@
 //   gdn_chunk_parity [seed]          the checks
 //   gdn_chunk_parity --bench         and the timings at T = 4096, 16384 and 32768 (one layer), old and new alternating
 #include "basalt/kernels/gdn_prompt.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -249,18 +250,27 @@ struct Inputs {
         gamma = dalloc<float>(S);
         state0 = dalloc<float>((size_t) S * HV * S);
         fill_gauss<<<4096, 256>>>(qkv, T * C, 1.0f, seed);
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gauss<<<64, 256>>>(hist0, (int64_t) C * 3, 1.0f, seed + 5);
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gauss<<<64, 256>>>(conv_w, (int64_t) C * 4, 0.6f, seed + 6);
+        BASALT_GPU_CHECK_LAUNCH();
         gdn_conv_ref_kernel<<<C / 128, 128>>>(hist0, qkv, conv_w, h, T);
+        BASALT_GPU_CHECK_LAUNCH();
         ck(cudaMemcpy(hn, h, (size_t) T * C * 4, cudaMemcpyDeviceToDevice), "copy");
         gdn_l2_kernel<<<dim3(2 * HK, (unsigned) T), S>>>(hn, EPS);   // what the old kernel read
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gates<<<1024, 256>>>(gate, beta, T * HV, seed + 1, mode);
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gauss<<<4096, 256>>>(z, T * HV * S, 1.0f, seed + 2);
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gauss<<<1, 128>>>(gamma, S, 0.1f, seed + 3, 1.0f);
+        BASALT_GPU_CHECK_LAUNCH();
         fill_gauss<<<1024, 256>>>(state0, (int64_t) S * HV * S, 0.05f, seed + 4);
+        BASALT_GPU_CHECK_LAUNCH();
         ck(cudaDeviceSynchronize(), "inputs");
     }
-    ~Inputs() { cudaFree(qkv); cudaFree(hist0); cudaFree(conv_w); cudaFree(h); cudaFree(hn); cudaFree(gate); cudaFree(beta); cudaFree(z); cudaFree(gamma); cudaFree(state0); }
+    ~Inputs() { BASALT_GPU_CHECK_QUIET(cudaFree(qkv)); BASALT_GPU_CHECK_QUIET(cudaFree(hist0)); BASALT_GPU_CHECK_QUIET(cudaFree(conv_w)); BASALT_GPU_CHECK_QUIET(cudaFree(h)); BASALT_GPU_CHECK_QUIET(cudaFree(hn)); BASALT_GPU_CHECK_QUIET(cudaFree(gate)); BASALT_GPU_CHECK_QUIET(cudaFree(beta)); BASALT_GPU_CHECK_QUIET(cudaFree(z)); BASALT_GPU_CHECK_QUIET(cudaFree(gamma)); BASALT_GPU_CHECK_QUIET(cudaFree(state0)); }
 };
 
 // the new kernels' BF16 output rows, widened
@@ -286,12 +296,14 @@ struct Bufs {
         y16 = dalloc<uint16_t>((size_t) T * HV * S);
         ck(cudaMalloc(&work, basalt::kernels::gdn_work_bytes(T) + 256), "work");
     }
-    ~Bufs() { cudaFree(state); cudaFree(hist); cudaFree(y); cudaFree(yb); cudaFree(y16); cudaFree(work); }
+    ~Bufs() { BASALT_GPU_CHECK_QUIET(cudaFree(state)); BASALT_GPU_CHECK_QUIET(cudaFree(hist)); BASALT_GPU_CHECK_QUIET(cudaFree(y)); BASALT_GPU_CHECK_QUIET(cudaFree(yb)); BASALT_GPU_CHECK_QUIET(cudaFree(y16)); BASALT_GPU_CHECK_QUIET(cudaFree(work)); }
 };
 void run_old(const Inputs& in, Bufs& b, int64_t T) {
     ck(cudaMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "state");
     gdn_rec_wl_kernel<<<HK * GDN_WNCB, GDN_WC * 8>>>(b.state, in.hn, in.gate, in.beta, b.y, T);
+    BASALT_GPU_CHECK_LAUNCH();
     gdn_out_norm_kernel<<<dim3((unsigned) T, HV), S>>>(in.z, in.gamma, EPS, b.y, b.y16);
+    BASALT_GPU_CHECK_LAUNCH();
 }
 void run_new(const Inputs& in, Bufs& b, int64_t T) {
     ck(cudaMemcpy(b.state, in.state0, (size_t) S * HV * S * 4, cudaMemcpyDeviceToDevice), "state");
@@ -443,20 +455,24 @@ void bench(int64_t T) {
             const int v = (i + j) % 2;
             if (v == 0) ck(cudaMemcpy(in.hn, in.h, (size_t) T * C * 4, cudaMemcpyDeviceToDevice), "copy");
             ck(cudaMemcpy(b.hist, in.hist0, (size_t) C * 3 * 4, cudaMemcpyDeviceToDevice), "history");
-            cudaEventRecord(e0);
+            BASALT_GPU_CHECK(cudaEventRecord(e0));
             if (v == 0) {   // the old path: the conv, the norm pass, the recurrence, the output norm
                 gdn_conv_ref_kernel<<<C / 128, 128>>>(b.hist, in.qkv, in.conv_w, in.h, T);
+                BASALT_GPU_CHECK_LAUNCH();
                 gdn_l2_kernel<<<dim3(2 * HK, (unsigned) T), S>>>(in.hn, EPS);
+                BASALT_GPU_CHECK_LAUNCH();
                 gdn_rec_wl_kernel<<<HK * GDN_WNCB, GDN_WC * 8>>>(b.state, in.hn, in.gate, in.beta, b.y, T);
+                BASALT_GPU_CHECK_LAUNCH();
                 gdn_out_norm_kernel<<<dim3((unsigned) T, HV), S>>>(in.z, in.gamma, EPS, b.y, b.y16);
+                BASALT_GPU_CHECK_LAUNCH();
             } else {
                 basalt::kernels::gdn_recurrence(b.state, b.hist, in.qkv, in.conv_w, in.gate, in.beta, in.z, in.gamma, EPS,
                                                 b.work, b.yb, b.y16, T, nullptr);
             }
-            cudaEventRecord(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1));
             ck(cudaEventSynchronize(e1), "timed");
             float ms = 0.0f;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             if (i >= warm) tm[v].push_back(ms);
         }
     const float r0 = median(tm[0]), r1 = median(tm[1]);
@@ -465,8 +481,8 @@ void bench(int64_t T) {
     std::printf("  T = %6lld one layer: old (l2 + recurrence + norm) %7.2f ms, new (prepare + chunks + norm) %7.2f ms  "
                 "%.2fx; x36 layers: %.0f -> %.0f ms (%.1f TFLOP/s on the state products)\n",
                 (long long) T, r0, r1, r0 / r1, 36 * r0, 36 * r1, tf / (r1 * 1e-3));
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 }  // namespace

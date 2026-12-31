@@ -12,6 +12,7 @@
 // --bench: the list copy of a full snapshot (32 ranges of the indexer's rows) against one copy call per range, in
 // microseconds.
 #include <cuda_runtime.h>
+#include "basalt/gpu/check.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -92,22 +93,22 @@ bool test_list(bool bench) {
         }
         auto time_it = [&](auto&& fn) {
             for (int w = 0; w < 20; ++w) fn();
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             const auto t0 = std::chrono::steady_clock::now();
             for (int r = 0; r < 200; ++r) fn();
-            cudaDeviceSynchronize();
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
             return us_since(t0) / 200.0;
         };
         const double one = time_it([&] { word_copy_list(list, nullptr); });
         const double many = time_it([&] {
             for (int i = 0; i < list.n; ++i)
-                cudaMemcpyAsync(list.e[i].dst, list.e[i].src, (size_t) list.e[i].n * 4, cudaMemcpyDeviceToDevice, nullptr);
+                BASALT_GPU_CHECK(cudaMemcpyAsync(list.e[i].dst, list.e[i].src, (size_t) list.e[i].n * 4, cudaMemcpyDeviceToDevice, nullptr));
         });
         std::printf("bench: %d ranges of %d words: one launch %.1f us, one copy per range %.1f us\n", list.n, kRowWords, one,
                     many);
     }
-    cudaFree(d_src);
-    cudaFree(d_dst);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_src));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_dst));
     return true;
 }
 
@@ -152,11 +153,11 @@ bool test_signal() {
     }
     std::printf("signal_flag: %d rounds (gated stream writes %d words to host memory, then raises the flag): %s\n", rounds,
                 kRowWords, bad == 0 ? "ORDERED" : "FAILED");
-    cudaStreamDestroy(s);
-    cudaFreeHost(h_flag);
-    cudaFreeHost(h_gate);
-    cudaFreeHost(h_data);
-    cudaFree(d_src);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_flag));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_gate));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_data));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_src));
     return bad == 0;
 }
 

@@ -2,6 +2,7 @@
 // on random Q4_0, NVFP4, INT8 and FP16 pools through a permuted page table with masked pages.
 //   qsa_dec_attn_parity [iters]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
@@ -260,44 +261,44 @@ int main(int argc, char** argv) {
         }
         if (bench) {
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
             double bytes = 0;
             for (int i = 0; i < n_q; ++i)
                 bytes += (double) w[i] * H * (mode == 1 ? (2.0 * D + 2.0 * (D / 64) * 2) :
                          (mode == 5 || mode == 6) ? 2.0 * k::kv_q4_bytes_per_head(D) : 4.0 * D) + 4.0 * w[i];
             float ms_ref = 0, ms_new = 0;
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, st);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                 for (int it = 0; it < iters; ++it) {
                     k::qsa_decode_attn_batch(q, a, ids, steps, cap, s, scr_ref, out_ref, n_q, st);
                     k::native_qsa_gate_apply(out_ref, qfull, gated_ref, NH * n_q, D, st);
                 }
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms_ref, e0, e1);
-                cudaEventRecord(e0, st);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_ref, e0, e1));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                 for (int it = 0; it < iters; ++it)
                     k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_new, n_q, st, qfull, gated_new);
-                cudaEventRecord(e1, st);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms_new, e0, e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_new, e0, e1));
             }
             float ms_fm = 0;
-            cudaEventRecord(e0, st);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, st));
             for (int it = 0; it < iters; ++it)
                 k::qsa_dec_attn(q, a, ids, steps, cap, s, scr_new, out_fm, n_q, st, qfull, gated_fm, xq_fm);
-            cudaEventRecord(e1, st);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms_fm, e0, e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms_fm, e0, e1));
             std::printf("   bench: with the q8_1 rows %7.2f us\n", 1e3 * ms_fm / iters);
             const double ur = 1e3 * ms_ref / iters, un = 1e3 * ms_new / iters;
             std::printf("   bench: ref (attn+merge+gate) %7.2f us %6.1f GB/s | new %7.2f us %6.1f GB/s | %.2fx\n", ur,
                         bytes / ur / 1e3, un, bytes / un / 1e3, ur / un);
         }
-        cudaFree(ids);
-        cudaFree(scr_ref);
-        cudaFree(scr_new);
+        BASALT_GPU_CHECK_QUIET(cudaFree(ids));
+        BASALT_GPU_CHECK_QUIET(cudaFree(scr_ref));
+        BASALT_GPU_CHECK_QUIET(cudaFree(scr_new));
     };
     const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, s);
     for (int mode = 1; mode >= 0; --mode) {
@@ -333,11 +334,11 @@ int main(int argc, char** argv) {
         std::vector<int32_t> hid(cap);
         const k::QsaAttnPools a = pools_of(1);
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         char* flush = nullptr;
         const size_t fn = 256u << 20;
-        cudaMalloc(&flush, fn);
+        BASALT_GPU_CHECK(cudaMalloc(&flush, fn));
         for (int masked = 0; masked < 2; ++masked)
             for (const int w : {32768, 20000, 1250, 257, 64, 63, 1}) {
                 std::vector<int32_t> tb = table;
@@ -430,26 +431,26 @@ int main(int argc, char** argv) {
                                 k::native_qsa_gate_apply(out_ref, qfull, gated_ref, NH, D, st);
                             }
                         };
-                        if (!cold) cudaEventRecord(e0, st);
+                        if (!cold) BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                         for (int it = 0; it < it_n; ++it) {
                             if (cold) {
-                                cudaMemsetAsync(flush, it, fn, st);
-                                cudaEventRecord(e0, st);
+                                BASALT_GPU_CHECK(cudaMemsetAsync(flush, it, fn, st));
+                                BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                             }
                             call();
                             if (cold) {
-                                cudaEventRecord(e1, st);
-                                cudaEventSynchronize(e1);
+                                BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                                 float ms = 0;
-                                cudaEventElapsedTime(&ms, e0, e1);
+                                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                                 tot += ms;
                             }
                         }
                         if (!cold) {
-                            cudaEventRecord(e1, st);
-                            cudaEventSynchronize(e1);
+                            BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                             float ms = 0;
-                            cudaEventElapsedTime(&ms, e0, e1);
+                            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                             tot = ms;
                         }
                         std::printf("   bench draft window %5d, %-18s %s: %7.2f us/call\n", w, on ? "tensor cores" : "reference kernel",
@@ -458,7 +459,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        cudaFree(flush);
+        BASALT_GPU_CHECK_QUIET(cudaFree(flush));
     }
     {   // microbench: the verify window at long context - 3 rows each selecting cap cells as random 4-cell blocks out of
         // the pools (a block's rows are contiguous), the pools' lines evicted before every call
@@ -482,20 +483,20 @@ int main(int argc, char** argv) {
         const size_t fn = 256u << 20;
         char* flush = dalloc<char>(fn);
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (int mode = 1; mode >= 0; --mode) {
             const k::QsaAttnPools a = pools_of(mode);
             for (int cold = 0; cold < 2; ++cold) {
                 double tot = 0;
                 for (int it = 0; it < iters; ++it) {
-                    if (cold) cudaMemsetAsync(flush, it, fn, st);
-                    cudaEventRecord(e0, st);
+                    if (cold) BASALT_GPU_CHECK(cudaMemsetAsync(flush, it, fn, st));
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, st));
                     k::qsa_dec_attn(q, a, ids, steps, cap, s, scr, out_new, n_q, st, qfull, gated_new, xq_fm);
-                    cudaEventRecord(e1, st);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     tot += ms;
                 }
                 std::printf("   bench verify window 3 x %d cells in blocks, mode %d, pools %-6s: %7.2f us/call (chunk + merge)\n", cap,

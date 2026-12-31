@@ -9,6 +9,7 @@
 //   3. kv_gather_q4_step with fp4: the unpacked FP16 rows equal the double-precision decode of the stored block
 //      bit for bit, and stay within the E2M1 quantization bound of the values that went in.
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
@@ -334,38 +335,38 @@ int main() {
     // microbench: the append and the gather, us per call and GB/s over the bytes each moves
     {
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         const int iters = 2000;
         float ms = 0.0f;
-        cudaEventRecord(e0, nullptr);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, nullptr));
         for (int it = 0; it < iters; ++it)
             k::kv_append_q4_step(d_k4, d_v4, d_table, d_step, d_kcur, d_vcur, s, nullptr, &host, true);
-        cudaEventRecord(e1, nullptr);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms, e0, e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, nullptr));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
         const double append_bytes = 2.0 * row_floats * sizeof(float) + 2.0 * H * bytes_per_head;
         std::printf("  append: %6.2f us/call, %.1f GB/s (read the row, write K and V)\n", 1e3 * ms / iters,
                     append_bytes / (1e6 * ms / iters));
-        cudaEventRecord(e0, nullptr);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, nullptr));
         for (int it = 0; it < iters; ++it)
             k::kv_gather_q4_step(d_k4, d_v4, d_table, d_ids, d_step, max_ids, s, d_k_scratch, d_v_scratch, nullptr, true);
-        cudaEventRecord(e1, nullptr);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms, e0, e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, nullptr));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
         const double gather_bytes = 2.0 * max_ids * H * (bytes_per_head + D * sizeof(uint16_t));
         std::printf("  gather: %6.2f us/call, %.1f GB/s over %d cells\n", 1e3 * ms / iters,
                     gather_bytes / (1e6 * ms / iters), max_ids);
     }
 
-    cudaFree(d_table);
-    cudaFree(d_k4); cudaFree(d_v4); cudaFree(d_hk4); cudaFree(d_hv4);
-    cudaFree(d_kcur); cudaFree(d_vcur); cudaFree(d_step);
-    cudaFree(d_K); cudaFree(d_V);
-    cudaFree(d_k4b); cudaFree(d_v4b); cudaFree(d_k4s); cudaFree(d_v4s);
-    cudaFree(d_hk4b); cudaFree(d_hv4b); cudaFree(d_hk4s); cudaFree(d_hv4s);
-    cudaFree(d_stage_k); cudaFree(d_stage_v);
-    cudaFree(d_ids); cudaFree(d_k_scratch); cudaFree(d_v_scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_table));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_k4)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v4)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hk4)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hv4));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kcur)); BASALT_GPU_CHECK_QUIET(cudaFree(d_vcur)); BASALT_GPU_CHECK_QUIET(cudaFree(d_step));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_K)); BASALT_GPU_CHECK_QUIET(cudaFree(d_V));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_k4b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v4b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_k4s)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v4s));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_hk4b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hv4b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hk4s)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hv4s));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_stage_k)); BASALT_GPU_CHECK_QUIET(cudaFree(d_stage_v));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_ids)); BASALT_GPU_CHECK_QUIET(cudaFree(d_k_scratch)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v_scratch));
 
     if (g_fail == 0) {
         std::printf("=== kv_nvfp4_parity: ALL TESTS PASSED SUCCESSFULLY! ===\n");

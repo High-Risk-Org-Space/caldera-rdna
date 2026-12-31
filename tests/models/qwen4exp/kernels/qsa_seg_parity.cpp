@@ -6,6 +6,7 @@
 // solo parity per slot) and a microbench line per kernel (one segment call vs one call per segment).
 //   qsa_seg_parity [iters]
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
@@ -561,17 +562,17 @@ int main(int argc, char** argv) {
         stage(w, pos0, false);
         const k::QsaSegTable t = seg_table(w, 0);
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         auto time = [&](auto&& fn) {
             fn();
             ck(cudaStreamSynchronize(cs), "warm");
-            cudaEventRecord(e0, cs);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, cs));
             for (int it = 0; it < iters; ++it) fn();
-            cudaEventRecord(e1, cs);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, cs));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float ms;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             return 1e3 * ms / iters;
         };
         const double kv_s = time([&] { for (int j = 0; j < nseg; ++j) solo_kv(w, j, 0, 1); });

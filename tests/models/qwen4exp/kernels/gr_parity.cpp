@@ -19,6 +19,7 @@
 //   6. `gr_write`'s `2*sigmoid`, which centres the gate on 1 so a ZERO injection is a plain residual add.
 //      Asserted as a property, not as a value, because that is what the source comment claims.
 #include "basalt/models/qwen4exp/kernels/gr.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 
 #include <basalt/gpu/runtime.hpp>
@@ -247,8 +248,8 @@ int scalar_activation_contract() {
         }
     }
     check(cudaStreamDestroy(stream), "scalar stream destroy");
-    cudaFree(d_R); cudaFree(d_norm); cudaFree(d_mixed); cudaFree(d_inject);
-    cudaFree(d_weights); cudaFree(d_scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_R)); BASALT_GPU_CHECK_QUIET(cudaFree(d_norm)); BASALT_GPU_CHECK_QUIET(cudaFree(d_mixed)); BASALT_GPU_CHECK_QUIET(cudaFree(d_inject));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_weights)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scratch));
     return bad;
 }
 
@@ -560,7 +561,7 @@ int main(int argc, char** argv) {
         std::printf("  %-40s %s (%.1f%% apart)\n", "weight orientation is observable",
                     visible ? "yes" : "*** NO ***", rel * 100);
         if (!visible) ++bad;
-        cudaFree(d_down_bad); cudaFree(d_up_bad); cudaFree(d_bad);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_down_bad)); BASALT_GPU_CHECK_QUIET(cudaFree(d_up_bad)); BASALT_GPU_CHECK_QUIET(cudaFree(d_bad));
     }
 
     // ---- the FINAL mixer passes w_inject = nullptr, and then nothing may be written
@@ -707,8 +708,8 @@ int main(int argc, char** argv) {
             if (!ok) ++bad;
         }
         bad += fused_multi_lds_parity(dN, dD, dU, dJ, eps);
-        cudaFree(rws_raw);
-        cudaFree(dR); cudaFree(dN); cudaFree(dD); cudaFree(dU); cudaFree(dJ); cudaFree(dM); cudaFree(dI);
+        BASALT_GPU_CHECK_QUIET(cudaFree(rws_raw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dR)); BASALT_GPU_CHECK_QUIET(cudaFree(dN)); BASALT_GPU_CHECK_QUIET(cudaFree(dD)); BASALT_GPU_CHECK_QUIET(cudaFree(dU)); BASALT_GPU_CHECK_QUIET(cudaFree(dJ)); BASALT_GPU_CHECK_QUIET(cudaFree(dM)); BASALT_GPU_CHECK_QUIET(cudaFree(dI));
     }
 
     bad += scalar_activation_contract();

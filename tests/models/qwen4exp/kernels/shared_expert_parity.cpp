@@ -14,6 +14,7 @@
 //      readings are a per-dimension elementwise gate and a per-expert gate.  The elementwise reading is
 //      checked the same way - it is computed and required to differ.
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
@@ -384,7 +385,7 @@ int main(int argc, char** argv) {
         const bool restored = std::memcmp(got.data(), replay.data(), got.size() * sizeof(float)) == 0;
         std::printf("  restored shared output: %s\n", restored ? "byte-identical" : "FAIL");
         if (!restored) ++bad;
-        cudaFree(d_witness);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_witness));
     }
 
     // ================= moe_combine: the two readings it exists to pin =================
@@ -457,7 +458,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s %s (%.2f%% apart - null shared really omits it)\n",
                     "a null `shared` is observable", differs ? "yes" : "*** NO ***", rel_no_shared * 100);
         if (!differs) ++bad;
-        cudaFree(d_p); cudaFree(d_w); cudaFree(d_s); cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_p)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_s)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 
     // the fused one-token native Q6_K path (two launches) against the multi-token chain's first token, bitwise: the
@@ -518,9 +519,9 @@ int main(int argc, char** argv) {
             std::printf("  n_embd %5d n_ff %5d: %d of %d outputs differ (mean |y| %.3g) %s\n", ne, nf, diff, ne,
                         mag / ne, ok ? "ok" : "*** FAIL ***");
             if (!ok) ++bad;
-            cudaStreamDestroy(st);
-            cudaFree(d_wg); cudaFree(d_wu); cudaFree(d_wd); cudaFree(d_q); cudaFree(d_x); cudaFree(d_gi);
-            cudaFree(d_gate); cudaFree(d_up); cudaFree(d_g); cudaFree(d_o1); cudaFree(d_o2);
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_wg)); BASALT_GPU_CHECK_QUIET(cudaFree(d_wu)); BASALT_GPU_CHECK_QUIET(cudaFree(d_wd)); BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_gi));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_gate)); BASALT_GPU_CHECK_QUIET(cudaFree(d_up)); BASALT_GPU_CHECK_QUIET(cudaFree(d_g)); BASALT_GPU_CHECK_QUIET(cudaFree(d_o1)); BASALT_GPU_CHECK_QUIET(cudaFree(d_o2));
         }
     }
 

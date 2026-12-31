@@ -5,6 +5,7 @@
 //
 //     build/hc_fp8_mix_parity
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <basalt/gpu/runtime.hpp>
 
@@ -22,8 +23,8 @@ constexpr int H = 2048, S = 4, KT = H * S, R = 256, TM = 8, CK = 3;
 template <class V>
 V* upload(const std::vector<V>& v) {
     V* d = nullptr;
-    cudaMalloc(&d, v.size() * sizeof(V));
-    cudaMemcpy(d, v.data(), v.size() * sizeof(V), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d, v.size() * sizeof(V)));
+    BASALT_GPU_CHECK(cudaMemcpy(d, v.data(), v.size() * sizeof(V), cudaMemcpyHostToDevice));
     return d;
 }
 
@@ -62,8 +63,8 @@ int main() {
     uint16_t *d_ds = upload(ds), *d_us = upload(us);
     // the registry keys copies by the BF16 matrices' addresses: two distinct tokens
     uint16_t *w_down = nullptr, *w_up = nullptr;
-    cudaMalloc(&w_down, 256);
-    cudaMalloc(&w_up, 256);
+    BASALT_GPU_CHECK(cudaMalloc(&w_down, 256));
+    BASALT_GPU_CHECK(cudaMalloc(&w_up, 256));
     K::hc_fp8_mix_register(w_down, d_dc, d_ds);
     K::hc_fp8_mix_register(w_up, d_uc, d_us);
     std::vector<uint16_t> wi((size_t) S * KT);
@@ -77,9 +78,9 @@ int main() {
           *d_inj = upload(inj), *d_gain = upload(gain);
     uint16_t* d_wi = upload(wi);
     float *d_Ro = nullptr, *d_mixed = nullptr, *d_io = nullptr;
-    cudaMalloc(&d_Ro, (size_t) TM * KT * 4);
-    cudaMalloc(&d_mixed, (size_t) TM * H * 4);
-    cudaMalloc(&d_io, (size_t) TM * S * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&d_Ro, (size_t) TM * KT * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_mixed, (size_t) TM * H * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_io, (size_t) TM * S * 4));
 
     auto run = [&](int T, int mode, bool inject) {
         K::HcFusedArgs a;
@@ -100,21 +101,21 @@ int main() {
         a.w_inject = inject ? d_wi : nullptr;
         a.inject_out = inject ? d_io : nullptr;
         a.mixed = d_mixed;
-        cudaMemset(d_Ro, 0, (size_t) TM * KT * 4);
-        cudaMemset(d_mixed, 0, (size_t) TM * H * 4);
-        cudaMemset(d_io, 0, (size_t) TM * S * 4);
+        BASALT_GPU_CHECK(cudaMemset(d_Ro, 0, (size_t) TM * KT * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_mixed, 0, (size_t) TM * H * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_io, 0, (size_t) TM * S * 4));
         if (!K::hc_fp8_mix_read(a, nullptr)) {
             std::printf("hc_fp8_mix_parity: no copy\n");
             std::exit(1);
         }
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         Out o;
         o.r.resize((size_t) TM * KT);
         o.mixed.resize((size_t) TM * H);
         o.inj.resize((size_t) TM * S);
-        cudaMemcpy(o.r.data(), d_Ro, o.r.size() * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(o.mixed.data(), d_mixed, o.mixed.size() * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(o.inj.data(), d_io, o.inj.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(o.r.data(), d_Ro, o.r.size() * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(o.mixed.data(), d_mixed, o.mixed.size() * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(o.inj.data(), d_io, o.inj.size() * 4, cudaMemcpyDeviceToHost));
         return o;
     };
     uint64_t sum = 1469598103934665603ull;

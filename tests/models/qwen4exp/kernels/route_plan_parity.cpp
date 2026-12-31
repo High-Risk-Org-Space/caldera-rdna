@@ -6,6 +6,7 @@
 // random slot (and one window in five with an expert missing): the ids, the weights, the plan and the error word must
 // equal the two-launch path's bit for bit.
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -23,7 +24,7 @@ using namespace basalt::kernels;
 int main() {
     int nd = 0;
     if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
-        cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         std::printf("route_plan_parity: no CUDA device, skipped\n");
         return 77;
     }
@@ -32,20 +33,20 @@ int main() {
     const size_t plan_words = (size_t) (((4 + (capx + 1) + 2 * capx) + 1) & ~1ll) + 4 * capx + 8;
     std::mt19937 rng(20261204);
     cudaStream_t s;
-    cudaStreamCreate(&s);
+    BASALT_GPU_CHECK(cudaStreamCreate(&s));
     float *d_l, *d_w0, *d_w1;
     int32_t *d_i0, *d_i1, *d_p0, *d_p1, *d_res;
     uint32_t *d_e0, *d_e1;
-    cudaMalloc(&d_l, MAXT * MAXE * 4);
-    cudaMalloc(&d_w0, MAXT * MAXK * 4);
-    cudaMalloc(&d_w1, MAXT * MAXK * 4);
-    cudaMalloc(&d_i0, MAXT * MAXK * 4);
-    cudaMalloc(&d_i1, MAXT * MAXK * 4);
-    cudaMalloc(&d_p0, plan_words * 4);
-    cudaMalloc(&d_p1, plan_words * 4);
-    cudaMalloc(&d_res, MAXE * 4);
-    cudaMalloc(&d_e0, 4);
-    cudaMalloc(&d_e1, 4);
+    BASALT_GPU_CHECK(cudaMalloc(&d_l, MAXT * MAXE * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_w0, MAXT * MAXK * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_w1, MAXT * MAXK * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_i0, MAXT * MAXK * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_i1, MAXT * MAXK * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_p0, plan_words * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_p1, plan_words * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_res, MAXE * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_e0, 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_e1, 4));
     const uint8_t* base = (const uint8_t*) (uintptr_t) 0x10000000ull;
     long bad = 0, windows = 0;
     for (int it = 0; it < 2000; ++it) {
@@ -61,12 +62,12 @@ int main() {
         std::iota(res.begin(), res.end(), 0);
         std::shuffle(res.begin(), res.end(), rng);
         if (it % 5 == 0) res[rng() % NE] = -1;
-        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice);
-        cudaMemset(d_p0, 0x5a, plan_words * 4);
-        cudaMemset(d_p1, 0x5a, plan_words * 4);
-        cudaMemset(d_e0, 0, 4);
-        cudaMemset(d_e1, 0, 4);
+        BASALT_GPU_CHECK(cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemset(d_p0, 0x5a, plan_words * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_p1, 0x5a, plan_words * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_e0, 0, 4));
+        BASALT_GPU_CHECK(cudaMemset(d_e1, 0, 4));
         native_router_multi(d_l, d_i0, d_w0, nt, NE, K, s, true);
         resident_plan(d_i0, nt * K, K, d_res, NE, base, nullptr, 4096, d_p0, capx, nullptr, 0, s, d_e0);
         ResidentPlanArgs pa;
@@ -77,14 +78,14 @@ int main() {
         std::vector<int32_t> i0(nt * K), i1(nt * K), p0(plan_words), p1(plan_words);
         std::vector<float> w0(nt * K), w1(nt * K);
         uint32_t e0 = 0, e1 = 0;
-        cudaMemcpy(i0.data(), d_i0, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(i1.data(), d_i1, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(w0.data(), d_w0, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(w1.data(), d_w1, nt * K * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(p0.data(), d_p0, plan_words * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(p1.data(), d_p1, plan_words * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(&e0, d_e0, 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(&e1, d_e1, 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(i0.data(), d_i0, nt * K * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(i1.data(), d_i1, nt * K * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(w0.data(), d_w0, nt * K * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(w1.data(), d_w1, nt * K * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(p0.data(), d_p0, plan_words * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(p1.data(), d_p1, plan_words * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(&e0, d_e0, 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(&e1, d_e1, 4, cudaMemcpyDeviceToHost));
         ++windows;
         bad += i0 != i1 || std::memcmp(w0.data(), w1.data(), w0.size() * 4) != 0 || p0 != p1 || e0 != e1;
     }

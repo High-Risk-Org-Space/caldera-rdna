@@ -3,6 +3,7 @@
 // window reaches; the widest windows' time per launch is printed.
 //   mmvf_multi_parity [iters]
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -76,23 +77,23 @@ int main(int argc, char** argv) {
                         dp += std::memcmp(&g1[(size_t) t * n1], &ref[(size_t) t * n_out + n0], (size_t) n1 * 4) != 0;
                     }
                     if (dp) { std::printf("pair n_in %d n_out %d n_tok %d: %zu rows differ\n", n_in, n_out, n_tok, dp); ++bad; }
-                    cudaFree(y0); cudaFree(y1);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(y0)); BASALT_GPU_CHECK_QUIET(cudaFree(y1));
                 }
             }
             if (n_in == 2048 && (n_out == 128 || n_out == 512)) {
                 cudaEvent_t a, b;
-                cudaEventCreate(&a); cudaEventCreate(&b);
+                BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
                 for (const int n_tok : {64, 240}) {
-                    cudaEventRecord(a);
+                    BASALT_GPU_CHECK(cudaEventRecord(a));
                     for (int i = 0; i < iters; ++i) k::bf16_gemv_fp32_mmvf_multi(dx, n_in, dw, dy, n_out, n_in, n_out, n_tok, nullptr);
-                    cudaEventRecord(b);
-                    cudaEventSynchronize(b);
+                    BASALT_GPU_CHECK(cudaEventRecord(b));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(b));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, a, b);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
                     std::printf("multi n_in %d n_out %d n_tok %d: %.1f us\n", n_in, n_out, n_tok, 1000.0 * ms / iters);
                 }
             }
-            cudaFree(dw); cudaFree(dx); cudaFree(dy); cudaFree(dref);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy)); BASALT_GPU_CHECK_QUIET(cudaFree(dref));
         }
     }
     std::printf(bad ? "FAILED\n" : "PASSED\n");

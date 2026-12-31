@@ -4,7 +4,7 @@ Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25412 function definitions in 2071 source
 files; 37064 call edges resolved to a single definition,
-52036 ambiguous, 56411 external or
+52036 ambiguous, 56537 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8015 are test functions.
 
@@ -29,7 +29,7 @@ can appear twice.
 | `engine/kernels` | 2267 | 127 | 1560 | 5419 | 0 |
 | `tools/convert` | 1459 | 76 | 1552 | 6231 | 750 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
-| `tests/models` | 1148 | 150 | 55 | 3745 | 1148 |
+| `tests/models` | 1148 | 150 | 55 | 3871 | 1148 |
 | `engine/core` | 1114 | 81 | 1020 | 983 | 0 |
 | `engine/program` | 961 | 73 | 1550 | 1312 | 1 |
 | `engine/models/deepseek41` | 957 | 66 | 1204 | 1795 | 167 |
@@ -134,17 +134,17 @@ the engine layout.
 |---|---|---|
 | `make_handler` | `serve/handler.py:305` | 1641 |
 | `moe_fp4_run_wmma_128_kernel` | `src/prefill/moe_fp4.cu:2743` | 1538 |
-| `main` | `tests/models/qwen4exp/kernels/dec_moe_parity.cpp:585` | 1499 |
+| `main` | `tests/models/qwen4exp/kernels/dec_moe_parity.cpp:586` | 1499 |
 | `test_all` | `tests/program/grammar_llama_schema_test.cpp:70` | 1477 |
-| `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:370` | 1250 |
+| `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:371` | 1250 |
 | `run_conversation_cache_test` | `tests/core/conversation_cache_test.cpp:44` | 1233 |
 | `run_grammar_guard_test` | `tests/program/grammar_guard_test.cpp:113` | 1218 |
 | `main` | `src/program/bench_main.cpp:962` | 1106 |
 | `main` | `tests/kernels/sampler_parity.cpp:1249` | 1083 |
 | `main` | `tests/kernels/gqa_attn_parity.cpp:181` | 1075 |
-| `main` | `tests/models/qwen4exp/kernels/ple_parity.cpp:234` | 933 |
+| `main` | `tests/models/qwen4exp/kernels/ple_parity.cpp:235` | 933 |
 | `main` | `src/models/deepseek41/dspark_parity.cpp:97` | 924 |
-| `main` | `tests/models/qwen4exp/kernels/hc_fused_parity.cpp:49` | 922 |
+| `main` | `tests/models/qwen4exp/kernels/hc_fused_parity.cpp:50` | 922 |
 | `main` | `tests/kernels/gqa_window_parity.cpp:143` | 831 |
 | `main` | `tests/core/expert_tier_test.cpp:90` | 819 |
 | `main` | `tests/kernels/cpu/iq_avx2_test.cpp:496` | 819 |
@@ -168,15 +168,15 @@ the engine layout.
 | `PooledKv::back` | `src/core/pooled_kv.cpp:116` | 231 | 12 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 | 3 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 203 | 0 |
-| `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:370` | 0 | 191 |
+| `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:371` | 0 | 193 |
 | `basalt::log::warn` | `include/basalt/log.hpp:91` | 182 | 3 |
 | `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 180 | 0 |
 | `basalt::core::device_copy` | `include/basalt/core/device_copy.hpp:42` | 156 | 3 |
 | `main` | `tests/kernels/gqa_attn_parity.cpp:181` | 0 | 152 |
 | `main` | `src/program/bench_main.cpp:962` | 0 | 150 |
-| `main` | `tests/models/qwen4exp/kernels/dec_moe_parity.cpp:585` | 0 | 145 |
+| `main` | `tests/models/qwen4exp/kernels/dec_moe_parity.cpp:586` | 0 | 147 |
+| `main` | `tests/models/qwen4exp/kernels/hc_fused_parity.cpp:50` | 0 | 145 |
 | `basalt::models::qwen4exp::serve::grid` | `src/models/qwen4exp/serve/engine.hpp:354` | 144 | 0 |
-| `main` | `tests/models/qwen4exp/kernels/hc_fused_parity.cpp:49` | 0 | 143 |
 
 ## Most called
 
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56411) are dominated by
+External/unresolved edges (56537) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

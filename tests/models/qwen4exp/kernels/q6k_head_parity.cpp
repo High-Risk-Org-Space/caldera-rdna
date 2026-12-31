@@ -5,6 +5,7 @@
 // time.
 //   q6k_head_parity [rows] [iters]
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -63,8 +64,8 @@ int main(int argc, char** argv) {
     k::native_quantize_q8_1(x, xq, n_in, MT, s);
     int fail = 0;
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     for (int nc = 1; nc <= MT; ++nc) {
         ck(cudaMemset(y0, 0xff, (size_t) MT * rows * 4), "m0");
         ck(cudaMemset(y1, 0xee, (size_t) MT * rows * 4), "m1");
@@ -78,16 +79,16 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < a.size(); ++i) bad += std::memcmp(&a[i], &b[i], 4) != 0;
         float ms[2] = {0, 0};
         for (int rep = 0; rep < 2; ++rep) {
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int it = 0; it < iters; ++it) k::native_mmvq(14, w, xq, y0, n_in, rows, nc, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms[0], e0, e1);
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[0], e0, e1));
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int it = 0; it < iters; ++it) k::q6k_head_mmvq(w, xq, y1, n_in, rows, nc, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&ms[1], e0, e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[1], e0, e1));
         }
         const double u0 = 1e3 * ms[0] / iters, u1 = 1e3 * ms[1] / iters;
         std::printf("ncols %d: %s (%zu of %zu differ) | native_mmvq %7.1f us %6.0f GB/s | q6k_head %7.1f us %6.0f GB/s | %.2fx\n",
@@ -128,19 +129,19 @@ int main(int argc, char** argv) {
             }
             float ms[2] = {0, 0};
             for (int rep = 0; rep < 2; ++rep) {
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int it = 0; it < iters; ++it) {
                     k::native_mmvq(14, w, xq, y0, n_in, rr, 1, s);
                     k::sample_greedy_top_prob(y0, 1, rr, nullptr, r_id, r_p, s);
                 }
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[0], e0, e1);
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[0], e0, e1));
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, nullptr, d_id, d_p, scratch, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
-                cudaEventElapsedTime(&ms[1], e0, e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[1], e0, e1));
             }
             std::printf("top1 rows %6d: head + top-prob %7.1f us | fused %7.1f us\n", rr, 1e3 * ms[0] / iters, 1e3 * ms[1] / iters);
         }
@@ -198,16 +199,16 @@ int main(int argc, char** argv) {
         }
         float t_map = 0, t_plain = 0;
         for (int rep = 0; rep < 2; ++rep) {
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, d_map, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_map, e0, e1);
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&t_map, e0, e1));
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int it = 0; it < iters; ++it) k::q6k_head_top1(w, xq, y1, n_in, rr, nullptr, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_plain, e0, e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&t_plain, e0, e1));
         }
         std::printf("top1 with holes, rows %d: %s (%d bad), probability max rel diff %.2e | with map %.1f us, without %.1f us\n",
                     rr, bad ? "FAIL" : "bitwise", bad, max_rel, 1e3 * t_map / iters, 1e3 * t_plain / iters);
@@ -335,24 +336,24 @@ int main(int argc, char** argv) {
             for (int it = 0; it < 40; ++it)
                 for (int v = 0; v < 3; ++v) {
                     ck(cudaMemsetAsync(flush, it, 512u << 20, s), "flush");
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     if (v == 0) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
                     else if (v == 1) k::q6k_head_top1(w2, xq1, y1, n_in, rr, d_map_i, d_id, d_p, escratch, s);
                     else {
                         k::native_mmvq(14, w2, xq1, y1, n_in, rr, 1, s);
                         k::sample_greedy_top_prob(y1, 1, rr, d_map_i, r_id, r_p, s);
                     }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     tot[v] += ms;
                 }
             t_px = tot[0] / 40;
             t_ex = tot[1] / 40;
             t_pl = tot[2] / 40;
         }
-        cudaFree(flush);
+        BASALT_GPU_CHECK_QUIET(cudaFree(flush));
         std::printf("proxy top1 rows %d: %d of %d picks differ from the exact argmax; probability rel diff max %.2e mean %.2e | "
                     "cold: two-stage %.1f us, fused exact %.1f us, head + top-prob %.1f us\n",
                     rr, miss, trials, max_p_rel, sum_p_rel / trials, 1e3 * t_px, 1e3 * t_ex, 1e3 * t_pl);
@@ -387,11 +388,11 @@ int main(int argc, char** argv) {
                 }
             }
             for (int i = 0; i < 5; ++i) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int i = 0; i < 100; ++i) k::q6k_proxy_top1(proxy, w2, xq1, rr, cap, d_map_i, d_id, d_p, scratch, s);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
-            cudaEventElapsedTime(&t_warm[kind], e0, e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&t_warm[kind], e0, e1));
         }
         std::printf("proxy top1 repeatability, more than 64 rows near the best: %d of 198 calls differ from the first; zero "
                     "input %s | warm: planted %.1f us, zero %.1f us, narrow %.1f us\n", rep_bad,
@@ -481,12 +482,12 @@ int main(int argc, char** argv) {
         };
         for (int v = 0; v < 3; ++v) {
             for (int i = 0; i < 5; ++i) one(v);
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int i = 0; i < iters; ++i) one(v);
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float ms;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             t_v[v] = 1e3f * ms / iters;
         }
         const double gb = (double) nsub * rb / 1e3;
@@ -497,7 +498,7 @@ int main(int argc, char** argv) {
                     gb / t_v[1], nb2, nsub - nb2, t_v[2], gb / t_v[2]);
         if (!pack_eq || top_bad || one_bad || multi_bad) fail = 1;
         for (void* p : {(void*) d_map, (void*) d_map2, wg, pa, pb, scratch, xqm, (void*) ya, (void*) yb, (void*) ids, (void*) pr})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     std::printf("%s\n", fail ? "q6k_head_parity: FAIL" : "q6k_head_parity: OK (bitwise)");
     return fail;

@@ -21,6 +21,7 @@
 // launches end without the word turning, the wait for it bounded).  With --bench: its throughput
 // against the commit kernel, the cost of a launch with nothing owed and the read-ahead's rate.
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -411,8 +412,8 @@ void contention(cudaStream_t s) {
 // the engine launches the finisher with one block per SM
 static int fin_blocks() {
     int dev = 0, sms = 0;
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     return sms;
 }
 static const int FIN_BLOCKS = fin_blocks();
@@ -457,7 +458,7 @@ void rig_begin(Rig& r, uint32_t e) {
     r.h_epoch[0] = (int32_t) e;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     gdn_commit_begin(r.ctl, r.d_epoch, r.d_begun, r.sc);
-    (void) cudaStreamQuery(r.sc);   // submit the launch now: the host polls mapped memory the kernel writes
+    BASALT_GPU_IGNORE(cudaStreamQuery(r.sc), "polling/flush probe; not-ready is an expected result, not a failure");   // submit the launch now: the host polls mapped memory the kernel writes
 }
 void rig_rest(Rig& r) {
     native_qsa_indexer_commit_layers(r.q.a, qsa_real_shapes(), RopeScaling{}, r.sc);
@@ -627,7 +628,7 @@ bool finisher_tests(cudaStream_t) {
         for (int k = 1; k <= N; ++k) {
             if (k > 1) CK(cudaStreamWaitEvent(r.sc, fin[k - 1], 0));
             gdn_commit_begin(r.ctl, d_ep_arr + k, d_begun_arr + k, r.sc);
-            (void) cudaStreamQuery(r.sc);   // submit the launch now: the host polls mapped memory the kernel writes
+            BASALT_GPU_IGNORE(cudaStreamQuery(r.sc), "polling/flush probe; not-ready is an expected result, not a failure");   // submit the launch now: the host polls mapped memory the kernel writes
             copy_indexed(r.ple_hist, r.ple_snap, HS, cm[k] + 1, HS, r.sc);
             gdn_commit_layers_dyn(rig_args(r, cm[k]), r.ctl, r.sc, 32);
             wait_begun(h_begun_arr + k, e0 + k);

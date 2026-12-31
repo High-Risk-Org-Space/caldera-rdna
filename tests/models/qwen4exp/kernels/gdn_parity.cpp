@@ -19,6 +19,7 @@
 // reference: (S, h_v, S) with j fastest instead of (S, S, h_v).  A layout mix-up is silent, so the state is
 // filled with a value that encodes its own coordinates.
 #include "basalt/models/qwen4exp/kernels/gdn.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <basalt/gpu/runtime.hpp>
 
@@ -218,7 +219,7 @@ int main(int argc, char** argv) {
         }
 
         // ephemeral state: unchanged when the state is untouched but beta=1 — the delta rule writing k*d
-        cudaFree(d_st); cudaFree(d_q); cudaFree(d_k); cudaFree(d_v); cudaFree(d_g); cudaFree(d_b); cudaFree(d_o);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_st)); BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_k)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v)); BASALT_GPU_CHECK_QUIET(cudaFree(d_g)); BASALT_GPU_CHECK_QUIET(cudaFree(d_b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_o));
     }
 
     // ================= 2. the conv =================
@@ -290,7 +291,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s rel %.3e\n", "conv state slide (mapped) vs reference", rel_cs);
         if (!(rel_out <= 1e-6)) { std::printf("    *** conv out ***\n"); ++bad; }
         if (!(rel_cs <= 1e-6)) { std::printf("    *** conv state ***\n"); ++bad; }
-        cudaFree(d_cs); cudaFree(d_x); cudaFree(d_w); cudaFree(d_o);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_cs)); BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_o));
     }
 
     // ================= 3. l2_norm =================
@@ -331,7 +332,7 @@ int main(int argc, char** argv) {
         const double rel = rel_l1(x_ref, got);
         std::printf("  %-42s rel %.3e\n", "l2_norm vs reference", rel);
         if (!(rel <= 1e-6)) ++bad;
-        cudaFree(d_x);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
     }
 
     // ================= 4. the closing norm =================
@@ -381,7 +382,7 @@ int main(int argc, char** argv) {
         std::printf("  %-42s %-4s (%.2f%% apart)\n", "sigmoid vs SiLU on the gate is observable",
                     rel_silu > 0.05 ? "yes" : "*** NO ***", rel_silu * 100);
         if (!(rel_silu > 0.05)) ++bad;
-        cudaFree(d_o); cudaFree(d_z); cudaFree(d_sn); cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_o)); BASALT_GPU_CHECK_QUIET(cudaFree(d_z)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sn)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 
     std::printf("\ngdn: %d failures\n", bad);

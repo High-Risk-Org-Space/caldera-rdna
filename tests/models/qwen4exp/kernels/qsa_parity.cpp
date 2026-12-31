@@ -47,6 +47,7 @@
 //     1e-3 for FP16 paths.  That difference is the FP16 CACHE's cost, not the kernel's, and it is kept
 //     separate so a kernel bug cannot hide inside it.
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 
 #include "basalt/kernels/f16_bits.hpp"
@@ -84,11 +85,11 @@ struct Dev {
     T* p = nullptr;
     Dev() = default;
     explicit Dev(size_t n) { alloc(n); }
-    ~Dev() { if (p) cudaFree(p); }
+    ~Dev() { if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     void alloc(size_t n) {
-        if (p) { cudaFree(p); p = nullptr; }
+        if (p) { BASALT_GPU_CHECK_QUIET(cudaFree(p)); p = nullptr; }
         if (n) check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
     }
     void put(const std::vector<T>& v) {
@@ -1255,19 +1256,19 @@ int main(int argc, char** argv) {
 
         auto timeit = [&](const std::string& name, int reps, const std::function<void()>& fn) {
             cudaEvent_t a, b;
-            cudaEventCreate(&a);
-            cudaEventCreate(&b);
+            BASALT_GPU_CHECK(cudaEventCreate(&a));
+            BASALT_GPU_CHECK(cudaEventCreate(&b));
             fn();
-            cudaDeviceSynchronize();
-            cudaEventRecord(a);
+            BASALT_GPU_CHECK(cudaDeviceSynchronize());
+            BASALT_GPU_CHECK(cudaEventRecord(a));
             for (int i = 0; i < reps; ++i) fn();
-            cudaEventRecord(b);
-            cudaEventSynchronize(b);
+            BASALT_GPU_CHECK(cudaEventRecord(b));
+            BASALT_GPU_CHECK(cudaEventSynchronize(b));
             float ms = 0;
-            cudaEventElapsedTime(&ms, a, b);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
             std::printf("  %-48s %8.1f us\n", name.c_str(), ms * 1000.0f / (float) reps);
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
         };
         const int reps = 20;
         timeit("qsa_index  (8193 pooled rows x 4 heads)", reps,

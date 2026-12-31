@@ -16,6 +16,7 @@
 //
 // The one-CTA references are qsa_block_topk_ref and the one-block greedy kernel (greedy_one_block).
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/kernels/sampler.hpp"
 
@@ -48,7 +49,7 @@ void greedy_one_block(const float* logits, int T, int nv, int* out, void* stream
     static int32_t* hist = nullptr;
     static int cap = 0;
     if (cap < T) {
-        if (hist != nullptr) cudaFree(hist);
+        if (hist != nullptr) BASALT_GPU_CHECK_QUIET(cudaFree(hist));
         std::vector<int32_t> h((size_t) T, -1);
         ck(cudaMalloc(&hist, (size_t) T * 4), "cudaMalloc");
         ck(cudaMemcpy(hist, h.data(), (size_t) T * 4, cudaMemcpyHostToDevice), "up");
@@ -65,7 +66,7 @@ template <typename T> struct Dev {
     T* p = nullptr;
     size_t n = 0;
     explicit Dev(size_t count) : n(count) { ck(cudaMalloc(&p, count * sizeof(T) + 64), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     void put(const std::vector<T>& h) {
         ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
         // a pageable cudaMemcpy can return before its DMA lands, and the graph replays and the timing
@@ -262,8 +263,8 @@ int run_graph_case(std::mt19937& rng) {
     const bool l2 = k::sample_greedy_cluster(d_l.p, nq, nv, a_new.p, cs);
     ck(cudaStreamEndCapture(cs, &g), "end capture");
     if (!l1 && !l2) {   // no cluster code here (a card or a build without cluster support): nothing to compare
-        if (g) cudaGraphDestroy(g);
-        cudaStreamDestroy(cs);
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
         return -1;
     }
     if (!l1 || !l2) { std::printf("FAIL graph: one cluster kernel did not run\n"); return 1; }
@@ -299,26 +300,26 @@ int run_graph_case(std::mt19937& rng) {
         std::printf("%s graph replay %d (ctx %lld): %lld ids, %lld tokens differ\n", d1 || d2 ? "FAIL" : "ok  ", rep,
                     (long long) ctx, (long long) d1, (long long) d2);
     }
-    cudaGraphExecDestroy(ge);
-    cudaGraphDestroy(g);
-    cudaStreamDestroy(cs);
+    BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge));
+    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
     return fails;
 }
 
 // back-to-back launches on `cs` (the engine's are too: one stream, inside a graph)
 template <typename F> float time_us(cudaStream_t cs, F&& f, int reps = 300) {
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
     for (int i = 0; i < 5; ++i) f();
-    cudaEventRecord(a, cs);
+    BASALT_GPU_CHECK(cudaEventRecord(a, cs));
     for (int i = 0; i < reps; ++i) f();
-    cudaEventRecord(b, cs);
+    BASALT_GPU_CHECK(cudaEventRecord(b, cs));
     ck(cudaEventSynchronize(b), "time");
     float ms = 0.f;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     return ms * 1000.f / (float) reps;
 }
 
@@ -371,7 +372,7 @@ int bench() {
                         t_old / t_new);
         }
     }
-    cudaStreamDestroy(cs);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
     return 0;
 }
 

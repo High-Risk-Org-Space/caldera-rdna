@@ -10,6 +10,7 @@
 //      decision rests on and it differs by weight type (about 0.6% on Q2_0 weights, about 0.15% on BF16 ones).
 //      A K-quant weight is a third case and it is the one the dense projections use.
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 
@@ -168,8 +169,8 @@ int ragged_rows(const Case& cs, long long n_out) {
                     kind == 0 ? "Q8_K" : "Q8_0", n_out, rel, touched, ok ? "ok" : "*** WRONG ***");
         if (!ok) ++bad;
     }
-    cudaFree(d_xf); cudaFree(d_xk); cudaFree(d_x0); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs);
-    cudaFree(d_y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_xf)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xk)); BASALT_GPU_CHECK_QUIET(cudaFree(d_x0)); BASALT_GPU_CHECK_QUIET(cudaFree(d_codes)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scales)); BASALT_GPU_CHECK_QUIET(cudaFree(d_offs));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     return bad;
 }
 
@@ -325,9 +326,9 @@ int main(int argc, char** argv) {
             std::printf("      %-24s %s (%.4f%% apart, tolerance 0.1%%)\n", "Q8_K vs fp16 activation",
                         visible ? "yes" : "*** NO ***", rel * 100);
             if (!visible) ++bad;
-            cudaFree(d_x16);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_x16));
         }
-        cudaFree(d_xf); cudaFree(d_xq); cudaFree(d_codes); cudaFree(d_scales); cudaFree(d_offs); cudaFree(d_y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_xf)); BASALT_GPU_CHECK_QUIET(cudaFree(d_xq)); BASALT_GPU_CHECK_QUIET(cudaFree(d_codes)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scales)); BASALT_GPU_CHECK_QUIET(cudaFree(d_offs)); BASALT_GPU_CHECK_QUIET(cudaFree(d_y));
     }
 
     // ---- 4. output widths that are NOT a multiple of the eight rows per block

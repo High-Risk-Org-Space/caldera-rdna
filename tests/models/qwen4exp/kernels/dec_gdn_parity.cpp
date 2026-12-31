@@ -19,6 +19,7 @@
 // --bench: the reference and the three modes timed as CUDA graphs over enough layers' distinct weights that the L2
 // holds none of them, per stage and whole, in microseconds per layer and GB/s over the bytes each must move.
 #include "basalt/kernels/gdn_window.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -853,7 +854,7 @@ bool parity_ple_hist(cudaStream_t s) {
             if (rows[(size_t) t].n_keep > 0)
                 for (int64_t i = 0; i < n; ++i) want[(size_t) rows[(size_t) t].slot * n + i] = hw[(size_t) t * n + i];
         if (after != want) ok = false;
-        cudaFree(d_hist); cudaFree(d_work); cudaFree(d_tab); cudaFree(d_rows);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_hist)); BASALT_GPU_CHECK_QUIET(cudaFree(d_work)); BASALT_GPU_CHECK_QUIET(cudaFree(d_tab)); BASALT_GPU_CHECK_QUIET(cudaFree(d_rows));
     }
     std::printf("ple_hist gather/scatter: %s\n", ok ? "ok" : "MISMATCH");
     return ok;

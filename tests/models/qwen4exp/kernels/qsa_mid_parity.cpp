@@ -10,6 +10,7 @@
 // --bench: dense_tc, the query half and the gate half on the launcher's grids, per T, timed as CUDA graphs over enough
 // weight copies that the L2 holds none.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -84,7 +85,7 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
     ck(cudaStreamSynchronize(s), "quantize");
     if (!k::qsa_qproj_half_supported(c.type, dw, NIN, NOUT)) {
         std::printf("%-7s not taken by the halves (dense_tc does not tile this shape)\n", c.name);
-        cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yh);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(yref)); BASALT_GPU_CHECK_QUIET(cudaFree(yh));
         return 0;
     }
     // the double reference: dequantized rows times the q8_1 columns' values
@@ -156,8 +157,8 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
     if (bench) {
         // copies of the weights past the L2, one per launch in turn
         int dev = 0, l2 = 0;
-        cudaGetDevice(&dev);
-        cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
+        BASALT_GPU_CHECK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev));
         const int ncopy = (int) std::max<std::size_t>(4, (std::size_t) 3 * (std::size_t) l2 / wbytes + 2);
         std::vector<void*> cw(ncopy);
         for (auto& p : cw) {
@@ -165,8 +166,8 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
             ck(cudaMemcpy(p, dw, wbytes, cudaMemcpyDeviceToDevice), "copy");
         }
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         const double gb = (double) wbytes / 2 / 1e9;
         for (int T = 1; T <= 4; ++T) {
             float ms[3] = {0, 0, 0};
@@ -183,21 +184,21 @@ int run_case(const Case& c, cudaStream_t s, bool bench) {
                 ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
                 ck(cudaGraphLaunch(ge, s), "warm");
                 ck(cudaStreamSynchronize(s), "warm");
-                cudaEventRecord(e0, s);
-                for (int rep = 0; rep < 5; ++rep) cudaGraphLaunch(ge, s);
-                cudaEventRecord(e1, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
+                for (int rep = 0; rep < 5; ++rep) BASALT_GPU_CHECK(cudaGraphLaunch(ge, s));
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
                 ck(cudaEventSynchronize(e1), "time");
-                cudaEventElapsedTime(&ms[arm], e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms[arm], e0, e1));
                 ms[arm] /= 5.0f * (float) ncopy;
-                cudaGraphExecDestroy(ge);
-                cudaGraphDestroy(g);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ge));
+                BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
             }
             std::printf("   bench %-7s T %d: dense_tc %6.2f us (%5.0f GB/s) | query half, block per SM %6.2f us (%5.0f GB/s) | gate half, its share %6.2f us (%5.0f GB/s)\n",
                         c.name, T, 1e3 * ms[0], 2 * gb / ms[0] * 1e3, 1e3 * ms[1], gb / ms[1] * 1e3, 1e3 * ms[2], gb / ms[2] * 1e3);
         }
-        for (auto p : cw) cudaFree(p);
+        for (auto p : cw) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yh);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(yref)); BASALT_GPU_CHECK_QUIET(cudaFree(yh));
     return fails;
 }
 
@@ -211,7 +212,7 @@ int main(int argc, char** argv) {
         return 77;
     }
     cudaDeviceProp pr;
-    cudaGetDeviceProperties(&pr, 0);
+    BASALT_GPU_CHECK(cudaGetDeviceProperties(&pr, 0));
     if (pr.major < 9) {
         std::printf("qsa_mid_parity: needs compute capability 9.0+\n");
         return 77;

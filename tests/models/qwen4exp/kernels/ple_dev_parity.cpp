@@ -1,6 +1,7 @@
 // ple_dev_parity PACK [N]: the device PLE gather (ple_dev.hpp) against PleTable::gather_batch, bit for bit, for N
 // random windows of 1 to 8 tokens - predecessors absent, EOS in the history and out-of-vocabulary ids included.
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/model_file.hpp"
 
@@ -35,9 +36,9 @@ int main(int argc, char** argv) {
     const int hd = table.head_dim(), W = PLE_N_HEADS * hd, MT = 8;
     int32_t *tok = nullptr, *prev = nullptr;
     float* out = nullptr;
-    cudaMalloc((void**) &tok, MT * 4);
-    cudaMallocHost((void**) &prev, 64);
-    cudaMalloc((void**) &out, (size_t) MT * W * 4);
+    BASALT_GPU_CHECK(cudaMalloc((void**) &tok, MT * 4));
+    BASALT_GPU_CHECK(cudaMallocHost((void**) &prev, 64));
+    BASALT_GPU_CHECK(cudaMalloc((void**) &out, (size_t) MT * W * 4));
     std::vector<float> want((size_t) MT * W), got((size_t) MT * W);
     std::vector<uint32_t> rows((size_t) MT * PLE_N_HEADS);
     std::mt19937 rng(7);
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
         if (!table.gather_batch(rows.data(), (size_t) T, want.data(), err)) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         prev[0] = p[0];
         prev[1] = p[1];
-        cudaMemcpy(tok, t, (size_t) T * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(tok, t, (size_t) T * 4, cudaMemcpyHostToDevice));
         ple_dev_gather(*d, tok, prev, T, out, nullptr);
         if (cudaMemcpy(got.data(), out, (size_t) T * W * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
             std::fprintf(stderr, "device: %s\n", cudaGetErrorString(cudaGetLastError()));

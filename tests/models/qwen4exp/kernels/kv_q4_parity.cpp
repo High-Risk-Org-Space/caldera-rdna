@@ -7,6 +7,7 @@
 // 4. Invariance of dot products under Walsh-Hadamard rotation: (H*q) . (H*k) == q . k.
 
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 
@@ -324,17 +325,17 @@ int main() {
     }
     std::printf("  -> Max reconstruction error after 4-bit quant + dequant: %.4f (OK)\n", worst_quant_err);
 
-    cudaFree(d_src);
-    cudaFree(d_dst);
-    cudaFree(d_table);
-    cudaFree(d_k_q4);
-    cudaFree(d_v_q4);
-    cudaFree(d_kcur);
-    cudaFree(d_vcur);
-    cudaFree(d_step);
-    cudaFree(d_ids);
-    cudaFree(d_k_scratch);
-    cudaFree(d_v_scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_src));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_dst));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_table));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_k_q4));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_v_q4));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_kcur));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_vcur));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_step));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_ids));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_k_scratch));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_v_scratch));
 
     if (g_fail == 0) {
         std::printf("=== kv_q4_parity: ALL TESTS PASSED SUCCESSFULLY! ===\n");

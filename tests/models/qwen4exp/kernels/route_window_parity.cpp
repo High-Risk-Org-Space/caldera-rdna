@@ -5,6 +5,7 @@
 // its window, so both batched kernels must equal their one-token forms exactly - this checks that on random data
 // shaped like the router (2560 -> 256, top-10) and like the shared-expert gate (2560 -> 1).
 #include "basalt/kernels/bf16_gemv.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
 
 #include <basalt/gpu/runtime.hpp>
@@ -65,9 +66,9 @@ int main() {
                 const bool s2 = a == b && std::memcmp(fa.data(), fb.data(), fa.size() * 4) == 0;
                 std::printf("  top10 n    T %d            %s\n", T, s2 ? "bit-identical" : "*** DIFFERS ***");
                 if (!s2) ++bad;
-                cudaFree(i1); cudaFree(in_); cudaFree(w1); cudaFree(wn);
+                BASALT_GPU_CHECK_QUIET(cudaFree(i1)); BASALT_GPU_CHECK_QUIET(cudaFree(in_)); BASALT_GPU_CHECK_QUIET(cudaFree(w1)); BASALT_GPU_CHECK_QUIET(cudaFree(wn));
             }
-            cudaFree(dw); cudaFree(dx); cudaFree(dy1); cudaFree(dyn);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy1)); BASALT_GPU_CHECK_QUIET(cudaFree(dyn));
         }
     }
     std::printf(bad ? "route_window_parity: %d FAILURES\n" : "route_window_parity OK\n", bad);

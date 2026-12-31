@@ -10,6 +10,7 @@
 // near-ties (where a float difference decides).  It also asserts that the 2**-14 CLAMP CANNOT TRIGGER for this
 // model's geometry - see below - so the absence of a clamp test is a proven fact rather than an omission.
 #include "basalt/models/qwen4exp/kernels/router_top10.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -101,9 +102,9 @@ int run_case(const char* name, const std::vector<float>& logits, int n_tokens, i
     }
     std::printf("  %-26s ids %s (%lld bad)   weights worst rel %.3e (%lld over tol)   |sum-1| %.1e\n", name,
                 id_bad ? "*** WRONG ***" : "exact", id_bad, worst, w_bad, worst_sum);
-    cudaFree(d_l);
-    cudaFree(d_ids);
-    cudaFree(d_w);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_l));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_ids));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
     return (int) (id_bad + w_bad);
 }
 
