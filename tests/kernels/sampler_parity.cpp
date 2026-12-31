@@ -9,6 +9,7 @@
 // DIFFER - then requires the kernel to agree with the specified one.  Without the first half, the test would pass
 // against either order.
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -125,9 +126,9 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
     std::printf("  %-34s %s (%d of %d differ)", name, bad ? "*** WRONG ***" : "matches", bad, n_tokens);
     if (bad) std::printf("   first: want %d got %d", want[0], got[0]);
     std::printf("\n");
-    cudaFree(d_l);
-    cudaFree(d_o);
-    if (d_h) cudaFree(d_h);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_l));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_o));
+    if (d_h) BASALT_GPU_CHECK_QUIET(cudaFree(d_h));
     return bad;
 }
 
@@ -672,7 +673,7 @@ int probe_parity() {
                         fail ? "  *** WRONG ***" : "");
             bad += fail ? 1 : 0;
         }
-        cudaFree(d_l); cudaFree(d_o); cudaFree(d_r); cudaFree(d_q); cudaFree(d_p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_l)); BASALT_GPU_CHECK_QUIET(cudaFree(d_o)); BASALT_GPU_CHECK_QUIET(cudaFree(d_r)); BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_p));
     }
     return bad;
 }
@@ -697,9 +698,9 @@ struct DeviceRows {
     DeviceRows(const DeviceRows&) = delete;
     DeviceRows& operator=(const DeviceRows&) = delete;
     ~DeviceRows() {
-        cudaFree(l);
-        cudaFree(o);
-        if (h) cudaFree(h);
+        BASALT_GPU_CHECK_QUIET(cudaFree(l));
+        BASALT_GPU_CHECK_QUIET(cudaFree(o));
+        if (h) BASALT_GPU_CHECK_QUIET(cudaFree(h));
     }
     std::vector<int> sample(const basalt::kernels::SamplerParams& p, cudaStream_t stream) {
         check(cudaMemset(o, 0xFF, (size_t) n_tokens * sizeof(int)), "fill out");
@@ -769,15 +770,15 @@ void bench_sampled() {
             check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
             std::printf("  bench: the same with the query probe:              %8.1f us per call\n",
                         1000.0 * (double) ms / iters);
-            cudaFree(d_q);
-            cudaFree(d_p);
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_q));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_p));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
         }
-        cudaFree(d_l);
-        cudaFree(d_o);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_l));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_o));
     }
-    cudaStreamDestroy(s);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
 }
 
 // `--split`: the one-launch splits (sample_tokens_split 1, 2) and the wide path (3, at every length) against the
@@ -976,12 +977,12 @@ int split_parity(bool bench) {
                             T, "sorted + kept", 1000.0 * (double) ms / iters);
             }
         }
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     }
-    for (int v = 0; v < kSplits; ++v) { cudaFree(d_o[v]); cudaFree(d_p[v]); cudaFree(d_top[v]); }
-    cudaFree(d_q); cudaFree(d_h); cudaFree(d_b); cudaFree(d_l);
-    cudaStreamDestroy(s);
+    for (int v = 0; v < kSplits; ++v) { BASALT_GPU_CHECK_QUIET(cudaFree(d_o[v])); BASALT_GPU_CHECK_QUIET(cudaFree(d_p[v])); BASALT_GPU_CHECK_QUIET(cudaFree(d_top[v])); }
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_h)); BASALT_GPU_CHECK_QUIET(cudaFree(d_b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_l));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
     return bad;
 }
 
@@ -1034,10 +1035,10 @@ int dist_loop() {
         for (int v = 0; v < nv; ++v) std::printf(v ? " %.9g" : "%.9g", prob[(size_t) v]);
         std::printf("\n");
         std::fflush(stdout);
-        cudaFree(dl);
-        cudaFree(dp);
-        cudaFree(dq);
-        cudaFree(do_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dl));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dp));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(do_));
     }
     return 0;
 }
@@ -1229,9 +1230,9 @@ int drawn_parity() {
             check(cudaEventRecord(e1, gs), "rec3");
             check(cudaEventSynchronize(e1), "sync3");
             check(cudaEventElapsedTime(&ms_plain, e0, e1), "el plain");
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
-            cudaStreamDestroy(gs);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(gs));
             const double us_couple = (double) ms_couple * 1000.0 / iters;
             const double us_plain = (double) ms_plain * 1000.0 / iters;
             const double gbps = ((double) b_rows * vocab * sizeof(float)) / (us_couple * 1e3);
@@ -1241,7 +1242,7 @@ int drawn_parity() {
             bad += ok ? 0 : 1;
         }
     }
-    cudaFree(dl); cudaFree(dq); cudaFree(dqp); cudaFree(dd); cudaFree(dout); cudaFree(dquery); cudaFree(dprob); cudaFree(dtop);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dl)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dqp)); BASALT_GPU_CHECK_QUIET(cudaFree(dd)); BASALT_GPU_CHECK_QUIET(cudaFree(dout)); BASALT_GPU_CHECK_QUIET(cudaFree(dquery)); BASALT_GPU_CHECK_QUIET(cudaFree(dprob)); BASALT_GPU_CHECK_QUIET(cudaFree(dtop));
     return bad;
 }
 
@@ -1321,7 +1322,7 @@ int main(int argc, char** argv) {
         std::vector<float> unchanged(l.size());
         check(cudaMemcpy(unchanged.data(), raw.l, l.size() * sizeof(float), cudaMemcpyDeviceToHost), "raw logits");
         if (unchanged != l) { std::printf("logit_bias: the logits were modified\n"); ++bad; }
-        cudaFree(db);
+        BASALT_GPU_CHECK_QUIET(cudaFree(db));
         // the engine's vocabulary with one permitted token that has the lowest logit: every setting must pick it;
         // and one boosted token among zeros
         const int vocab = 248320, only = 109266;
@@ -1349,8 +1350,8 @@ int main(int argc, char** argv) {
                 if (spread.sample(p, nullptr) != std::vector<int>{only}) { std::printf("logit_bias: the boosted token lost (k=%d greedy=%d)\n", k, (int) greedy); ++bad; }
             }
         }
-        cudaFree(dbans);
-        cudaFree(dboost);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dbans));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dboost));
     }
 
     // ---- fixture 1: plain greedy.  top_k = 0 (disabled), top_p = 1 (disabled), T = 1 -> argmax.
@@ -1431,7 +1432,7 @@ int main(int argc, char** argv) {
                     "greedy ignores the seed", (!mismatch && !wrong) ? "matches" : "*** WRONG ***", mismatch,
                     wrong);
         bad += mismatch + wrong;
-        cudaFree(d_l); cudaFree(d_a); cudaFree(d_b);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_l)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a)); BASALT_GPU_CHECK_QUIET(cudaFree(d_b));
     }
 
 
@@ -1927,7 +1928,7 @@ int main(int argc, char** argv) {
         const bool valid = batch == singles && batch == repeated && varies;
         std::printf("  sampler draw counter segmentation/repeat: %s\n", valid ? "PASS" : "FAIL");
         bad += !valid;
-        cudaFree(input); cudaFree(output);
+        BASALT_GPU_CHECK_QUIET(cudaFree(input)); BASALT_GPU_CHECK_QUIET(cudaFree(output));
     }
 
     // ---- fixture 16: THE WHOLE top_k LIST, POSITION BY POSITION, UNDER TIES.  A pick shows the list
@@ -2099,7 +2100,7 @@ int main(int argc, char** argv) {
                             }
             }
         }
-        cudaStreamDestroy(cs);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
         std::printf("  %-34s %s (%d of %d draws differ; %d picks tie with another kept token)\n",
                     "sampled draws under ties", wrong || !tied ? "*** WRONG ***" : "matches", wrong, draws, tied);
         bad += wrong + (tied == 0);
@@ -2162,10 +2163,10 @@ int main(int argc, char** argv) {
                 check(cudaMemcpy(got.data(), rows.o, got.size() * sizeof(int), cudaMemcpyDeviceToHost), "back");
                 compare("captured graph", got, lists, k, p);
             }
-            cudaGraphExecDestroy(exec);
-            cudaGraphDestroy(graph);
+            BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(exec));
+            BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(graph));
             compare("same stream, uncaptured", rows.sample(p, cs), lists, k, p);
-            cudaStreamDestroy(cs);
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cs));
         }
         for (int T : {64, 70}) {
             const int nv = 512;
@@ -2249,8 +2250,8 @@ int main(int argc, char** argv) {
                 check(cudaStreamSynchronize(cap_stream), "fixture 19 ob sync");
                 std::vector<int> out((size_t) T);
                 check(cudaMemcpy(out.data(), rows.o, (size_t) T * sizeof(int), cudaMemcpyDeviceToHost), "fixture 19 ob d2h");
-                cudaGraphExecDestroy(ex);
-                cudaGraphDestroy(gr);
+                BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex));
+                BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(gr));
                 return out;
             };
             for (int use_user : {0, 1}) {
@@ -2307,14 +2308,14 @@ int main(int argc, char** argv) {
                     run_pair(sp, 3);
                 }
             }
-            cudaFree(d_mask);
-            cudaFree(d_zero);
-            cudaFree(d_user);
-            cudaFree(d_comb_only);
-            cudaFree(d_comb_user);
-            cudaFree(d_all_inf);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_mask));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_zero));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_user));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_comb_only));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_comb_user));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_all_inf));
         }
-        cudaStreamDestroy(cap_stream);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(cap_stream));
         std::printf("  %-34s %s (%d of %d draws differ)\n", "allow_mask bitmask parity",
                     wrong ? "*** WRONG ***" : "matches", wrong, draws);
         bad += wrong;

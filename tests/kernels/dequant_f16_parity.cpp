@@ -4,6 +4,7 @@
 //
 //     dequant_f16_parity [rows cols iters]
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 
 #include <cuda_fp16.h>
@@ -53,20 +54,20 @@ int main(int argc, char** argv) {
         uint8_t* d_b = nullptr;
         uint16_t *d_h = nullptr, *d_h2 = nullptr;
         float* d_f = nullptr;
-        cudaMalloc(&d_b, blk.size());
-        cudaMalloc(&d_h, (size_t) n * 2 + 16);
-        cudaMalloc(&d_h2, (size_t) n * 2 + 16);
-        cudaMalloc(&d_f, (size_t) n * 4);
-        cudaMemcpy(d_b, blk.data(), blk.size(), cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc(&d_b, blk.size()));
+        BASALT_GPU_CHECK(cudaMalloc(&d_h, (size_t) n * 2 + 16));
+        BASALT_GPU_CHECK(cudaMalloc(&d_h2, (size_t) n * 2 + 16));
+        BASALT_GPU_CHECK(cudaMalloc(&d_f, (size_t) n * 4));
+        BASALT_GPU_CHECK(cudaMemcpy(d_b, blk.data(), blk.size(), cudaMemcpyHostToDevice));
         basalt::kernels::dequant_f16(t.type, d_b, 0, rows, cols, d_h, nullptr);
         basalt::kernels::dequant_f32(t.type, d_b, 0, rows, cols, d_f, nullptr);
         // the same output through the unaligned (scalar-store) instance
         basalt::kernels::dequant_f16(t.type, d_b, 0, rows, cols, d_h2 + 1, nullptr);
         std::vector<uint16_t> h((size_t) n), h2((size_t) n);
         std::vector<float> f((size_t) n);
-        cudaMemcpy(h.data(), d_h, (size_t) n * 2, cudaMemcpyDeviceToHost);
-        cudaMemcpy(h2.data(), d_h2 + 1, (size_t) n * 2, cudaMemcpyDeviceToHost);
-        cudaMemcpy(f.data(), d_f, (size_t) n * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(h.data(), d_h, (size_t) n * 2, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(h2.data(), d_h2 + 1, (size_t) n * 2, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(f.data(), d_f, (size_t) n * 4, cudaMemcpyDeviceToHost));
         int64_t bad_f32 = 0, bad_scalar = 0, bad_cpu = 0;
         std::vector<float> ref(t.be);
         for (int64_t i = 0; i < n; ++i) {
@@ -85,22 +86,22 @@ int main(int argc, char** argv) {
                 }
             }
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (int i = 0; i < 5; ++i) basalt::kernels::dequant_f16(t.type, d_b, 0, rows, cols, d_h, nullptr);
-        cudaEventRecord(e0);
+        BASALT_GPU_CHECK(cudaEventRecord(e0));
         for (int i = 0; i < iters; ++i) basalt::kernels::dequant_f16(t.type, d_b, 0, rows, cols, d_h, nullptr);
-        cudaEventRecord(e1);
-        cudaEventSynchronize(e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
         float ms = 0;
-        cudaEventElapsedTime(&ms, e0, e1);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
         const double us = 1000.0 * ms / iters, gb = ((double) blk.size() + (double) n * 2) / (us * 1e3);
         const bool ok = bad_f32 == 0 && bad_scalar == 0 && bad_cpu == 0;
         if (!ok) ++fails;
         std::printf("%-7s %lld x %lld: vs f32 path %lld off, vs scalar-store %lld off, vs CPU %lld off (%s); %.1f us, %.0f GB/s\n",
                     t.name, (long long) rows, (long long) cols, (long long) bad_f32, (long long) bad_scalar,
                     (long long) bad_cpu, ok ? "ok" : "FAIL", us, gb);
-        cudaFree(d_b); cudaFree(d_h); cudaFree(d_h2); cudaFree(d_f);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_b)); BASALT_GPU_CHECK_QUIET(cudaFree(d_h)); BASALT_GPU_CHECK_QUIET(cudaFree(d_h2)); BASALT_GPU_CHECK_QUIET(cudaFree(d_f));
     }
     std::printf("dequant_f16_parity: %s\n", fails ? "FAILED" : "OK");
     return fails ? 1 : 0;

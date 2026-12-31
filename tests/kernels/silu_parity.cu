@@ -2,6 +2,7 @@
 // g / (1 + exp(-g)) as a kernel compiles it, on every one of the 2^32 float bit patterns: the two must agree bit for
 // bit, NaNs included.  Exit 77 without a GPU.
 #include "basalt/kernels/silu.cuh"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -34,7 +35,7 @@ int main() {
     unsigned long long* n_bad;
     Bad* bad;
     if (cudaMalloc(&n_bad, 8) != cudaSuccess || cudaMalloc(&bad, 8 * sizeof(Bad)) != cudaSuccess) return 77;
-    cudaMemset(n_bad, 0, 8);
+    BASALT_GPU_CHECK(cudaMemset(n_bad, 0, 8));
     const unsigned long long step = 1ull << 28;
     for (unsigned long long s = 0; s < (1ull << 32); s += step) compare<<<(unsigned) (step / 256), 256>>>(s, n_bad, bad);
     if (cudaDeviceSynchronize() != cudaSuccess) {
@@ -43,8 +44,8 @@ int main() {
     }
     unsigned long long n = 0;
     Bad h[8];
-    cudaMemcpy(&n, n_bad, 8, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h, bad, sizeof h, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(&n, n_bad, 8, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(h, bad, sizeof h, cudaMemcpyDeviceToHost));
     std::printf("silu_quotient vs g / (1 + exp(-g)): %llu of 2^32 inputs differ\n", n);
     for (unsigned long long k = 0; k < n && k < 8; ++k) {
         float in;

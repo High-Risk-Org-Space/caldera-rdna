@@ -6,6 +6,7 @@
 // For each type: the first 4 rows of the first tensor of that type, FP32 path compared with a relative tolerance of
 // 1e-6 (the products are the reference's, reordered at most), BF16 path within half a BF16 ulp of the CPU value.
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 
@@ -68,19 +69,19 @@ int main(int argc, char** argv) {
             void* d_blocks = nullptr;
             float* d_f = nullptr;
             uint16_t* d_h = nullptr;
-            cudaMalloc(&d_blocks, (size_t) (rows * row_bytes));
-            cudaMalloc(&d_f, (size_t) (rows * cols) * 4);
-            cudaMalloc(&d_h, (size_t) (rows * cols) * 2);
-            cudaMemcpy(d_blocks, host, (size_t) (rows * row_bytes), cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMalloc(&d_blocks, (size_t) (rows * row_bytes)));
+            BASALT_GPU_CHECK(cudaMalloc(&d_f, (size_t) (rows * cols) * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&d_h, (size_t) (rows * cols) * 2));
+            BASALT_GPU_CHECK(cudaMemcpy(d_blocks, host, (size_t) (rows * row_bytes), cudaMemcpyHostToDevice));
             basalt::kernels::dequant_f32(type, d_blocks, 0, rows, cols, d_f, nullptr);
             basalt::kernels::dequant_bf16(type, d_blocks, 0, rows, cols, d_h, nullptr);
             std::vector<float> gf((size_t) (rows * cols));
             std::vector<uint16_t> gh((size_t) (rows * cols));
-            cudaMemcpy(gf.data(), d_f, gf.size() * 4, cudaMemcpyDeviceToHost);
-            cudaMemcpy(gh.data(), d_h, gh.size() * 2, cudaMemcpyDeviceToHost);
-            cudaFree(d_blocks);
-            cudaFree(d_f);
-            cudaFree(d_h);
+            BASALT_GPU_CHECK(cudaMemcpy(gf.data(), d_f, gf.size() * 4, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK(cudaMemcpy(gh.data(), d_h, gh.size() * 2, cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_blocks));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_f));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_h));
             std::vector<float> ref((size_t) (rows * cols));
             for (int64_t r = 0; r < rows; ++r)
                 for (int64_t b = 0; b < cols / be; ++b)

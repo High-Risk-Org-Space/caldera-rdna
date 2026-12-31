@@ -13,6 +13,7 @@
 //   3. `silu` IS COMPUTED IN DOUBLE then cast, because the Python reference's numpy does.  f32 `expf` differs in the
 //      last bits, and the test measures that rather than asserting it away.
 #include "basalt/kernels/dequant_bf16.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
@@ -152,7 +153,7 @@ int main(int argc, char** argv) {
                         over ? "*** NO ***" : "yes", over, n);
             if (over) ++bad;
         }
-        cudaFree(d_a); cudaFree(d_dt); cudaFree(d_sa); cudaFree(d_g);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_a)); BASALT_GPU_CHECK_QUIET(cudaFree(d_dt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_sa)); BASALT_GPU_CHECK_QUIET(cudaFree(d_g));
     }
 
     // ---- 2. silu, in double then cast
@@ -175,7 +176,7 @@ int main(int argc, char** argv) {
         const double rel = rel_l1(want, got);
         std::printf("\n  %-44s rel %.3e\n", "silu (double) vs the reference", rel);
         if (!(rel <= 1e-7)) { std::printf("    *** over 1e-7 ***\n"); ++bad; }
-        cudaFree(d_x);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
     }
 
     // ---- 3. scale and the f32->f16 bridge
@@ -207,7 +208,7 @@ int main(int argc, char** argv) {
             if (h[(size_t) i] != basalt::kernels::f16_from_f32(got[(size_t) i])) ++hbad;
         std::printf("  %-44s %d of %d differ\n", "f32_to_f16_bulk uses the shared conversion", hbad, n);
         if (hbad) ++bad;
-        cudaFree(d_x); cudaFree(d_h);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_h));
     }
 
     // ---- 4. rms_norm_weighted, and the TWO RIVAL READINGS it exists to be told apart from.
@@ -304,8 +305,8 @@ int main(int argc, char** argv) {
             if (std::fabs((double) got[i] - (double) want_null[i]) > 1e-6) ++null_bad;
         std::printf("  %-44s %d of %zu differ\n", "a null weight is legal", null_bad, got.size());
         if (null_bad) ++bad;
-        cudaFree(d_x);
-        cudaFree(d_w);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
     }
 
     // Packed embedding rows: every code width, scale-group size, optional offset,
@@ -400,7 +401,7 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
-                    cudaFree(dc); cudaFree(ds); cudaFree(dof); cudaFree(out);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(dc)); BASALT_GPU_CHECK_QUIET(cudaFree(ds)); BASALT_GPU_CHECK_QUIET(cudaFree(dof)); BASALT_GPU_CHECK_QUIET(cudaFree(out));
                 }
             }
         }
@@ -465,7 +466,7 @@ int main(int argc, char** argv) {
         std::printf("  f32 -> bf16 (NaN kept): bulk %d of %zu differ from ggml, dequant_bf16 %d of 64 wrong\n",
                     wrong, n, dq_wrong);
         if (wrong || dq_wrong) ++bad;
-        cudaFree(dx); cudaFree(dy); cudaFree(db); cudaFree(dq);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy)); BASALT_GPU_CHECK_QUIET(cudaFree(db)); BASALT_GPU_CHECK_QUIET(cudaFree(dq));
     }
 
     // ---- the window's inputs out of mapped pinned host memory: three arrays in one launch against three launches, at
@@ -507,32 +508,32 @@ int main(int argc, char** argv) {
             }
         }
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         float ms3 = 0, ms1 = 0;
         const int reps = 200;
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         for (int r = 0; r < reps; ++r) {
             basalt::kernels::copy_i32_from_mapped(a0, m0, 3, st);
             basalt::kernels::copy_i32_from_mapped(a1, m1, 12, st);
             basalt::kernels::copy_i32_from_mapped(a2, m2, NPOS, st);
         }
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms3, e0, e1);
-        cudaEventRecord(e0, st);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms3, e0, e1));
+        BASALT_GPU_CHECK(cudaEventRecord(e0, st));
         for (int r = 0; r < reps; ++r) basalt::kernels::copy_i32x3_from_mapped(b0, m0, 3, b1, m1, 12, b2, m2, NPOS, st);
-        cudaEventRecord(e1, st);
-        cudaEventSynchronize(e1);
-        cudaEventElapsedTime(&ms1, e0, e1);
+        BASALT_GPU_CHECK(cudaEventRecord(e1, st));
+        BASALT_GPU_CHECK(cudaEventSynchronize(e1));
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms1, e0, e1));
         std::printf("  %-44s %s (%d wrong); T 3: three launches %.1f us, one %.1f us\n", "window inputs, one mapped copy",
                     wrong ? "*** FAIL ***" : "bitwise", wrong, 1e3 * ms3 / reps, 1e3 * ms1 / reps);
         if (wrong) ++bad;
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
-        cudaStreamDestroy(st);
-        cudaFree(d);
-        cudaFreeHost(h0); cudaFreeHost(h1); cudaFreeHost(h2);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h0)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(h1)); BASALT_GPU_CHECK_QUIET(cudaFreeHost(h2));
     }
 
     std::printf("\nelementwise: %d failures\n", bad);

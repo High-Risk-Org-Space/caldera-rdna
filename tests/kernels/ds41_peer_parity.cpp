@@ -7,6 +7,7 @@
 //                                       word to the rows, alone and with a slot's copy in and out queued on the card
 //                                       just before it, and for experts fetched over the card's link, from the fetch
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -268,8 +269,8 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
         ok = ok && exchange(back, stage) && !std::memcmp(back, blob[1].data(), L.bytes);
         check(ok, "an exchange's bytes out or in");
         std::printf("%-7s/%-7s exchange in pieces, landed by its mark: %s\n", nm(gu), nm(d), ok ? "ok" : "WRONG");
-        cudaFreeHost(out);
-        cudaFreeHost(back);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(out));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(back));
     }
 
     if (bench) {
@@ -324,12 +325,12 @@ void one_pair(int gu, int d, bool bench, const float* h_x, float* h_rows, cudaSt
                         nm(gu), nm(d), nf, med, us[us.size() * 9 / 10], (double) nf * (double) L.bytes / 1e6,
                         (double) nf * (double) L.bytes / (med * 1e3));
         }
-        cudaFreeHost(out);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(out));
     }
-    cudaFreeHost(stage);
-    cudaFreeHost(pinned);
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(stage));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(pinned));
     for (void* p : {(void*) blobs, (void*) dx, (void*) xq, (void*) dptr, (void*) dstart, (void*) dng, (void*) ddst, (void*) dtok, (void*) scr, (void*) dout})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 }  // namespace
@@ -359,9 +360,9 @@ int main(int argc, char** argv) {
                             {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XXS},  {GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_XS},
                             {GGML_TYPE_NVFP4, GGML_TYPE_NVFP4}};
     for (const auto& p : pairs) one_pair(p[0], p[1], bench, h_x, h_rows, s);
-    cudaStreamDestroy(s);
-    cudaFreeHost(h_x);
-    cudaFreeHost(h_rows);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x));
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows));
     std::printf(g_fail ? "ds41_peer_parity: FAILED\n" : "ds41_peer_parity: ok\n");
     return g_fail ? 1 : 0;
 }

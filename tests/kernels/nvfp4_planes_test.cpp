@@ -2,6 +2,7 @@
 // ggml NVFP4 matrix land where nvfp4_planes.hpp says, and dequantize to the same floats as artifact/dequant.hpp's blocks.
 // Exit 77 without a GPU.
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/nvfp4_planes.hpp"
 
 #include <cuda_runtime.h>
@@ -22,12 +23,12 @@ int main() {
     for (size_t i = 0; i < blk.size(); i += 36)
         for (int s = 0; s < 4; ++s) blk[i + s] = (uint8_t) (rng() % 0x7F);
     void *d_b, *d_p;
-    cudaMalloc(&d_b, blk.size());
-    cudaMalloc(&d_p, blk.size());
-    cudaMemcpy(d_b, blk.data(), blk.size(), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_b, blk.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&d_p, blk.size()));
+    BASALT_GPU_CHECK(cudaMemcpy(d_b, blk.data(), blk.size(), cudaMemcpyHostToDevice));
     p::from_blocks(d_b, rows, K, d_p, nullptr);
     std::vector<uint8_t> pl(blk.size());
-    cudaMemcpy(pl.data(), d_p, pl.size(), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(pl.data(), d_p, pl.size(), cudaMemcpyDeviceToHost));
     static const float e2m1[16] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6, -0.0f, -0.5f, -1, -1.5f, -2, -3, -4, -6};
     int bad = 0;
     std::vector<float> ref(64);
@@ -45,10 +46,10 @@ int main() {
         }
     // and back: the blocks bit for bit
     void* d_b2;
-    cudaMalloc(&d_b2, blk.size());
+    BASALT_GPU_CHECK(cudaMalloc(&d_b2, blk.size()));
     p::to_blocks(d_p, rows, K, d_b2, nullptr);
     std::vector<uint8_t> back(blk.size());
-    cudaMemcpy(back.data(), d_b2, back.size(), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(back.data(), d_b2, back.size(), cudaMemcpyDeviceToHost));
     const bool round = back == blk;
     const bool ok = bad == 0 && round && cudaGetLastError() == cudaSuccess;
     std::printf("nvfp4 planes from ggml blocks: %s (%d values differ); back to blocks: %s\n",

@@ -1,4 +1,5 @@
 #include "basalt/gpu/runtime.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 
 #include <cstdio>
@@ -13,7 +14,7 @@ void check(cudaError_t rc) {
 template <typename T> struct Buffer {
     T* ptr = nullptr;
     explicit Buffer(size_t size) { check(cudaMalloc((void**) &ptr, size * sizeof(T))); }
-    ~Buffer() { (void) cudaFree(ptr); }
+    ~Buffer() { BASALT_GPU_CHECK_QUIET(cudaFree(ptr)); }
     void set(const std::vector<T>& v) { check(cudaMemcpy(ptr, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice)); }
     std::vector<T> get(size_t size) const {
         std::vector<T> v(size);

@@ -12,6 +12,7 @@
 //     q   = clip(rint(x / (double)d32), -128, 127)
 //     round trip = q * d16
 #include "basalt/kernels/quantize_act.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -123,9 +124,9 @@ int run_case(const char* name, const std::vector<float>& x, bool check_bytes) {
     std::printf("  %-26s blocks %s (%lld bad bytes)   round trip %s (%lld differ)\n", name,
                 !check_bytes ? "not compared" : (byte_bad ? "*** WRONG ***" : "byte-exact"), byte_bad,
                 val_bad ? "*** WRONG ***" : "bit-exact", val_bad);
-    cudaFree(d_x);
-    cudaFree(d_b);
-    cudaFree(d_back);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_back));
     return (int) (byte_bad + val_bad);
 }
 
@@ -224,9 +225,9 @@ int run_case_k(const char* name, const std::vector<float>& x, bool check_bytes, 
             std::printf("      d: ref %.9g  got %.9g\n", (double) rd, (double) gd);
         }
     }
-    cudaFree(d_x);
-    cudaFree(d_b);
-    cudaFree(d_back);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_b));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_back));
     return (int) (byte_bad + val_bad);
 }
 

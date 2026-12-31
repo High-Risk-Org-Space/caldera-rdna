@@ -12,6 +12,7 @@
 // margin, as a prompt row folded into a window can); then a cold microbench of both kernels per set.
 //   q6k_vhead_parity [rows] [iters] [n_in] [spread|flat]     (iters 0: no microbench, e.g. under compute-sanitizer)
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/q6k_vhead.hpp"
 
 #include <cuda_fp16.h>
@@ -202,8 +203,8 @@ int main(int argc, char** argv) {
     }
 
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     void* flush = nullptr;
     ck(cudaMalloc(&flush, 256u << 20), "flush");
     int* d_cf = nullptr;   // the kernel's col_from
@@ -326,7 +327,7 @@ int main(int argc, char** argv) {
                 for (int v = 0; v < 3; ++v) {
                     if (v == 2 && nc <= 8) continue;
                     ck(cudaMemsetAsync(flush, it, 256u << 20, s), "flush");
-                    cudaEventRecord(e0, s);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                     if (v == 0) k::native_mmvq(14, w, xq, y0, n_in, rows, nc, s);
                     else if (v == 1) k::q6k_vhead(proxy, w, xq, y1, n_in, rows, nc, scratch, s);
                     else {
@@ -336,10 +337,10 @@ int main(int argc, char** argv) {
                                          rows, sc, scratch, s);
                         }
                     }
-                    cudaEventRecord(e1, s);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     tot[v] += ms;
                 }
             const double u0 = iters > 0 ? 1e3 * tot[0] / iters : 0.0;

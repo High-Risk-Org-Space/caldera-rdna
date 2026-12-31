@@ -32,7 +32,7 @@ files.
 Total: 2071 source files, 25412 function
 definitions. Call edges: 37064 resolved to one definition,
 52036 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56245 external/unresolved
+10 candidate ids recorded), 56411 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.

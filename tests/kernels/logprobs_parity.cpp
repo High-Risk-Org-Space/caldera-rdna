@@ -6,6 +6,7 @@
 // or its place in it: every row is also run alone and compared bit for bit. Then a microbench: us per call and GB/s
 // over the bytes the rows hold (one pass: the chunks are read once into shared memory).
 #include "basalt/kernels/logprobs.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -131,13 +132,13 @@ int run_width(int n_vocab) {
             const double bytes = (double) rows * n_vocab * sizeof(float);
             std::printf("  rows %d top %2d: %7.1f us/call, %6.1f GB/s over %.1f MB read\n", rows, t, us, bytes / us / 1e3,
                         bytes / 1e6);
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
         }
-    cudaFree(d_logits);
-    cudaFree(d_out);
-    cudaFree(d_picks);
-    cudaFree(d_scratch);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_logits));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_picks));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_scratch));
     return 0;
 }
 

@@ -20,6 +20,9 @@
 // tools/run_sanitizer.sh runs both before the parity test and refuses to trust a run where either did not fault.
 #include "redzone.hpp"
 
+#include "basalt/gpu/check.hpp"
+#include "basalt/gpu/check.hpp"
+
 #include <cuda_runtime.h>
 
 #include <cstdio>
@@ -46,8 +49,9 @@ bool plant_and_check(size_t bytes, bool clean) {
     uint8_t* p = redzone::exact_poisoned(bytes, 0x5a);
     if (clean) red_control_clean<<<1, 1>>>(p);
     else        red_control_planted<<<1, 1>>>(p, bytes);
+    BASALT_GPU_CHECK_LAUNCH();  // launch config only; the planted fault surfaces at the synchronize below
     cudaError_t e = cudaDeviceSynchronize();
-    cudaFree(p);
+    BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return e != cudaSuccess;
 }
 

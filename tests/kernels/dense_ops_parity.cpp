@@ -4,6 +4,7 @@
 // 16 channels, 16 candidates of rank 256), and Inkling 2's DSpark window (24 x 128 query heads, 8 KV heads, a block's
 // shared 1,024-position window).  Prints max abs / rel error per kernel.  Exit 77 without a GPU.
 #include "basalt/kernels/dense_ops.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
@@ -27,14 +28,14 @@ int fails = 0;
 
 template <class T> T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, h.size() * sizeof(T));
-    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d, h.size() * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
 }
 template <class T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaStreamSynchronize(S);
-    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(S));
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
     return h;
 }
 std::vector<float> randn(size_t n, float sd = 1.f) {
@@ -70,13 +71,13 @@ float fb(uint16_t h) {
 int main() {
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
-    cudaStreamCreate(&S);
+    BASALT_GPU_CHECK(cudaStreamCreate(&S));
     const int H = 5120, FF = 17408, T = 8;
     {   // rms_norm_rows into a strided output
         auto x = randn((size_t) T * H), w = randn(H, 0.2f);
         for (auto& v : w) v += 1.0f;
         float *dx = up(x), *dw = up(w), *dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * 2 * H * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dy, (size_t) T * 2 * H * 4));
         basalt::kernels::rms_norm_rows(dx, dw, dy, T, H, 1e-6f, S, 2 * H);
         auto y = down(dy, (size_t) T * 2 * H);
         std::vector<float> got;
@@ -96,7 +97,7 @@ int main() {
         auto g = randn((size_t) T * FF, 3.f), u = randn((size_t) T * FF, 3.f);
         std::vector<float> sg = {0.37f}, su = {1.9f};
         float *dg = up(g), *du = up(u), *dsg = up(sg), *dsu = up(su), *dh = nullptr;
-        cudaMalloc(&dh, (size_t) T * FF * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dh, (size_t) T * FF * 4));
         basalt::kernels::swiglu_scaled(dg, du, dsg, dsu, dh, T, FF, FF, S);
         auto h = down(dh, (size_t) T * FF);
         std::vector<double> want(h.size());
@@ -123,7 +124,7 @@ int main() {
             if (u[i] > limit || u[i] < -limit) ++clamped_u;
         }
         float *dg = up(g), *du = up(u), *dh = nullptr;
-        cudaMalloc(&dh, (size_t) T * FF * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dh, (size_t) T * FF * 4));
         basalt::kernels::swiglu_clamped(dg, du, limit, dh, T, FF, FF, S);
         auto h = down(dh, (size_t) T * FF);
         std::vector<double> want(h.size());
@@ -144,7 +145,7 @@ int main() {
             }
         float* dgs = up(gs);
         float* dus = up(us);
-        cudaMemset(dh, 0, (size_t) T * FF * 4);
+        BASALT_GPU_CHECK(cudaMemset(dh, 0, (size_t) T * FF * 4));
         basalt::kernels::swiglu_clamped(dgs, dus, limit, dh, T, W, FF, S);
         auto hs = down(dh, (size_t) T * FF);
         std::vector<float> got;
@@ -157,7 +158,7 @@ int main() {
                 want_s.push_back(a / (1 + std::exp(-a)) * b);
             }
         report("swiglu_clamped strided", got, want_s, 1e-4);
-        cudaFree(dg); cudaFree(du); cudaFree(dgs); cudaFree(dus); cudaFree(dh);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dg)); BASALT_GPU_CHECK_QUIET(cudaFree(du)); BASALT_GPU_CHECK_QUIET(cudaFree(dgs)); BASALT_GPU_CHECK_QUIET(cudaFree(dus)); BASALT_GPU_CHECK_QUIET(cudaFree(dh));
     }
     {   // bf16_rows_dot (the GDN gates' and the selector's projections)
         const int N = 96;
@@ -167,7 +168,7 @@ int main() {
         float* dx = up(x);
         uint16_t* dw = up(w);
         float* dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * N * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dy, (size_t) T * N * 4));
         basalt::kernels::bf16_rows_dot(dx, dw, dy, T, N, H, S);
         auto y = down(dy, (size_t) T * N);
         std::vector<double> want(y.size());
@@ -191,11 +192,11 @@ int main() {
             auto x = randn((size_t) Tc * H);
             for (size_t i = 0; i < x.size(); i += 97) x[i] *= 8.f;   // a few large activations
             float *dx = up(x), *dg = nullptr, *db = nullptr, *dab = nullptr, *dg0 = nullptr, *db0 = nullptr;
-            cudaMalloc(&dg, (size_t) Tc * HV * 4);
-            cudaMalloc(&db, (size_t) Tc * HV * 4);
-            cudaMalloc(&dg0, (size_t) Tc * HV * 4);
-            cudaMalloc(&db0, (size_t) Tc * HV * 4);
-            cudaMalloc(&dab, (size_t) Tc * N * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dg, (size_t) Tc * HV * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&db, (size_t) Tc * HV * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dg0, (size_t) Tc * HV * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&db0, (size_t) Tc * HV * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dab, (size_t) Tc * N * 4));
             basalt::kernels::gdn_gating_proj(dx, dw, ddt, dsa, dg, db, Tc, HV, H, S);
             basalt::kernels::bf16_rows_dot(dx, dw, dab, Tc, N, H, S);
             basalt::kernels::gdn_gates(dab, ddt, dsa, dg0, db0, Tc, S);
@@ -224,20 +225,20 @@ int main() {
             report("  old beta", bb0, wb, 3e-5);
             if (Tc == 2048) {   // microbench
                 cudaEvent_t e0, e1;
-                cudaEventCreate(&e0); cudaEventCreate(&e1);
+                BASALT_GPU_CHECK(cudaEventCreate(&e0)); BASALT_GPU_CHECK(cudaEventCreate(&e1));
                 const int R = 200;
                 for (int pass = 0; pass < 2; ++pass) {
-                    cudaEventRecord(e0, S);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                     for (int r = 0; r < R; ++r) {
                         if (pass == 0) {
                             basalt::kernels::bf16_rows_dot(dx, dw, dab, Tc, N, H, S);
                             basalt::kernels::gdn_gates(dab, ddt, dsa, dg0, db0, Tc, S);
                         } else basalt::kernels::gdn_gating_proj(dx, dw, ddt, dsa, dg, db, Tc, HV, H, S);
                     }
-                    cudaEventRecord(e1, S);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, S));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     std::printf("  bench T=2048 %s: %.1f us per call\n", pass ? "gdn_gating_proj" : "bf16_rows_dot + gdn_gates", 1e3 * ms / R);
                 }
             }
@@ -247,7 +248,7 @@ int main() {
         const int G = 16, groups = H / G, LD = 4 * groups;
         auto x = randn((size_t) T * H), dyn = randn((size_t) T * LD, 0.3f), base = randn(2 * (size_t) H, 0.5f);
         float *dx = up(x), *dd = up(dyn), *db = up(base), *dy = nullptr;
-        cudaMalloc(&dy, (size_t) T * H * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dy, (size_t) T * H * 4));
         basalt::kernels::dyn_conv2(dx, dd + 2 * groups, LD, db, dy, T, H, G, S);   // the second half, as `finish` reads
         auto y = down(dy, (size_t) T * H);
         std::vector<double> want(y.size());
@@ -277,8 +278,8 @@ int main() {
         float *dlp = up(lp), *dh = up(h), *dconf = nullptr;
         uint16_t *dp = up(pred), *ds = up(succ);
         int32_t *da = up(std::vector<int32_t>{anchor}), *dids = nullptr;
-        cudaMalloc(&dids, P * 4);
-        cudaMalloc(&dconf, P * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dids, P * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&dconf, P * 4));
         basalt::kernels::candidate_path(dlp, basalt::kernels::kLogprobStride, K, dh, dp, ds, R, da, P, dids, dconf, {}, S);
         auto ids = down(dids, P);
         auto conf = down(dconf, P);
@@ -312,11 +313,11 @@ int main() {
         // and sampled, at both candidate counts, with missing candidates and a row of none
         {
             float* dpairs = nullptr;
-            cudaMalloc(&dpairs, basalt::kernels::candidate_path_pair_floats(P, K) * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dpairs, basalt::kernels::candidate_path_pair_floats(P, K) * 4));
             int32_t* dq_ids = nullptr;
             float* dq_p = nullptr;
-            cudaMalloc(&dq_ids, (size_t) P * K * 4);
-            cudaMalloc(&dq_p, (size_t) P * K * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dq_ids, (size_t) P * K * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dq_p, (size_t) P * K * 4));
             int bad = 0, cases = 0;
             for (int top : {K, 16})
                 for (int holes = 0; holes < 2; ++holes)
@@ -339,10 +340,10 @@ int main() {
                         std::vector<int32_t> ri[2], rq[2];
                         std::vector<float> rc[2], rp[2];
                         for (int f = 0; f < 2; ++f) {
-                            cudaMemset(dids, 0xff, P * 4);
-                            cudaMemset(dconf, 0xff, P * 4);
-                            cudaMemset(dq_ids, 0xff, (size_t) P * K * 4);
-                            cudaMemset(dq_p, 0xff, (size_t) P * K * 4);
+                            BASALT_GPU_CHECK(cudaMemset(dids, 0xff, P * 4));
+                            BASALT_GPU_CHECK(cudaMemset(dconf, 0xff, P * 4));
+                            BASALT_GPU_CHECK(cudaMemset(dq_ids, 0xff, (size_t) P * K * 4));
+                            BASALT_GPU_CHECK(cudaMemset(dq_p, 0xff, (size_t) P * K * 4));
                             basalt::kernels::candidate_path(dlp2, basalt::kernels::kLogprobStride, top, dh, dp, ds, R, da, P,
                                                             dids, dconf, dr, S, nullptr, nullptr, f ? dpairs : nullptr);
                             ri[f] = down(dids, P);
@@ -355,7 +356,7 @@ int main() {
                         if (d) std::printf("candidate_path pairs    top %d holes %d temperature %.1f: FAIL\n", top, holes, temp);
                         bad += d;
                         ++cases;
-                        cudaFree(dlp2);
+                        BASALT_GPU_CHECK_QUIET(cudaFree(dlp2));
                     }
             std::printf("candidate_path pairs    cases differing from the walk alone: %d of %d\n", bad, cases);
             if (bad) ++fails;
@@ -370,12 +371,12 @@ int main() {
                 auto hl = randn((size_t) LP * LR, 0.3f);
                 float *dlpl = up(lpl), *dhl = up(hl), *dcl = nullptr, *dpl = nullptr;
                 int32_t* dil = nullptr;
-                cudaMalloc(&dcl, (size_t) LP * 4);
-                cudaMalloc(&dil, (size_t) LP * 4);
-                cudaMalloc(&dpl, basalt::kernels::candidate_path_pair_floats(LP, LT) * 4);
+                BASALT_GPU_CHECK(cudaMalloc(&dcl, (size_t) LP * 4));
+                BASALT_GPU_CHECK(cudaMalloc(&dil, (size_t) LP * 4));
+                BASALT_GPU_CHECK(cudaMalloc(&dpl, basalt::kernels::candidate_path_pair_floats(LP, LT) * 4));
                 std::vector<int32_t> li[2];
                 for (int f = 0; f < 2; ++f) {
-                    cudaMemset(dil, 0xff, (size_t) LP * 4);
+                    BASALT_GPU_CHECK(cudaMemset(dil, 0xff, (size_t) LP * 4));
                     basalt::kernels::candidate_path(dlpl, basalt::kernels::kLogprobStride, LT, dhl, dp, ds, LR, da, LP, dil,
                                                     dcl, {}, S, nullptr, nullptr, f ? dpl : nullptr);
                     li[f] = down(dil, LP);
@@ -383,15 +384,15 @@ int main() {
                 const bool d = cudaGetLastError() != cudaSuccess || li[0] != li[1];
                 std::printf("candidate_path pairs    %d positions (past the grid height): %s\n", LP, d ? "FAIL" : "same picks");
                 if (d) ++fails;
-                cudaFree(dlpl);
-                cudaFree(dhl);
-                cudaFree(dcl);
-                cudaFree(dil);
-                cudaFree(dpl);
+                BASALT_GPU_CHECK_QUIET(cudaFree(dlpl));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dhl));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dcl));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dil));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dpl));
             }
-            cudaFree(dq_ids);
-            cudaFree(dq_p);
-            cudaFree(dpairs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq_ids));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq_p));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dpairs));
         }
         {   // shortlisted codebooks (SelectorRows): the listed tokens' rows on the device, the whole tables in mapped host
             // memory for the others (a third of the vocabulary here, among the candidates and as the anchor).  Ids, conf and
@@ -406,23 +407,23 @@ int main() {
                 std::memcpy(&lsucc[i * R], &succ[(size_t) listed[i] * R], (size_t) R * 2);
             }
             uint16_t *hpa = nullptr, *hsa = nullptr, *vpa = nullptr, *vsa = nullptr;
-            cudaHostAlloc((void**) &hpa, pred.size() * 2, cudaHostAllocMapped);
-            cudaHostAlloc((void**) &hsa, succ.size() * 2, cudaHostAllocMapped);
+            BASALT_GPU_CHECK(cudaHostAlloc((void**) &hpa, pred.size() * 2, cudaHostAllocMapped));
+            BASALT_GPU_CHECK(cudaHostAlloc((void**) &hsa, succ.size() * 2, cudaHostAllocMapped));
             std::memcpy(hpa, pred.data(), pred.size() * 2);
             std::memcpy(hsa, succ.data(), succ.size() * 2);
-            cudaHostGetDevicePointer((void**) &vpa, hpa, 0);
-            cudaHostGetDevicePointer((void**) &vsa, hsa, 0);
+            BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &vpa, hpa, 0));
+            BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &vsa, hsa, 0));
             uint16_t *dlpred = up(lpred), *dlsucc = up(lsucc);
             int32_t* dcol = up(col);
             const basalt::kernels::SelectorRows sel{dcol, vpa, vsa};
             float* dpairs = nullptr;
-            cudaMalloc(&dpairs, basalt::kernels::candidate_path_pair_floats(P, K) * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dpairs, basalt::kernels::candidate_path_pair_floats(P, K) * 4));
             int32_t *dq_ids = nullptr, *dan = up(std::vector<int32_t>{17, 16}), *dsi = nullptr;   // a listed and an unlisted anchor
             float *dq_p = nullptr, *dsc = nullptr;
-            cudaMalloc(&dq_ids, (size_t) P * K * 4);
-            cudaMalloc(&dq_p, (size_t) P * K * 4);
-            cudaMalloc(&dsi, (size_t) 2 * P * 4);
-            cudaMalloc(&dsc, (size_t) 2 * P * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dq_ids, (size_t) P * K * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dq_p, (size_t) P * K * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dsi, (size_t) 2 * P * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dsc, (size_t) 2 * P * 4));
             int unlisted = 0;
             for (int p = 0; p < P; ++p)
                 for (int k = 0; k < K; ++k) {
@@ -444,10 +445,10 @@ int main() {
                             std::vector<int32_t> ri[2], rq[2];
                             std::vector<float> rc[2], rp[2];
                             for (int sl = 0; sl < 2; ++sl) {
-                                cudaMemset(dids, 0xff, P * 4);
-                                cudaMemset(dconf, 0xff, P * 4);
-                                cudaMemset(dq_ids, 0xff, (size_t) P * K * 4);
-                                cudaMemset(dq_p, 0xff, (size_t) P * K * 4);
+                                BASALT_GPU_CHECK(cudaMemset(dids, 0xff, P * 4));
+                                BASALT_GPU_CHECK(cudaMemset(dconf, 0xff, P * 4));
+                                BASALT_GPU_CHECK(cudaMemset(dq_ids, 0xff, (size_t) P * K * 4));
+                                BASALT_GPU_CHECK(cudaMemset(dq_p, 0xff, (size_t) P * K * 4));
                                 basalt::kernels::candidate_path(dlp, basalt::kernels::kLogprobStride, top, dh, sl ? dlpred : dp,
                                                                 sl ? dlsucc : ds, R, dan + a, P, dids, dconf, dr, S, nullptr,
                                                                 nullptr, f ? dpairs : nullptr,
@@ -470,8 +471,8 @@ int main() {
                 std::vector<int32_t> si[2];
                 std::vector<float> sc[2];
                 for (int sl = 0; sl < 2; ++sl) {
-                    cudaMemset(dsi, 0xff, (size_t) 2 * P * 4);
-                    cudaMemset(dsc, 0xff, (size_t) 2 * P * 4);
+                    BASALT_GPU_CHECK(cudaMemset(dsi, 0xff, (size_t) 2 * P * 4));
+                    BASALT_GPU_CHECK(cudaMemset(dsc, 0xff, (size_t) 2 * P * 4));
                     basalt::kernels::candidate_path_slots(dlp, basalt::kernels::kLogprobStride, K, dh, sl ? dlpred : dp,
                                                           sl ? dlsucc : ds, R, dan, P, dsi, dsc, 2, 0, 0, 1, P, S,
                                                           sl ? sel : basalt::kernels::SelectorRows{});
@@ -487,27 +488,27 @@ int main() {
             std::printf("candidate_path shortlist cases differing from the whole tables: %d of %d (%d of %d candidates "
                         "unlisted)\n", bad, cases, unlisted, P * K);
             if (bad || unlisted == 0 || unlisted == P * K) ++fails;
-            cudaFree(dlpred);
-            cudaFree(dlsucc);
-            cudaFree(dcol);
-            cudaFree(dpairs);
-            cudaFree(dq_ids);
-            cudaFree(dq_p);
-            cudaFree(dan);
-            cudaFree(dsi);
-            cudaFree(dsc);
-            cudaFreeHost(hpa);
-            cudaFreeHost(hsa);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dlpred));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dlsucc));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dcol));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dpairs));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq_ids));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq_p));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dan));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dsi));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dsc));
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(hpa));
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(hsa));
         }
         {   // microbench at the DFlash 2 selector's shape: a full-vocabulary codebook, 16 candidates, 7 positions; 64
             // candidate sets in turn, so most codebook rows come from DRAM
             const int BV = 248320, BK = 16, NS = 64;
             uint16_t *bp = nullptr, *bs = nullptr;
             float *blp = nullptr, *bpairs = nullptr;
-            cudaMalloc(&bp, (size_t) BV * R * 2);
-            cudaMalloc(&bs, (size_t) BV * R * 2);
-            cudaMemset(bp, 0x3c, (size_t) BV * R * 2);
-            cudaMemset(bs, 0x3c, (size_t) BV * R * 2);
+            BASALT_GPU_CHECK(cudaMalloc(&bp, (size_t) BV * R * 2));
+            BASALT_GPU_CHECK(cudaMalloc(&bs, (size_t) BV * R * 2));
+            BASALT_GPU_CHECK(cudaMemset(bp, 0x3c, (size_t) BV * R * 2));
+            BASALT_GPU_CHECK(cudaMemset(bs, 0x3c, (size_t) BV * R * 2));
             std::vector<float> lps((size_t) NS * P * basalt::kernels::kLogprobStride, 0.f);
             for (int q = 0; q < NS * P; ++q)
                 for (int k = 0; k < BK; ++k) {
@@ -516,22 +517,22 @@ int main() {
                     lps[(size_t) q * basalt::kernels::kLogprobStride + 3 + 2 * k] = -0.3f * k + 0.1f * nd(rng);
                 }
             blp = up(lps);
-            cudaMalloc(&bpairs, basalt::kernels::candidate_path_pair_floats(P, BK) * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&bpairs, basalt::kernels::candidate_path_pair_floats(P, BK) * 4));
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
             for (int f = 0; f < 2; ++f) {
                 const int iters = 640;
                 for (int it = -NS; it < iters; ++it) {
-                    if (it == 0) cudaEventRecord(e0, S);
+                    if (it == 0) BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                     basalt::kernels::candidate_path(blp + (size_t) ((it + NS) % NS) * P * basalt::kernels::kLogprobStride,
                                                     basalt::kernels::kLogprobStride, BK, dh, bp, bs, R, da, P, dids, dconf, {},
                                                     S, nullptr, nullptr, f ? bpairs : nullptr);
                 }
-                cudaEventRecord(e1, S);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, S));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 std::printf("  bench candidate_path K=%d R=%d P=%d vocab %d %s: %.2f us per call\n", BK, R, P, BV,
                             f ? "pairs + walk" : "walk alone", 1e3 * ms / iters);
             }
@@ -545,18 +546,18 @@ int main() {
                         const int32_t id = (int32_t) (rng() % (BV / 6)) * 6;
                         std::memcpy(&lps[(size_t) q * basalt::kernels::kLogprobStride + 2 + 2 * k], &id, 4);
                     }
-                cudaMemcpy(blp, lps.data(), lps.size() * 4, cudaMemcpyHostToDevice);
+                BASALT_GPU_CHECK(cudaMemcpy(blp, lps.data(), lps.size() * 4, cudaMemcpyHostToDevice));
                 uint16_t *lp_ = nullptr, *ls_ = nullptr, *hpa = nullptr, *hsa = nullptr, *vpa = nullptr, *vsa = nullptr;
-                cudaMalloc(&lp_, (size_t) nl * R * 2);
-                cudaMalloc(&ls_, (size_t) nl * R * 2);
-                cudaMemset(lp_, 0x3c, (size_t) nl * R * 2);
-                cudaMemset(ls_, 0x3c, (size_t) nl * R * 2);
-                cudaHostAlloc((void**) &hpa, (size_t) BV * R * 2, cudaHostAllocMapped);
-                cudaHostAlloc((void**) &hsa, (size_t) BV * R * 2, cudaHostAllocMapped);
+                BASALT_GPU_CHECK(cudaMalloc(&lp_, (size_t) nl * R * 2));
+                BASALT_GPU_CHECK(cudaMalloc(&ls_, (size_t) nl * R * 2));
+                BASALT_GPU_CHECK(cudaMemset(lp_, 0x3c, (size_t) nl * R * 2));
+                BASALT_GPU_CHECK(cudaMemset(ls_, 0x3c, (size_t) nl * R * 2));
+                BASALT_GPU_CHECK(cudaHostAlloc((void**) &hpa, (size_t) BV * R * 2, cudaHostAllocMapped));
+                BASALT_GPU_CHECK(cudaHostAlloc((void**) &hsa, (size_t) BV * R * 2, cudaHostAllocMapped));
                 std::memset(hpa, 0x3c, (size_t) BV * R * 2);
                 std::memset(hsa, 0x3c, (size_t) BV * R * 2);
-                cudaHostGetDevicePointer((void**) &vpa, hpa, 0);
-                cudaHostGetDevicePointer((void**) &vsa, hsa, 0);
+                BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &vpa, hpa, 0));
+                BASALT_GPU_CHECK(cudaHostGetDevicePointer((void**) &vsa, hsa, 0));
                 int32_t *dcol = up(col), *anc = nullptr;
                 std::vector<int32_t> av(NS);
                 for (int q = 0; q < NS; ++q) av[(size_t) q] = q % 8 == 0 ? 6 * (int32_t) (rng() % (BV / 6)) + 1 : 6 * q;
@@ -566,39 +567,39 @@ int main() {
                     const int iters = 640;
                     const bool sl = c >= 2, f = c % 2;
                     for (int it = -NS; it < iters; ++it) {
-                        if (it == 0) cudaEventRecord(e0, S);
+                        if (it == 0) BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                         const int q = (it + NS) % NS;
                         basalt::kernels::candidate_path(blp + (size_t) q * P * basalt::kernels::kLogprobStride,
                                                         basalt::kernels::kLogprobStride, BK, dh, sl ? lp_ : bp, sl ? ls_ : bs, R,
                                                         anc + q, P, dids, dconf, {}, S, nullptr, nullptr, f ? bpairs : nullptr,
                                                         sl ? sel : basalt::kernels::SelectorRows{});
                     }
-                    cudaEventRecord(e1, S);
-                    cudaEventSynchronize(e1);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, S));
+                    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     std::printf("  bench candidate_path listed candidates, an eighth of the anchors unlisted, %s %s: %.2f us "
                                 "per call\n", sl ? "shortlist" : "whole tables", f ? "pairs + walk" : "walk alone",
                                 1e3 * ms / iters);
                 }
-                cudaFree(lp_);
-                cudaFree(ls_);
-                cudaFree(dcol);
-                cudaFree(anc);
-                cudaFreeHost(hpa);
-                cudaFreeHost(hsa);
+                BASALT_GPU_CHECK_QUIET(cudaFree(lp_));
+                BASALT_GPU_CHECK_QUIET(cudaFree(ls_));
+                BASALT_GPU_CHECK_QUIET(cudaFree(dcol));
+                BASALT_GPU_CHECK_QUIET(cudaFree(anc));
+                BASALT_GPU_CHECK_QUIET(cudaFreeHost(hpa));
+                BASALT_GPU_CHECK_QUIET(cudaFreeHost(hsa));
             }
-            cudaEventDestroy(e0);
-            cudaEventDestroy(e1);
-            cudaFree(bp);
-            cudaFree(bs);
-            cudaFree(blp);
-            cudaFree(bpairs);
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+            BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+            BASALT_GPU_CHECK_QUIET(cudaFree(bp));
+            BASALT_GPU_CHECK_QUIET(cudaFree(bs));
+            BASALT_GPU_CHECK_QUIET(cudaFree(blp));
+            BASALT_GPU_CHECK_QUIET(cudaFree(bpairs));
         }
         // Best-first tree versus a double-precision CPU queue, including parent/depth/visibility metadata.
         using basalt::kernels::DraftTree;
         DraftTree* dtree = nullptr;
-        cudaMalloc(&dtree, sizeof(DraftTree));
+        BASALT_GPU_CHECK(cudaMalloc(&dtree, sizeof(DraftTree)));
         basalt::kernels::candidate_tree(dlp, basalt::kernels::kLogprobStride, K, dh, dp, ds, R, da, P, 32, dtree, S);
         const auto tree = down(dtree, 1)[0];
         struct Edge { double score; int parent, token; };
@@ -645,27 +646,27 @@ int main() {
         std::printf("candidate_tree          nodes differing from CPU best-first: %d\n", tree_diff);
         if (tree_diff) ++fails;
         cudaEvent_t begin, end;
-        cudaEventCreate(&begin); cudaEventCreate(&end);
+        BASALT_GPU_CHECK(cudaEventCreate(&begin)); BASALT_GPU_CHECK(cudaEventCreate(&end));
         for (int nodes : {16, 32}) {
-            cudaEventRecord(begin, S);
+            BASALT_GPU_CHECK(cudaEventRecord(begin, S));
             for (int repeat = 0; repeat < 100; ++repeat)
                 basalt::kernels::candidate_tree(dlp, basalt::kernels::kLogprobStride, K, dh, dp, ds, R, da, P, nodes, dtree, S);
-            cudaEventRecord(end, S);
-            cudaEventSynchronize(end);
+            BASALT_GPU_CHECK(cudaEventRecord(end, S));
+            BASALT_GPU_CHECK(cudaEventSynchronize(end));
             float ms;
-            cudaEventElapsedTime(&ms, begin, end);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, begin, end));
             int expanded = 0;
             for (int i = 0; i + 1 < nodes; ++i) expanded += depths[i] < P;
             std::printf("  bench candidate_tree nodes=%d K=64 R=256 cache-warm: %.1f us, %.1f effective GB/s\n",
                         nodes, ms * 10.0, expanded * R * (6.0 + 2.0 * K) / (ms * 10.0) / 1e3);
         }
-        cudaEventDestroy(begin); cudaEventDestroy(end);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(begin)); BASALT_GPU_CHECK_QUIET(cudaEventDestroy(end));
         std::fill(lp.begin(), lp.end(), 0.0f);
         for (int p = 0; p < P; ++p)
             for (int k = 0; k < K; ++k)
                 std::memcpy(&lp[(size_t) p * basalt::kernels::kLogprobStride + 2 + 2 * k], &k, sizeof(k));
-        cudaMemcpyAsync(dlp, lp.data(), lp.size() * sizeof(float), cudaMemcpyHostToDevice, S);
-        cudaMemsetAsync(dh, 0, h.size() * sizeof(float), S);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(dlp, lp.data(), lp.size() * sizeof(float), cudaMemcpyHostToDevice, S));
+        BASALT_GPU_CHECK(cudaMemsetAsync(dh, 0, h.size() * sizeof(float), S));
         basalt::kernels::candidate_tree(dlp, basalt::kernels::kLogprobStride, K, dh, dp, ds, R, da, P, 32, dtree, S);
         const auto tied = down(dtree, 1)[0];
         int tie_diff = tied.n_nodes != 32;
@@ -673,7 +674,7 @@ int main() {
             tie_diff += tied.tokens[i] != i - 1 || tied.parent[i] != 0 || tied.depth[i] != 1 || tied.mask[i] != (1u | (1u << i));
         std::printf("candidate_tree          stable tied frontier differences: %d\n", tie_diff);
         if (tie_diff) ++fails;
-        cudaFree(dtree);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dtree));
     }
     // gqa_window_attn: the DFlash 2 drafter's shape (8 non-causal rows over a 2048-cell window, each row its own), then
     // Inkling 2's DSpark (24 query heads, every row of the block in the anchor's 1,024-position window); both caches wrap
@@ -694,8 +695,8 @@ int main() {
         float* dq = up(q);
         uint16_t *dk = up(kc), *dv = up(vc);
         float *dout = nullptr, *dscr = nullptr;
-        cudaMalloc(&dout, (size_t) B * NH * HD * 4);
-        cudaMalloc(&dscr, basalt::kernels::gqa_decode_scratch_floats(CAP, B, NH, HD) * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&dout, (size_t) B * NH * HD * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&dscr, basalt::kernels::gqa_decode_scratch_floats(CAP, B, NH, HD) * 4));
         basalt::kernels::gqa_window_attn(dq, dk, dv, NH, NKV, HD, pos, B, pos + B, W, CAP, dscr, CAP, dout, S, wc.block);
         auto out = down(dout, (size_t) B * NH * HD);
         std::vector<double> want(out.size());
@@ -722,18 +723,18 @@ int main() {
                 }
             }
         report(wc.name, out, want, 2e-4);
-        cudaFree(dq);
-        cudaFree(dk);
-        cudaFree(dv);
-        cudaFree(dout);
-        cudaFree(dscr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dk));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dv));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dout));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dscr));
     }
     {   // f32_rows_dot: K % 32 != 0 fallback (K = 48, K % 16 == 0) and T = 1023, 1024, 3072 dispatch boundaries
         for (const int TR : {65, 1024}) {
             const int NR = 67, KR = 48;
             auto x = randn((size_t) TR * KR), w = randn((size_t) NR * KR, 0.2f);
             float *dx = up(x), *dw = up(w), *dy = nullptr;
-            cudaMalloc(&dy, (size_t) TR * NR * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dy, (size_t) TR * NR * 4));
             basalt::kernels::f32_rows_dot(dx, dw, dy, TR, NR, KR, S);
             auto y = down(dy, (size_t) TR * NR);
             std::vector<double> want(y.size());
@@ -744,17 +745,17 @@ int main() {
                     want[(size_t) r * NR + n] = acc;
                 }
             report(TR == 65 ? "f32_rows_dot K=48" : "f32_rows_dot K=48 1K", y, want, 1e-4);
-            cudaFree(dx);
-            cudaFree(dw);
-            cudaFree(dy);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dy));
         }
         {
             const int TMAX = 3072, NR = 130, KR = 64;
             auto x = randn((size_t) TMAX * KR), w = randn((size_t) NR * KR, 0.2f);
             float *dx = up(x), *dw = up(w), *dy_1023 = nullptr, *dy_1024 = nullptr, *dy_3072 = nullptr;
-            cudaMalloc(&dy_1023, (size_t) 1023 * NR * 4);
-            cudaMalloc(&dy_1024, (size_t) 1024 * NR * 4);
-            cudaMalloc(&dy_3072, (size_t) TMAX * NR * 4);
+            BASALT_GPU_CHECK(cudaMalloc(&dy_1023, (size_t) 1023 * NR * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dy_1024, (size_t) 1024 * NR * 4));
+            BASALT_GPU_CHECK(cudaMalloc(&dy_3072, (size_t) TMAX * NR * 4));
             basalt::kernels::f32_rows_dot(dx, dw, dy_1023, 1023, NR, KR, S);
             basalt::kernels::f32_rows_dot(dx, dw, dy_1024, 1024, NR, KR, S);
             basalt::kernels::f32_rows_dot(dx, dw, dy_3072, TMAX, NR, KR, S);
@@ -780,11 +781,11 @@ int main() {
             const bool bit_1024 = std::memcmp(y1024.data(), y3072.data(), y1024.size() * 4) == 0;
             std::printf("f32_rows_dot tiles    T=1023/1024/3072 %s\n", (bit_1023 && bit_1024) ? "bitwise" : "FAIL");
             if (!(bit_1023 && bit_1024)) ++fails;
-            cudaFree(dx);
-            cudaFree(dw);
-            cudaFree(dy_1023);
-            cudaFree(dy_1024);
-            cudaFree(dy_3072);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dy_1023));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dy_1024));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dy_3072));
         }
     }
     std::printf("%s\n", fails ? "FAIL" : "PASS");

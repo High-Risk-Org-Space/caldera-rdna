@@ -23,6 +23,7 @@
 // and wide, with its ring in L2 and out of it, at Inkling's geometry and at Qwen4's (16 / 2 heads, windows of
 // 128..2048 positions on the drafter's splits).  Exit 77 without a GPU.
 #include "basalt/kernels/f16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/gqa_attn.hpp"
 
 #include <cuda_runtime.h>
@@ -270,18 +271,18 @@ int main(int argc, char** argv) {
         if (seg_diff) ++fails;
         if (bench) {
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
-            cudaEventRecord(e0, S);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
+            BASALT_GPU_CHECK(cudaEventRecord(e0, S));
             for (int i = 0; i < 100; ++i)
                 basalt::kernels::gqa_window_attn_segs(dsq, NH, NKV, HD, segs, NSEG, sscr, scells, dso, S);
-            cudaEventRecord(e1, S);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, S));
             ck(cudaEventSynchronize(e1), "bench");
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             std::printf("bench: window attention, %d segments x %d rows in one launch: %.1f us\n", NSEG, T, 1e3 * ms / 100);
         }
-        cudaFree(dsq); cudaFree(dso); cudaFree(done); cudaFree(sscr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dsq)); BASALT_GPU_CHECK_QUIET(cudaFree(dso)); BASALT_GPU_CHECK_QUIET(cudaFree(done)); BASALT_GPU_CHECK_QUIET(cudaFree(sscr));
     }
 
     // the int8 cache: the same cases on the full and ring caches quantized; each output bitwise the fp16 path's on the
@@ -429,15 +430,15 @@ int main(int argc, char** argv) {
             const bool seen = std::memcmp(&swapped[r1], &seg8[r1], n1 * 4) != 0;
             std::printf("gqa_window_attn_segs: segment 1 read with segment 0's scales differs: %s\n", seen ? "yes" : "NO");
             if (!seen) ++fails;
-            cudaFree(full2.dk); cudaFree(full2.dv); cudaFree(ring2.dk); cudaFree(ring2.dv);
-            cudaFree(q82.d.k); cudaFree(q82.d.v); cudaFree(q82.d.ks); cudaFree(q82.d.vs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(full2.dk)); BASALT_GPU_CHECK_QUIET(cudaFree(full2.dv)); BASALT_GPU_CHECK_QUIET(cudaFree(ring2.dk)); BASALT_GPU_CHECK_QUIET(cudaFree(ring2.dv));
+            BASALT_GPU_CHECK_QUIET(cudaFree(q82.d.k)); BASALT_GPU_CHECK_QUIET(cudaFree(q82.d.v)); BASALT_GPU_CHECK_QUIET(cudaFree(q82.d.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(q82.d.vs));
         }
         for (int i = 0; i < 2; ++i) {
-            cudaFree(deq[i].dk); cudaFree(deq[i].dv);
-            cudaFree(q8[i].d.k); cudaFree(q8[i].d.v); cudaFree(q8[i].d.ks); cudaFree(q8[i].d.vs);
+            BASALT_GPU_CHECK_QUIET(cudaFree(deq[i].dk)); BASALT_GPU_CHECK_QUIET(cudaFree(deq[i].dv));
+            BASALT_GPU_CHECK_QUIET(cudaFree(q8[i].d.k)); BASALT_GPU_CHECK_QUIET(cudaFree(q8[i].d.v)); BASALT_GPU_CHECK_QUIET(cudaFree(q8[i].d.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(q8[i].d.vs));
         }
     }
-    cudaFree(full.dk); cudaFree(full.dv); cudaFree(ring.dk); cudaFree(ring.dv); cudaFree(dscr); cudaFree(dwide);
+    BASALT_GPU_CHECK_QUIET(cudaFree(full.dk)); BASALT_GPU_CHECK_QUIET(cudaFree(full.dv)); BASALT_GPU_CHECK_QUIET(cudaFree(ring.dk)); BASALT_GPU_CHECK_QUIET(cudaFree(ring.dv)); BASALT_GPU_CHECK_QUIET(cudaFree(dscr)); BASALT_GPU_CHECK_QUIET(cudaFree(dwide));
 
     // DFlash 2's sliding layers through the wide reader
     {
@@ -508,14 +509,14 @@ int main(int argc, char** argv) {
             const bool bits = !std::memcmp(one.data(), devout.data(), blk * 4);
             std::printf("gqa_window_attn_segs pos_dev: bitwise the host call's rows: %s\n", bits ? "yes" : "NO");
             if (!bits) ++fails;
-            cudaFree(dpos);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dpos));
         }
         if (bench) {
             // 96 MiB written before a cold call: the ring leaves L2 as a verify pass between drafts makes it
             uint8_t* flush = dev<uint8_t>((size_t) 96 << 20);
             cudaEvent_t e0, e1;
-            cudaEventCreate(&e0);
-            cudaEventCreate(&e1);
+            BASALT_GPU_CHECK(cudaEventCreate(&e0));
+            BASALT_GPU_CHECK(cudaEventCreate(&e1));
             const basalt::kernels::GqaWindowSeg& g = segs[0];
             for (const bool wide_call : {false, true})
                 for (const bool cold : {false, true}) {
@@ -528,20 +529,20 @@ int main(int argc, char** argv) {
                     const int iters = 50;
                     for (int i = 0; i < iters + 3; ++i) {
                         if (cold) ck(cudaMemsetAsync(flush, i & 0xff, (size_t) 96 << 20, S), "flush");
-                        cudaEventRecord(e0, S);
+                        BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                         call();
-                        cudaEventRecord(e1, S);
+                        BASALT_GPU_CHECK(cudaEventRecord(e1, S));
                         ck(cudaEventSynchronize(e1), "bench");
                         float ms = 0;
-                        cudaEventElapsedTime(&ms, e0, e1);
+                        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                         if (i >= 3) us += 1e3 * ms;
                     }
                     std::printf("bench: DFlash 2 window attention %s, %d rows x a %lld-position window, ring %s: %.1f us\n",
                                 wide_call ? "wide" : "plain", DT, (long long) dwin, cold ? "out of L2" : "in L2", us / iters);
                 }
-            cudaFree(flush);
+            BASALT_GPU_CHECK_QUIET(cudaFree(flush));
         }
-        cudaFree(dc.dk); cudaFree(dc.dv); cudaFree(ddq); cudaFree(dall); cudaFree(done); cudaFree(dscr2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dc.dk)); BASALT_GPU_CHECK_QUIET(cudaFree(dc.dv)); BASALT_GPU_CHECK_QUIET(cudaFree(ddq)); BASALT_GPU_CHECK_QUIET(cudaFree(dall)); BASALT_GPU_CHECK_QUIET(cudaFree(done)); BASALT_GPU_CHECK_QUIET(cudaFree(dscr2));
     }
 
     // gqa_window_attn_segs with pos_dev != nullptr must derive the sliding-window chunk base on-device so a single
@@ -700,9 +701,9 @@ int main(int argc, char** argv) {
                     pd_ok, pd_tot, pd_ref_abs, pd_ref_rel, ref_bad ? "  FAIL" : "");
         if (ref_bad) ++fails;
 
-        cudaFree(q8_df.d.k); cudaFree(q8_df.d.v); cudaFree(q8_df.d.ks); cudaFree(q8_df.d.vs);
-        cudaFree(dq_df); cudaFree(dk_df); cudaFree(dv_df); cudaFree(dscr_df);
-        cudaFree(do_ref); cudaFree(do_dev); cudaFree(do16_ref); cudaFree(do16_dev); cudaFree(dpos_df);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q8_df.d.k)); BASALT_GPU_CHECK_QUIET(cudaFree(q8_df.d.v)); BASALT_GPU_CHECK_QUIET(cudaFree(q8_df.d.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(q8_df.d.vs));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dq_df)); BASALT_GPU_CHECK_QUIET(cudaFree(dk_df)); BASALT_GPU_CHECK_QUIET(cudaFree(dv_df)); BASALT_GPU_CHECK_QUIET(cudaFree(dscr_df));
+        BASALT_GPU_CHECK_QUIET(cudaFree(do_ref)); BASALT_GPU_CHECK_QUIET(cudaFree(do_dev)); BASALT_GPU_CHECK_QUIET(cudaFree(do16_ref)); BASALT_GPU_CHECK_QUIET(cudaFree(do16_dev)); BASALT_GPU_CHECK_QUIET(cudaFree(dpos_df));
     }
 
     // DMTP geometry (16 x 256 query heads, 2 KV heads, block of 8, wide fp16 ring): verify that calling gqa_warmup()
@@ -848,8 +849,8 @@ int main(int argc, char** argv) {
                     dm_ok, dm_pos.size(), dm_abs, dm_rel, (ref_bad || !smem_ok) ? "  FAIL" : "");
         if (ref_bad || !smem_ok) ++fails;
 
-        cudaFree(dq_dm); cudaFree(dk_dm); cudaFree(dv_dm); cudaFree(dscr_dm);
-        cudaFree(do_ref); cudaFree(do_dev); cudaFree(dpos_dm);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dq_dm)); BASALT_GPU_CHECK_QUIET(cudaFree(dk_dm)); BASALT_GPU_CHECK_QUIET(cudaFree(dv_dm)); BASALT_GPU_CHECK_QUIET(cudaFree(dscr_dm));
+        BASALT_GPU_CHECK_QUIET(cudaFree(do_ref)); BASALT_GPU_CHECK_QUIET(cudaFree(do_dev)); BASALT_GPU_CHECK_QUIET(cudaFree(dpos_dm));
     }
 
     if (bench) {
@@ -871,8 +872,8 @@ int main(int argc, char** argv) {
         ck(cudaMemset(b8.vs, 0x2c, (size_t) cap * NKV * (HD / 64) * 2), "memset");
         float* bs = dev<float>(basalt::kernels::gqa_decode_scratch_floats(cap, BW, NH, HD));
         cudaEvent_t e0, e1;
-        cudaEventCreate(&e0);
-        cudaEventCreate(&e1);
+        BASALT_GPU_CHECK(cudaEventCreate(&e0));
+        BASALT_GPU_CHECK(cudaEventCreate(&e1));
         for (int64_t depth : {4096LL, 8192LL, 16384LL, 32768LL, 65536LL, 102400LL, 131072LL, 163840LL - 64}) {
             for (int T : {1, 5, 8, 16, 32})
                 for (const bool i8 : {false, true}) {
@@ -885,12 +886,12 @@ int main(int argc, char** argv) {
                     };
                     for (int i = 0; i < 3; ++i) call();
                     const int iters = depth > 65536 ? 20 : 50;
-                    cudaEventRecord(e0, S);
+                    BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                     for (int i = 0; i < iters; ++i) call();
-                    cudaEventRecord(e1, S);
+                    BASALT_GPU_CHECK(cudaEventRecord(e1, S));
                     ck(cudaEventSynchronize(e1), "bench");
                     float ms = 0;
-                    cudaEventElapsedTime(&ms, e0, e1);
+                    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                     // fp16: 2 bytes a value; int8: a byte a value and a 2-byte scale per 64
                     const double row = i8 ? HD + (HD / 64) * 2 : HD * 2;
                     const double us = 1e3 * ms / iters, bytes = (double) hi * NKV * row * 2;
@@ -906,12 +907,12 @@ int main(int argc, char** argv) {
                 basalt::kernels::gqa_window_attn(dq, bk, bv, NH, NKV, HD, pos, T, hi, rw, rcap, bs, hi - (pos - rw + 1) + 64, dout, S, true);
             };
             for (int i = 0; i < 3; ++i) call();
-            cudaEventRecord(e0, S);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, S));
             for (int i = 0; i < 200; ++i) call();
-            cudaEventRecord(e1, S);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, S));
             ck(cudaEventSynchronize(e1), "bench");
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             std::printf("bench: window attention %d rows x a %lld-position window in a %lld-cell ring: %.1f us\n", T, (long long) rw,
                         (long long) rcap, 1e3 * ms / 200);
         }
@@ -932,14 +933,14 @@ int main(int argc, char** argv) {
                         const int iters = 100;
                         for (int i = 0; i < iters + 3; ++i) {
                             if (cold) ck(cudaMemsetAsync(flush, i & 0xff, (size_t) 96 << 20, S), "flush");
-                            cudaEventRecord(e0, S);
+                            BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                             if (wide_call) basalt::kernels::gqa_window_attn_segs(dq, QH, QKV, HD, &g, 1, qs, qcells, dout, S, true);
                             else basalt::kernels::gqa_window_attn(dq, bk, bv, QH, QKV, HD, pos, QT, pos + QT, w, qcap, qs, qcells,
                                                                   dout, S);
-                            cudaEventRecord(e1, S);
+                            BASALT_GPU_CHECK(cudaEventRecord(e1, S));
                             ck(cudaEventSynchronize(e1), "bench");
                             float ms = 0;
-                            cudaEventElapsedTime(&ms, e0, e1);
+                            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                             if (i >= 3) us += 1e3 * ms;
                         }
                         std::printf("bench: Qwen4 DFlash 2 window attention %s, %d rows x a %lld-position window (%d x 128 heads, %d KV), "
@@ -948,24 +949,24 @@ int main(int argc, char** argv) {
                     }
                     {   // calls back to back: the launches queued ahead of the GPU, so no host gap inside a call
                         const int iters = 200;
-                        cudaEventRecord(e0, S);
+                        BASALT_GPU_CHECK(cudaEventRecord(e0, S));
                         for (int i = 0; i < iters; ++i) {
                             if (wide_call) basalt::kernels::gqa_window_attn_segs(dq, QH, QKV, HD, &g, 1, qs, qcells, dout, S, true);
                             else basalt::kernels::gqa_window_attn(dq, bk, bv, QH, QKV, HD, pos, QT, pos + QT, w, qcap, qs, qcells,
                                                                   dout, S);
                         }
-                        cudaEventRecord(e1, S);
+                        BASALT_GPU_CHECK(cudaEventRecord(e1, S));
                         ck(cudaEventSynchronize(e1), "bench");
                         float ms = 0;
-                        cudaEventElapsedTime(&ms, e0, e1);
+                        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                         std::printf("bench: Qwen4 DFlash 2 window attention %s, %d rows x a %lld-position window, back to back: %.2f us\n",
                                     wide_call ? "wide" : "plain", QT, (long long) w, 1e3 * ms / iters);
                     }
                 }
-            cudaFree(qs);
-            cudaFree(flush);
+            BASALT_GPU_CHECK_QUIET(cudaFree(qs));
+            BASALT_GPU_CHECK_QUIET(cudaFree(flush));
         }
-        cudaFree(bk); cudaFree(bv); cudaFree(bs); cudaFree(b8.k); cudaFree(b8.v); cudaFree(b8.ks); cudaFree(b8.vs);
+        BASALT_GPU_CHECK_QUIET(cudaFree(bk)); BASALT_GPU_CHECK_QUIET(cudaFree(bv)); BASALT_GPU_CHECK_QUIET(cudaFree(bs)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.k)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.v)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.ks)); BASALT_GPU_CHECK_QUIET(cudaFree(b8.vs));
     }
     std::printf("%s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;

@@ -10,6 +10,7 @@
 // sweep over 12288 rows on the 128 x 256 tiles, per epilogue; a fit of the time a tile against its K stages splits it
 // into a cost a stage and a fixed cost a tile. BASALT_I8_RASTER applies as in the engine.
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -64,7 +65,7 @@ struct Pool {
         p.push_back(x);
         return x;
     }
-    ~Pool() { for (void* x : p) cudaFree(x); }
+    ~Pool() { for (void* x : p) BASALT_GPU_CHECK_QUIET(cudaFree(x)); }
 };
 
 // random codes in [-127, 127], scales near the models' magnitudes

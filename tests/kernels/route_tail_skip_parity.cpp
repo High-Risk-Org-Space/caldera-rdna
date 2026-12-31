@@ -10,6 +10,7 @@
 //
 // --bench: one launch of the window kernel at the largest window, timed over many launches.
 #include <cstddef>
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/route_lossy.hpp"
 
@@ -47,7 +48,7 @@ int main(int argc, char** argv) {
     const bool bench = argc > 1 && std::string(argv[1]) == "--bench";
     int nd = 0;
     if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
-        cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         std::printf("route_tail_skip_parity: no CUDA device, skipped\n");
         return 77;
     }
@@ -55,11 +56,11 @@ int main(int argc, char** argv) {
     int32_t *d_ids = nullptr, *d_tab[ResidentTabs::kMax] = {};
     float* d_w = nullptr;
     unsigned long long* d_cnt = nullptr;
-    cudaMalloc(&d_ids, kRouteTailSkipMax * 4);
-    cudaMalloc(&d_w, kRouteTailSkipMax * 4);
-    cudaMalloc(&d_cnt, 3 * 8);
-    for (auto& t : d_tab) cudaMalloc(&t, kMaxExperts * 4);
-    cudaMemset(d_cnt, 0, 3 * 8);
+    BASALT_GPU_CHECK(cudaMalloc(&d_ids, kRouteTailSkipMax * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_w, kRouteTailSkipMax * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_cnt, 3 * 8));
+    for (auto& t : d_tab) BASALT_GPU_CHECK(cudaMalloc(&t, kMaxExperts * 4));
+    BASALT_GPU_CHECK(cudaMemset(d_cnt, 0, 3 * 8));
     long bad = 0, dropped = 0, total = 0, missed = 0;
     for (int it = 0; it < 6000; ++it) {
         const int kExperts = kGeometries[it % 3].experts, kTop = kGeometries[it % 3].top;
@@ -98,19 +99,19 @@ int main(int argc, char** argv) {
         }
         ResidentTabs held;
         for (int q = 0; q < ntab; ++q) {
-            cudaMemcpy(d_tab[q], tab[q].data(), kExperts * 4, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(d_tab[q], tab[q].data(), kExperts * 4, cudaMemcpyHostToDevice));
             held.add(d_tab[q]);
         }
-        cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_w, w.data(), n * 4, cudaMemcpyHostToDevice);
-        cudaMemset(d_cnt, 0, 3 * 8);
+        BASALT_GPU_CHECK(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_w, w.data(), n * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemset(d_cnt, 0, 3 * 8));
         route_tail_skip(d_ids, d_w, held, n, kTop, R, kExperts, d_cnt, nullptr);
         std::vector<int32_t> gi(n);
         std::vector<float> gw(n);
         unsigned long long c[3] = {};
-        cudaMemcpy(gi.data(), d_ids, n * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(gw.data(), d_w, n * 4, cudaMemcpyDeviceToHost);
-        cudaMemcpy(c, d_cnt, sizeof c, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(gi.data(), d_ids, n * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(gw.data(), d_w, n * 4, cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(c, d_cnt, sizeof c, cudaMemcpyDeviceToHost));
         for (int i = 0; i < n; ++i) bad += gi[i] != want[i] || std::memcmp(&gw[i], &wantw[i], 4) != 0;
         bad += (long) c[0] != n || (long) c[1] != want_miss || (long) c[2] != want_drop;
         total += n;
@@ -126,22 +127,22 @@ int main(int argc, char** argv) {
         std::vector<int32_t> ids(kMaxT * kTop);
         std::vector<float> w(kMaxT * kTop, 0.1f);
         for (size_t i = 0; i < ids.size(); ++i) ids[i] = (int32_t) (rng() % kMaxExperts);
-        cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice));
         cudaStream_t s;
-        cudaStreamCreate(&s);
+        BASALT_GPU_CHECK(cudaStreamCreate(&s));
         constexpr int kRuns = 2000;
         for (int i = 0; i < 100; ++i) route_tail_skip(d_ids, d_w, held, kMaxT * kTop, kTop, 7, kMaxExperts, d_cnt, s);
-        cudaStreamSynchronize(s);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(s));
         cudaEvent_t a, b;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
-        cudaEventRecord(a, s);
+        BASALT_GPU_CHECK(cudaEventCreate(&a));
+        BASALT_GPU_CHECK(cudaEventCreate(&b));
+        BASALT_GPU_CHECK(cudaEventRecord(a, s));
         for (int i = 0; i < kRuns; ++i) route_tail_skip(d_ids, d_w, held, kMaxT * kTop, kTop, 7, kMaxExperts, d_cnt, s);
-        cudaEventRecord(b, s);
-        cudaEventSynchronize(b);
+        BASALT_GPU_CHECK(cudaEventRecord(b, s));
+        BASALT_GPU_CHECK(cudaEventSynchronize(b));
         float ms = 0;
-        cudaEventElapsedTime(&ms, a, b);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
         std::printf("route_tail_skip_parity: bench %d-token window, top 16, 4 tables: %.2f us per launch\n", kMaxT, 1000.0 * ms / kRuns);
     }
     return bad == 0 && dropped > 0 ? 0 : 1;

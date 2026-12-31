@@ -12,6 +12,7 @@
 // Q8_K blocks dequantized), accumulated in double; the SwiGLU limit applied in double.  The GPU / CPU outputs of one
 // entry must not depend on the window: the same entry alone, in a window and at another position is bitwise equal.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/iq_avx512.hpp"
@@ -417,7 +418,7 @@ void gpu_mmvq(cudaStream_t s) {
     const bool okd = ed.max_abs == 0.0 || ed.rms() < 1e-6;
     std::printf("gpu IQ1_S dequant vs ggml CPU dequantizer: rel RMS %.2e, max abs %.2e  %s\n", ed.rms(), ed.max_abs, okd ? "ok" : "FAIL");
     if (!okd) ++g_fail;
-    cudaFree(dw); cudaFree(dx); cudaFree(xq); cudaFree(dy); cudaFree(dq);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dy)); BASALT_GPU_CHECK_QUIET(cudaFree(dq));
 }
 
 // the grouped expert call: T tokens x K experts of NB distinct blobs, against double; then the window checks
@@ -495,7 +496,7 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
             kg::native_expert_grouped(L, dptr, dstart, dng, ddst, dtok, ng, n, xq, scr, dout, s);
         ck(cudaStreamSynchronize(s), "sync");
         out_rows = down(dout, (size_t) n * H);
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dng); cudaFree(ddst); cudaFree(dtok); cudaFree(scr); cudaFree(dout);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dptr)); BASALT_GPU_CHECK_QUIET(cudaFree(dstart)); BASALT_GPU_CHECK_QUIET(cudaFree(dng)); BASALT_GPU_CHECK_QUIET(cudaFree(ddst)); BASALT_GPU_CHECK_QUIET(cudaFree(dtok)); BASALT_GPU_CHECK_QUIET(cudaFree(scr)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     };
 
     // the window: 6 tokens x 6 distinct experts of 8, different expert sets per token
@@ -582,23 +583,23 @@ void gpu_pair(int gu, int d, bool bench, cudaStream_t s) {
             kg::native_expert_grouped_clamped(L, kLimit, dptr, dstart, dng, ddst, dtok, n, n, xq, scr, dout, s);
         ck(cudaStreamSynchronize(s), "sync");
         cudaEvent_t a, b;
-        cudaEventCreate(&a);
-        cudaEventCreate(&b);
+        BASALT_GPU_CHECK(cudaEventCreate(&a));
+        BASALT_GPU_CHECK(cudaEventCreate(&b));
         const int it = 200;
-        cudaEventRecord(a, s);
+        BASALT_GPU_CHECK(cudaEventRecord(a, s));
         for (int i = 0; i < it; ++i)
             kg::native_expert_grouped_clamped(L, kLimit, dptr, dstart, dng, ddst, dtok, n, n, xq, scr, dout, s);
-        cudaEventRecord(b, s);
-        cudaEventSynchronize(b);
+        BASALT_GPU_CHECK(cudaEventRecord(b, s));
+        BASALT_GPU_CHECK(cudaEventSynchronize(b));
         float ms = 0;
-        cudaEventElapsedTime(&ms, a, b);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
         const double us = ms * 1000.0 / it;
         const double bytes = (double) K * L.bytes;
         std::printf("bench gpu %s/%s grouped clamped, 1 token x %d experts: %.1f us/call, %.0f MB read, %.0f GB/s (weights only)\n",
                     nm(gu), nm(d), K, us, bytes / 1e6, bytes / (us * 1e3));
-        cudaFree(dptr); cudaFree(dstart); cudaFree(dng); cudaFree(ddst); cudaFree(dtok); cudaFree(scr); cudaFree(dout);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dptr)); BASALT_GPU_CHECK_QUIET(cudaFree(dstart)); BASALT_GPU_CHECK_QUIET(cudaFree(dng)); BASALT_GPU_CHECK_QUIET(cudaFree(ddst)); BASALT_GPU_CHECK_QUIET(cudaFree(dtok)); BASALT_GPU_CHECK_QUIET(cudaFree(scr)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
     }
-    cudaFree(blobs); cudaFree(dx); cudaFree(xq);
+    BASALT_GPU_CHECK_QUIET(cudaFree(blobs)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(xq));
 }
 #endif
 

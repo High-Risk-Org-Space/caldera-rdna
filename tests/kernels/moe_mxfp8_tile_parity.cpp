@@ -11,6 +11,7 @@
 //     as one call over all of them.
 //   - a microbench line per window size: microseconds per call and the expert weight bytes read per second.
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/moe_ffn.hpp"
 
@@ -153,7 +154,7 @@ int main() {
         hp.assign((size_t) n * K * F, 0.0f);
         for (int en = 0; en < n * K; ++en)
             for (int r = 0; r < F; ++r) hp[(size_t) dst[(size_t) en] * F + r] = bf(h16[(size_t) en * F + basalt::kernels::xt::xh_pos(r)]);
-        cudaFree(dgi);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dgi));
     };
     auto choices = [&](int n, int spread) {
         std::vector<int32_t> gi((size_t) n * K);
@@ -242,7 +243,7 @@ int main() {
         const bool same = !std::memcmp(y1.data(), y2.data(), y1.size() * 4);
         std::printf("  %d groups in two calls (%d + %d) vs one: y %s\n", ng[0], half, ng[0] - half, same ? "bitwise equal" : "DIFFER");
         fails += !same;
-        cudaFree(p2); cudaFree(s2); cudaFree(n1); cudaFree(n2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p2)); BASALT_GPU_CHECK_QUIET(cudaFree(s2)); BASALT_GPU_CHECK_QUIET(cudaFree(n1)); BASALT_GPU_CHECK_QUIET(cudaFree(n2));
     }
 
     std::printf("microbench, tile (moe_plan included), per call:\n");
@@ -257,22 +258,22 @@ int main() {
         };
         for (int i = 0; i < 5; ++i) fn();
         cudaEvent_t a, b;
-        cudaEventCreate(&a); cudaEventCreate(&b);
-        cudaEventRecord(a);
+        BASALT_GPU_CHECK(cudaEventCreate(&a)); BASALT_GPU_CHECK(cudaEventCreate(&b));
+        BASALT_GPU_CHECK(cudaEventRecord(a));
         for (int i = 0; i < 100; ++i) fn();
-        cudaEventRecord(b);
-        cudaEventSynchronize(b);
+        BASALT_GPU_CHECK(cudaEventRecord(b));
+        BASALT_GPU_CHECK(cudaEventSynchronize(b));
         float ms;
-        cudaEventElapsedTime(&ms, a, b);
+        BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
         std::vector<int> d(gi.begin(), gi.end());
         std::sort(d.begin(), d.end());
         const double distinct = (double) (std::unique(d.begin(), d.end()) - d.begin());
         std::printf("  %3d rows, experts from %3d: %8.1f us  %7.1f GB/s of expert weights\n", rows, spread, 10.0 * ms,
                     distinct * blob / (10.0 * ms) * 1e-3);
-        cudaFree(dgi);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dgi));
     }
-    cudaFree(dtb); cudaFree(dgx); cudaFree(xh); cudaFree(th); cudaFree(ty); cudaFree(tptr); cudaFree(tst); cudaFree(tng);
-    cudaFree(tdst); cudaFree(ttok); cudaFree(dexp);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dtb)); BASALT_GPU_CHECK_QUIET(cudaFree(dgx)); BASALT_GPU_CHECK_QUIET(cudaFree(xh)); BASALT_GPU_CHECK_QUIET(cudaFree(th)); BASALT_GPU_CHECK_QUIET(cudaFree(ty)); BASALT_GPU_CHECK_QUIET(cudaFree(tptr)); BASALT_GPU_CHECK_QUIET(cudaFree(tst)); BASALT_GPU_CHECK_QUIET(cudaFree(tng));
+    BASALT_GPU_CHECK_QUIET(cudaFree(tdst)); BASALT_GPU_CHECK_QUIET(cudaFree(ttok)); BASALT_GPU_CHECK_QUIET(cudaFree(dexp));
     std::printf("%s\n", fails ? "FAIL" : "ok");
     return fails ? 1 : 0;
 }

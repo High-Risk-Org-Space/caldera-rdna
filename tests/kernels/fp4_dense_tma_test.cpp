@@ -3,6 +3,7 @@
 // token's row is the same bits at 1, 1000 and 1100 tokens.  --bench: TFLOP/s at the Qwen3.8-27B MLP shapes against the
 // cp.async path of prefill::fp4::run.  Exit 77 without a GPU.
 #include "basalt/kernels/nvfp4_planes.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/prefill/fp4_dense.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 
@@ -281,15 +282,15 @@ uint8_t rnd() {
 template <class F> float time_ms(F&& f, int iters = 20) {
     for (int i = 0; i < 3; ++i) f();
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaDeviceSynchronize();
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < iters; ++i) f();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms;
-    cudaEventElapsedTime(&ms, a, b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
     return ms / iters;
 }
 
@@ -306,9 +307,9 @@ int bench() {
     const auto bg = bench_planes(gate_rows, K1), bu = bench_planes(gate_rows, K1), bd = bench_planes(down_rows, K2);
     uint8_t *wg = dev_copy(bg), *wu = dev_copy(bu), *wd = dev_copy(bd);
     uint8_t *cg, *cu, *cd;   // the same matrices as ggml blocks for the cp.async path
-    cudaMalloc(&cg, bg.size());
-    cudaMalloc(&cu, bg.size());
-    cudaMalloc(&cd, bd.size());
+    BASALT_GPU_CHECK(cudaMalloc(&cg, bg.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&cu, bg.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&cd, bd.size()));
     np::to_blocks(wg, gate_rows, K1, cg, nullptr);
     np::to_blocks(wu, gate_rows, K1, cu, nullptr);
     np::to_blocks(wd, down_rows, K2, cd, nullptr);
@@ -324,17 +325,17 @@ int bench() {
         float *dx1 = dev_copy(x1), *dx2 = dev_copy(x2), *gs, *out, *out2;
         void *act1, *act2, *a4a, *a4b;
         int32_t *bounds, *toff;
-        cudaMalloc(&act1, fd::act_bytes(T, K1));
-        cudaMalloc(&act2, fd::act_bytes(T, K2));
-        cudaMalloc(&a4a, fp4::a4_bytes(T, K1, 1));
-        cudaMalloc(&a4b, fp4::a4_bytes(T, K2, 1));
-        cudaMalloc(&gs, fp4::scale_count(T, 1) * 4);
-        cudaMalloc(&out, (size_t) T * gate_rows * 4);
-        cudaMalloc(&out2, (size_t) T * gate_rows * 4);
-        cudaMalloc(&bounds, 8);
-        cudaMalloc(&toff, 4 * (fp4::kMaxExperts + 1));
+        BASALT_GPU_CHECK(cudaMalloc(&act1, fd::act_bytes(T, K1)));
+        BASALT_GPU_CHECK(cudaMalloc(&act2, fd::act_bytes(T, K2)));
+        BASALT_GPU_CHECK(cudaMalloc(&a4a, fp4::a4_bytes(T, K1, 1)));
+        BASALT_GPU_CHECK(cudaMalloc(&a4b, fp4::a4_bytes(T, K2, 1)));
+        BASALT_GPU_CHECK(cudaMalloc(&gs, fp4::scale_count(T, 1) * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) T * gate_rows * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&out2, (size_t) T * gate_rows * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&bounds, 8));
+        BASALT_GPU_CHECK(cudaMalloc(&toff, 4 * (fp4::kMaxExperts + 1)));
         const int32_t b[2] = {0, (int32_t) T};
-        cudaMemcpy(bounds, b, 8, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(bounds, b, 8, cudaMemcpyHostToDevice));
         fp4::plan(bounds, 1, toff, nullptr);
 
         const double flop_gu = 2.0 * T * (2 * gate_rows) * K1, flop_d = 2.0 * T * down_rows * K2;
@@ -379,7 +380,7 @@ int bench() {
                     oq1, q2, oq2);
         if (cudaGetLastError() != cudaSuccess) rc = 1;
         for (void* p : {(void*) dx1, (void*) dx2, act1, act2, a4a, a4b, (void*) gs, (void*) out, (void*) out2, (void*) bounds, (void*) toff})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     return rc;
 }

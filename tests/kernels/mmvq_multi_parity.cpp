@@ -39,6 +39,7 @@
 //
 //     build/mmvq_multi_parity [--bench]      --bench: the dp4a and tensor-core kernels timed at the model's shapes
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -175,7 +176,7 @@ long long compare(const Case& c, int T, cudaStream_t s, long long& nonfinite, lo
             if (both_finite) ++diff_finite;
         }
     }
-    cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(dmulti); cudaFree(dsingle);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dmulti)); BASALT_GPU_CHECK_QUIET(cudaFree(dsingle));
     ran = true;
     return diff;
 }
@@ -241,7 +242,7 @@ struct Buffers {
     Buffers(const Buffers&) = delete;
     Buffers& operator=(const Buffers&) = delete;
     ~Buffers() {
-        cudaFree(w); cudaFree(xq); cudaFree(x); cudaFree(y_mma); cudaFree(y_old); cudaFree(y_one);
+        BASALT_GPU_CHECK_QUIET(cudaFree(w)); BASALT_GPU_CHECK_QUIET(cudaFree(xq)); BASALT_GPU_CHECK_QUIET(cudaFree(x)); BASALT_GPU_CHECK_QUIET(cudaFree(y_mma)); BASALT_GPU_CHECK_QUIET(cudaFree(y_old)); BASALT_GPU_CHECK_QUIET(cudaFree(y_one));
     }
 };
 
@@ -358,8 +359,8 @@ void bench(cudaStream_t s) {
     const MmaCase shapes[] = {{2560, 10240}, {6144, 2560}, {2560, 12288}};
     std::printf("\n=== --bench: IQ4_XS us per call, dp4a exact / tensor-core ===\n");
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     for (const MmaCase& c : shapes) {
         std::printf("%5d -> %5d:", c.n_in, c.n_out);
         for (int T = 2; T <= 8; ++T) {
@@ -370,20 +371,20 @@ void bench(cudaStream_t s) {
                 k::native_mmvq_set_mma(mma == 1);
                 constexpr int N = 200;
                 for (int r = 0; r < 20; ++r) k::native_mmvq(IQ4XS, b.w, b.xq, b.y_old, c.n_in, c.n_out, T, s);
-                cudaEventRecord(e0, s);
+                BASALT_GPU_CHECK(cudaEventRecord(e0, s));
                 for (int r = 0; r < N; ++r) k::native_mmvq(IQ4XS, b.w, b.xq, b.y_old, c.n_in, c.n_out, T, s);
-                cudaEventRecord(e1, s);
-                cudaEventSynchronize(e1);
+                BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+                BASALT_GPU_CHECK(cudaEventSynchronize(e1));
                 float ms = 0;
-                cudaEventElapsedTime(&ms, e0, e1);
+                BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
                 us[mma] = 1000.0f * ms / N;
             }
             std::printf("  T%d %.1f/%.1f", T, us[0], us[1]);
         }
         std::printf("\n");
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
     k::native_mmvq_set_mma(env);
 }
 
@@ -424,11 +425,11 @@ bool compare_q80(const Q80Geom& g, cudaStream_t s) {
         !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&y1, (std::size_t) g.n_out * 4), "malloc") ||
         !ck(cudaMalloc(&y2, (std::size_t) 2 * g.n_out * 4), "malloc") || !ck(cudaMalloc(&y3, (std::size_t) g.n_out * 4), "malloc"))
         return false;
-    cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemset(y1, 0xff, (std::size_t) g.n_out * 4);
-    cudaMemset(y2, 0xfe, (std::size_t) 2 * g.n_out * 4);
-    cudaMemset(y3, 0xfd, (std::size_t) g.n_out * 4);
+    BASALT_GPU_CHECK(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemset(y1, 0xff, (std::size_t) g.n_out * 4));
+    BASALT_GPU_CHECK(cudaMemset(y2, 0xfe, (std::size_t) 2 * g.n_out * 4));
+    BASALT_GPU_CHECK(cudaMemset(y3, 0xfd, (std::size_t) g.n_out * 4));
     k::quantize_q8_1_rows(dx, 2, g.n_in, dq, s);
     k::native_mmvq(Q8_0, dw, dq, y1, g.n_in, g.n_out, 1, s);
     k::native_mmvq(Q8_0, dw, dq, y2, g.n_in, g.n_out, 2, s);
@@ -440,7 +441,7 @@ bool compare_q80(const Q80Geom& g, cudaStream_t s) {
                          ck(cudaMemcpy(a.data(), y1, a.size() * 4, cudaMemcpyDeviceToHost), "read") &&
                          ck(cudaMemcpy(b.data(), y2, b.size() * 4, cudaMemcpyDeviceToHost), "read") &&
                          ck(cudaMemcpy(c.data(), y3, c.size() * 4, cudaMemcpyDeviceToHost), "read");
-    cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(y1); cudaFree(y2); cudaFree(y3);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(y1)); BASALT_GPU_CHECK_QUIET(cudaFree(y2)); BASALT_GPU_CHECK_QUIET(cudaFree(y3));
     if (!ok_copy) return false;
     long long diff = 0, diff_stream = 0;
     double worst = 0.0, scale = 0.0;
@@ -506,13 +507,13 @@ int q80_segments_section(cudaStream_t s) {
         !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&ya, ybytes), "malloc") ||
         !ck(cudaMalloc(&yb, ybytes), "malloc"))
         return 1;
-    cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
     k::quantize_q8_1_rows(dx, 3 * 8, N_IN, dq, s);
     int bad = 0;
     for (int T = 1; T <= 8; ++T) {
-        cudaMemset(ya, 0xff, ybytes);
-        cudaMemset(yb, 0xfe, ybytes);
+        BASALT_GPU_CHECK(cudaMemset(ya, 0xff, ybytes));
+        BASALT_GPU_CHECK(cudaMemset(yb, 0xfe, ybytes));
         k::Q80Segments sg;
         sg.n = 3;
         std::size_t yoff = 0;
@@ -539,7 +540,7 @@ int q80_segments_section(cudaStream_t s) {
         std::printf("Q8_0 segments T=%d (6552 + 1056 + 1056 rows of %d): %lld of %zu differ from a call per range, %lld non-finite  %s\n",
                     T, N_IN, diff, yoff, nonfinite, ok ? "ok" : "FAIL");
     }
-    cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(ya); cudaFree(yb);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(ya)); BASALT_GPU_CHECK_QUIET(cudaFree(yb));
     return bad;
 }
 
@@ -574,11 +575,11 @@ int q80_heads_section(cudaStream_t s) {
             !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&ya, ybytes), "malloc") ||
             !ck(cudaMalloc(&yb, ybytes), "malloc"))
             return bad + 1;
-        cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dw, w.data(), wbytes, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
         k::quantize_q8_1_rows(dx, g.heads, g.n_in, dq, s);
-        cudaMemset(ya, 0xff, ybytes);
-        cudaMemset(yb, 0xfe, ybytes);
+        BASALT_GPU_CHECK(cudaMemset(ya, 0xff, ybytes));
+        BASALT_GPU_CHECK(cudaMemset(yb, 0xfe, ybytes));
         const std::size_t qrow = k::native_q8_1_bytes(g.n_in, 1);
         for (int h = 0; h < g.heads; ++h)
             k::native_mmvq(Q8_0, dw + (std::size_t) h * g.n_out * row_bytes, dq + (std::size_t) h * qrow,
@@ -619,7 +620,7 @@ int q80_heads_section(cudaStream_t s) {
         std::printf("Q8_0 heads n_in %d, %d x %d: %lld of %zu differ from a call per head, %lld non-finite, head 0 max "
                     "abs err %.3e of %.3e  %s\n", g.n_in, g.n_out, g.heads, diff, nodes, nonfinite, worst, scale,
                     ok ? "ok" : "FAIL");
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(ya); cudaFree(yb);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(ya)); BASALT_GPU_CHECK_QUIET(cudaFree(yb));
     }
     return bad;
 }
@@ -659,14 +660,14 @@ int q80_mma_edges_section(cudaStream_t s) {
             !ck(cudaMalloc(&dx, x.size() * 4), "malloc") || !ck(cudaMalloc(&ya, ybytes), "malloc") ||
             !ck(cudaMalloc(&yb, ybytes), "malloc"))
             return bad + 1;
-        cudaMemcpy(dw + e.w_off, w.data(), wbytes, cudaMemcpyHostToDevice);
-        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dw + e.w_off, w.data(), wbytes, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
         k::quantize_q8_1_rows(dx, e.t_hi, e.n_in, dq, s);
         for (int c = 0; c < e.t_hi; ++c)
             k::native_mmvq(Q8_0, dw + e.w_off, dq + (std::size_t) c * qcol, yb + (std::size_t) c * e.n_out, e.n_in, e.n_out, 1, s);
         for (int T = e.t_lo; T <= e.t_hi; ++T) {
             const std::size_t n = (std::size_t) T * e.n_out;
-            cudaMemset(ya, 0xff, n * 4);
+            BASALT_GPU_CHECK(cudaMemset(ya, 0xff, n * 4));
             k::native_mmvq(Q8_0, dw + e.w_off, dq, ya, e.n_in, e.n_out, T, s);
             std::vector<float> a(n), b(n);
             if (!ck(cudaStreamSynchronize(s), "q80 mma edge") ||
@@ -683,7 +684,7 @@ int q80_mma_edges_section(cudaStream_t s) {
             std::printf("Q8_0 MMA %-13s %4d x %5d T=%d: %lld of %zu differ bitwise, %lld non-finite  %s\n",
                         e.tag, e.n_in, e.n_out, T, diff, n, nonfinite, ok ? "ok" : "FAIL");
         }
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(ya); cudaFree(yb);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(ya)); BASALT_GPU_CHECK_QUIET(cudaFree(yb));
     }
     return bad;
 }
@@ -694,8 +695,8 @@ void bench_q80(cudaStream_t s) {
     namespace k = basalt::kernels;
     std::printf("\n=== --bench: Q8_0 one column, us per call (weights cycled past L2) ===\n");
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     for (const Q80Geom& g : Q80_GEOMS) {
         const std::size_t wbytes = k::native_mmvq_weight_bytes(8, g.n_in, g.n_out);
         const std::size_t stride = (wbytes + 255) / 256 * 256;   // every copy aligned
@@ -706,30 +707,30 @@ void bench_q80(cudaStream_t s) {
         if (!ck(cudaMalloc(&dw, stride * copies), "malloc") || !ck(cudaMalloc(&dq, k::native_q8_1_bytes(g.n_in, 1)), "malloc") ||
             !ck(cudaMalloc(&dx, (std::size_t) g.n_in * 4), "malloc") || !ck(cudaMalloc(&dy, (std::size_t) g.n_out * 4), "malloc"))
             return;
-        cudaMemset(dw, 0x11, stride * copies);
-        cudaMemset(dx, 0, (std::size_t) g.n_in * 4);
+        BASALT_GPU_CHECK(cudaMemset(dw, 0x11, stride * copies));
+        BASALT_GPU_CHECK(cudaMemset(dx, 0, (std::size_t) g.n_in * 4));
         k::quantize_q8_1_rows(dx, 1, g.n_in, dq, s);
         for (int r = 0; r < copies; ++r) k::native_mmvq(8, dw + stride * r, dq, dy, g.n_in, g.n_out, 1, s);
         const int N = copies * 4;
         double us[2] = {0, 0};
         for (int v = 0; v < 2; ++v) {   // plain, streamed
-            cudaEventRecord(e0, s);
+            BASALT_GPU_CHECK(cudaEventRecord(e0, s));
             for (int r = 0; r < N; ++r) {
                 if (v == 0) k::native_mmvq(8, dw + stride * (r % copies), dq, dy, g.n_in, g.n_out, 1, s);
                 else k::native_q8_0_mmvq_stream(dw + stride * (r % copies), dq, dy, g.n_in, g.n_out, s);
             }
-            cudaEventRecord(e1, s);
-            cudaEventSynchronize(e1);
+            BASALT_GPU_CHECK(cudaEventRecord(e1, s));
+            BASALT_GPU_CHECK(cudaEventSynchronize(e1));
             float ms = 0;
-            cudaEventElapsedTime(&ms, e0, e1);
+            BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
             us[v] = 1000.0 * ms / N;
         }
         std::printf("%5d -> %5d: %7.2f us  %6.0f GB/s, streamed %7.2f us (%.1f MB)\n", g.n_in, g.n_out, us[0],
                     wbytes / us[0] / 1e3, us[1], wbytes / 1e6);
-        cudaFree(dw); cudaFree(dq); cudaFree(dx); cudaFree(dy);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dy));
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
 }
 
 }  // namespace
