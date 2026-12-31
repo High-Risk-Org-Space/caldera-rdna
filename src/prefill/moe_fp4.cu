@@ -5,6 +5,7 @@
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/gpu/check.hpp"
+#include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
