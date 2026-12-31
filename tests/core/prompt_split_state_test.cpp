@@ -4,6 +4,7 @@
 // (conversation_checkpoint_save_layers). Every byte is checked against the source, the rest against what was there.
 // With KV streaming the whole session's cells are its host copy.
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/core/staged_copy.hpp"
@@ -35,11 +36,11 @@ std::mt19937_64 g_rng(7);
 void fill(void* d, size_t bytes) {
     std::vector<uint8_t> h(bytes);
     for (uint8_t& b : h) b = (uint8_t) g_rng();
-    cudaMemcpy(d, h.data(), bytes, cudaMemcpyDefault);
+    BASALT_GPU_CHECK(cudaMemcpy(d, h.data(), bytes, cudaMemcpyDefault));
 }
 std::vector<uint8_t> get(const void* d, size_t bytes) {
     std::vector<uint8_t> h(bytes);
-    cudaMemcpy(h.data(), d, bytes, cudaMemcpyDefault);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), d, bytes, cudaMemcpyDefault));
     return h;
 }
 
@@ -50,12 +51,12 @@ void fill_arr(const Arr& a) {
     if (a.page == 0 || a.stride == a.page) { fill(const_cast<void*>(a.p), a.bytes); return; }
     std::vector<uint8_t> h(a.bytes);
     for (uint8_t& b : h) b = (uint8_t) g_rng();
-    cudaMemcpy2D(const_cast<void*>(a.p), a.stride, h.data(), a.page, a.page, a.bytes / a.page, cudaMemcpyDefault);
+    BASALT_GPU_CHECK(cudaMemcpy2D(const_cast<void*>(a.p), a.stride, h.data(), a.page, a.page, a.bytes / a.page, cudaMemcpyDefault));
 }
 std::vector<uint8_t> get_arr(const Arr& a, uint64_t bytes) {
     if (a.page == 0 || a.stride == a.page) return get(a.p, bytes);
     std::vector<uint8_t> h(bytes);
-    cudaMemcpy2D(h.data(), a.page, a.p, a.stride, a.page, bytes / a.page, cudaMemcpyDefault);
+    BASALT_GPU_CHECK(cudaMemcpy2D(h.data(), a.page, a.p, a.stride, a.page, bytes / a.page, cudaMemcpyDefault));
     return h;
 }
 
@@ -119,7 +120,7 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     SessionState ss, ps;
     void* sb = nullptr;
     void* pb = nullptr;
-    cudaSetDevice(0);
+    BASALT_GPU_CHECK(cudaSetDevice(0));
     qsa_set_kv_resident(streamed ? qsa_kv_resident_min() : 0);
     qsa_set_kv_elastic(elastic ? 4096 : 0);
     const uint64_t sbytes = session_bytes(g, cells, K);
@@ -130,17 +131,17 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     if (elastic) {
         CHECK(ss.qsa_states[ss.qsa_primary()].kv_group != nullptr && ss.qsa_states[ss.qsa_primary()].page_mul > 1);
     }
-    cudaSetDevice(dst_dev);
+    BASALT_GPU_CHECK(cudaSetDevice(dst_dev));
     const uint64_t pbytes = prompt_session_bytes(g, cells, lb, g.n_layers);
     CHECK(cudaMalloc(&pb, pbytes) == cudaSuccess);
     prompt_session_carve(g, cells, K, pb, ps, lb, g.n_layers);
     CHECK(ps.gdn_ord0 == g0 && ps.gdn_alloc == g.n_gdn_layers() - g0 && ps.qsa_ord0 == q0 &&
           ps.qsa_alloc == g.n_qsa_layers() - q0);
     cudaStream_t st = nullptr;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     prompt_session_clear(ps, g, st);
-    cudaStreamSynchronize(st);
-    cudaSetDevice(0);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(st));
+    BASALT_GPU_CHECK(cudaSetDevice(0));
     fill_state(ss, g, gdn_row);
     StagedCopy in, back;
     CHECK(in.init(0, dst_dev, 1u << 20, err) && back.init(dst_dev, 0, 3u << 18, err));   // pieces off every array size
@@ -175,9 +176,9 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     }
     // ---- the stage reads its cells [a0, c1); then they go back, and nothing else of the whole session moves
     std::vector<std::vector<uint8_t>> before;
-    cudaSetDevice(dst_dev);
+    BASALT_GPU_CHECK(cudaSetDevice(dst_dev));
     fill_state(ps, g, gdn_row);
-    cudaSetDevice(0);
+    BASALT_GPU_CHECK(cudaSetDevice(0));
     for (int64_t q = 0; q < g.n_qsa_layers(); ++q)
         for (const Arr& a : arrays(ss.qsa_states[q], g)) before.push_back(get_arr(a, a.bytes));
     const std::vector<uint8_t> gdn_before = get(ss.gdn_state, ss.gdn_alloc * gdn_row), ple_before = get(ss.ple_hist, z.ple);
@@ -244,13 +245,13 @@ void run_format(const char* name, bool int8, bool q4, bool hybrid, int dst_dev, 
     std::printf("prompt_split_state_test: %s KV%s%s%s, tier card CUDA%d: %s\n", name,
                 streamed ? " streamed" : "", elastic ? " elastic-grouped" : "",
                 elastic && !use_2d ? " (1D fallback)" : "", dst_dev, g_fail ? "FAILED" : "ok");
-    cudaSetDevice(dst_dev);
-    cudaStreamDestroy(st);
-    cudaFree(pb);
+    BASALT_GPU_CHECK(cudaSetDevice(dst_dev));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+    BASALT_GPU_CHECK_QUIET(cudaFree(pb));
     delete[] ps.qsa_states;
-    cudaSetDevice(0);
+    BASALT_GPU_CHECK(cudaSetDevice(0));
     session_release(ss);
-    cudaFree(sb);
+    BASALT_GPU_CHECK_QUIET(cudaFree(sb));
 }
 }  // namespace
 

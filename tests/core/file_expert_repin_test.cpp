@@ -4,6 +4,7 @@
 // same bytes and the bytes unchanged; then a copy out of it into the GPU cache and back.  A synthetic expert file and a
 // small GPU expert cache; needs a CUDA device (exits 77 without one).
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/ggml/ggml.h"
@@ -58,7 +59,7 @@ void require_alias_maps(const void* alias, const uint8_t* host, size_t bytes, co
 bool registered(const void* p) {
     cudaPointerAttributes a{};
     const cudaError_t e = cudaPointerGetAttributes(&a, p);
-    (void) cudaGetLastError();
+    BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
     return e == cudaSuccess && a.type == cudaMemoryTypeHost;
 }
 

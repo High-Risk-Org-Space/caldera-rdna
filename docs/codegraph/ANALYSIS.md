@@ -4,7 +4,7 @@ Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25412 function definitions in 2071 source
 files; 37064 call edges resolved to a single definition,
-52036 ambiguous, 56169 external or
+52036 ambiguous, 56245 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8015 are test functions.
 
@@ -43,7 +43,7 @@ can appear twice.
 | `engine/models/ernie55` | 493 | 22 | 680 | 1346 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
 | `engine/vision` | 421 | 18 | 198 | 756 | 0 |
-| `tests/core` | 421 | 54 | 32 | 767 | 421 |
+| `tests/core` | 421 | 54 | 32 | 792 | 421 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
@@ -53,33 +53,33 @@ can appear twice.
 | `engine/models/glm5next` | 250 | 29 | 339 | 228 | 4 |
 | `engine/dense` | 235 | 6 | 498 | 190 | 0 |
 | `engine/gpu` | 195 | 8 | 44 | 314 | 0 |
-| `tests/vision` | 136 | 12 | 0 | 288 | 136 |
+| `tests/vision` | 136 | 12 | 0 | 319 | 136 |
 | `serve/api` | 124 | 12 | 30 | 343 | 0 |
 | `serve/util` | 111 | 11 | 55 | 237 | 0 |
 | `tests/platform` | 88 | 13 | 1 | 307 | 88 |
 | `engine/diffusion` | 87 | 8 | 86 | 157 | 0 |
 | `engine/spec` | 83 | 9 | 68 | 63 | 0 |
-| `tests/cuda` | 69 | 6 | 0 | 253 | 69 |
+| `tests/cuda` | 69 | 6 | 0 | 263 | 69 |
 | `engine/artifact` | 68 | 5 | 56 | 47 | 0 |
 | `engine/models/qwen35` | 66 | 2 | 60 | 48 | 0 |
 | `engine/audio` | 65 | 8 | 52 | 141 | 0 |
-| `tests/model` | 64 | 10 | 5 | 65 | 64 |
+| `tests/model` | 64 | 10 | 5 | 68 | 64 |
 | `tools/quality_suite` | 58 | 6 | 29 | 244 | 25 |
 | `engine/models/qwen3_moe` | 48 | 2 | 39 | 22 | 0 |
 | `engine/models/llama_qwen3` | 46 | 2 | 36 | 25 | 0 |
 | `engine/models/nemotron_h` | 44 | 6 | 15 | 28 | 0 |
 | `engine/ngram` | 36 | 1 | 22 | 58 | 0 |
 | `scripts` | 34 | 6 | 9 | 67 | 10 |
-| `tests/diffusion` | 30 | 3 | 0 | 71 | 30 |
+| `tests/diffusion` | 30 | 3 | 0 | 72 | 30 |
 | `tools/migrations` | 28 | 4 | 23 | 113 | 20 |
 | `tests/audio` | 27 | 4 | 0 | 78 | 27 |
 | `tests/ngram` | 27 | 3 | 0 | 143 | 27 |
 | `tools/codegraph` | 22 | 1 | 3 | 75 | 0 |
 | `tests/spec` | 14 | 4 | 0 | 29 | 14 |
 | `engine/log.hpp` | 13 | 1 | 11 | 18 | 0 |
-| `tests/common` | 11 | 2 | 5 | 32 | 11 |
+| `tests/common` | 11 | 2 | 5 | 33 | 11 |
 | `tests/serve` | 10 | 1 | 10 | 40 | 10 |
-| `tests/prefill` | 8 | 1 | 0 | 36 | 8 |
+| `tests/prefill` | 8 | 1 | 0 | 41 | 8 |
 | `root` | 6 | 1 | 0 | 24 | 0 |
 | `engine/protocol.hpp` | 6 | 1 | 1 | 6 | 0 |
 | `cmake` | 5 | 2 | 0 | 28 | 0 |
@@ -146,7 +146,7 @@ the engine layout.
 | `main` | `src/models/deepseek41/dspark_parity.cpp:97` | 924 |
 | `main` | `tests/models/qwen4exp/kernels/hc_fused_parity.cpp:49` | 922 |
 | `main` | `tests/kernels/gqa_window_parity.cpp:142` | 831 |
-| `main` | `tests/core/expert_tier_test.cpp:89` | 819 |
+| `main` | `tests/core/expert_tier_test.cpp:90` | 819 |
 | `main` | `tests/kernels/cpu/iq_avx2_test.cpp:496` | 819 |
 | `basalt::kernels::union_attn_gfx12_kernel` | `src/models/qwen4exp/kernels/qsa_prompt_union.cu:1432` | 766 |
 | `basalt::kernels::gdn_chunk_coop_gfx12_kernel` | `src/kernels/cuda/gdn_prompt.cu:1126` | 764 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56169) are dominated by
+External/unresolved edges (56245) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

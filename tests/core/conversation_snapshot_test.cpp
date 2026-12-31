@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/conversation_store.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -116,7 +117,7 @@ struct Fixture {
                 cuda_check(cudaMemset(static_cast<uint8_t*>(sources[i])+offset, salt, sizes[i]-offset));
         }
     }
-    ~Fixture() { for (void* p:device) cudaFree(p); for (void* p:host) cudaFreeHost(p); }
+    ~Fixture() { for (void* p:device) BASALT_GPU_CHECK_QUIET(cudaFree(p)); for (void* p:host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p)); }
 };
 bool equal(const ConversationKv& a,const ConversationKv& b) {
     return a.k==b.k && a.v==b.v && a.k_scale==b.k_scale && a.v_scale==b.v_scale && a.pooled==b.pooled;

@@ -1,6 +1,7 @@
 // core::ElasticArray: growing by steps keeps every byte already backed at its address, zeroes the new bytes, and `growth`
 // names exactly what a grow maps; a trim followed by a grow zeroes again. Needs a CUDA device; skips (77) without one.
 #include "basalt/core/elastic_array.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/vmm.hpp"
 
 #include "basalt/gpu/runtime.hpp"
@@ -32,7 +33,7 @@ uint8_t pattern(uint64_t i) { return (uint8_t) (i * 131u + 7u); }
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || !basalt::core::vmm::supported()) {
-        cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         std::puts("no CUDA device with virtual memory management: skipped");
         return 77;
     }

@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
 #include <string>
 
@@ -28,7 +29,18 @@ inline int run_suite(const char* suite_name, std::initializer_list<SuiteEntry> e
     for (const SuiteEntry& e : entries) {
         if (filter != nullptr && std::strstr(e.name, filter) == nullptr) continue;
         ++ran;
-        const int rc = e.fn();
+        int rc = 0;
+        try {
+            rc = e.fn();
+        } catch (const std::exception& ex) {
+            // A checked GPU call (BASALT_GPU_CHECK) throws on failure: report it as this
+            // entry's failure, with the call named, instead of aborting the whole suite.
+            std::fprintf(stderr, "[%s] %s: FAIL (exception: %s)\n", suite_name, e.name, ex.what());
+            return 1;
+        } catch (...) {
+            std::fprintf(stderr, "[%s] %s: FAIL (unknown exception)\n", suite_name, e.name);
+            return 1;
+        }
         if (rc == 77) {
             ++skipped;
             std::printf("[%s] %s: SKIP\n", suite_name, e.name);

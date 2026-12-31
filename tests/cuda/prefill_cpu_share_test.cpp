@@ -8,6 +8,7 @@
 // token's output must not depend on how many tokens share its expert's job: every row is also run alone and must match
 // bitwise.  Prints the pool's time per expert and the bytes it read per second.  Exit 77 without a CUDA device.
 #include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -42,7 +43,7 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     explicit Dev(size_t n) { ck(cudaMalloc(&p, n), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }

@@ -8,6 +8,7 @@
 //   3. index_code_bits on a missing row and a missing index.
 // Synthetic files at small dimensions; needs a CUDA device for the arena (exits 77 without one).
 #include "basalt/models/builtin.hpp"
+#include "basalt/gpu/check.hpp"
 #include "gguf_fixture.hpp"
 
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
@@ -83,7 +84,7 @@ struct Loaded {
     WeightTable wt;
     NativeDense dense;
     void* arena = nullptr;
-    ~Loaded() { if (arena) cudaFree(arena); }
+    ~Loaded() { if (arena) BASALT_GPU_CHECK_QUIET(cudaFree(arena)); }
 };
 
 basalt::core::PackFiles pack_of(const fs::path& dir) {
@@ -134,7 +135,7 @@ int main() {
         check(k && !k->native_data, "no native key attached");
         if (k && k->data) {
             std::vector<unsigned char> back(NE0 * NE1 * 2);
-            cudaMemcpy(back.data(), k->data, back.size(), cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK_QUIET(cudaMemcpy(back.data(), k->data, back.size(), cudaMemcpyDeviceToHost));
             bool same = true;
             for (size_t i = 0; i < back.size(); ++i) same = same && back[i] == fixture::pattern(9, i);
             check(same, "the arena holds the BF16 bytes");

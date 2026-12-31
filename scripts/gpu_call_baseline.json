@@ -1,16 +1,4 @@
 {
- "tests/core/checkpoint_transfer_test.cpp": 1,
- "tests/core/expert_tier_test.cpp": 6,
- "tests/core/loader_test.cpp": 33,
- "tests/core/native_dense_ple_key_test.cpp": 1,
- "tests/core/prompt_split_state_test.cpp": 16,
- "tests/core/region_copy_test.cpp": 2,
- "tests/cuda/prefill_mmq_iq1s_test.cpp": 7,
- "tests/cuda/prefill_mmq_mxfp4_test.cpp": 6,
- "tests/cuda/prefill_mmq_nvfp4_test.cpp": 6,
- "tests/cuda/prefill_mmq_tiles_test.cpp": 2,
- "tests/cuda/prefill_width_test.cpp": 15,
- "tests/diffusion/zimage_test.cpp": 1,
  "tests/kernels/bf16_gemv_parity.cpp": 3,
  "tests/kernels/dense_ops_parity.cpp": 140,
  "tests/kernels/dense_window_bench.cpp": 31,
@@ -56,7 +44,6 @@
  "tests/kernels/silu_parity.cu": 3,
  "tests/kernels/window_gemm_parity.cpp": 120,
  "tests/kernels/window_gemm_two_gpu.cpp": 10,
- "tests/model/batch_graph_memory_test.cu": 7,
  "tests/models/glm5next/kernels/bench.cpp": 66,
  "tests/models/glm5next/kernels/cell_expand_parity.cpp": 24,
  "tests/models/glm5next/kernels/expert_sum_parity.cpp": 10,
@@ -133,11 +120,5 @@
  "tests/models/qwen4exp/prefill/prefill_hc_up_mix_test.cpp": 39,
  "tests/models/qwen4exp/prefill/prefill_mmq_kq_test.cpp": 2,
  "tests/models/qwen4exp/prefill/prefill_ple_warm_race_test.cpp": 6,
- "tests/models/qwen4exp/prefill/prefill_route_count_test.cpp": 14,
- "tests/prefill/peer_share_parity.cu": 28,
- "tests/vision/cls_encoder_parity.cpp": 46,
- "tests/vision/cuda_parity.cu": 36,
- "tests/vision/hy4_encoder_parity.cpp": 10,
- "tests/vision/pool_encoder_parity.cpp": 31,
- "tools/convert/fp4q_cuda.cu": 3
+ "tests/models/qwen4exp/prefill/prefill_route_count_test.cpp": 14
 }

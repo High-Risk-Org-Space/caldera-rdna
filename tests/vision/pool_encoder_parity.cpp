@@ -10,6 +10,7 @@
 // bf16 inputs, double norms and softmax) per stage on pictures of 1, 15 and 54 cells, and a microbench line for each of the
 // tower's own kernels at the largest picture (280 cells: 2520 patches). Exit status 1 when a gate fails.
 #include <algorithm>
+#include "basalt/gpu/check.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -195,14 +196,14 @@ std::vector<float> host_patch_rows(const Image& img) {
 template <class T>
 T* dev_copy(const std::vector<T>& v) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(v.size(), 1) * sizeof(T));
-    cudaMemcpy(p, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(v.size(), 1) * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemcpy(p, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice));
     return p;
 }
 template <class T>
 std::vector<T> host_copy(const T* p, size_t n) {
     std::vector<T> v(n);
-    cudaMemcpy(v.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(v.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost));
     return v;
 }
 
@@ -213,7 +214,7 @@ void check_rows_and_positions(int w, int h) {
     const int gx = w / P, n = gx * (h / P);
     uint8_t* d_img = dev_copy(img.rgb);
     __nv_bfloat16* d_rows = nullptr;
-    cudaMalloc(&d_rows, (size_t) n * PV * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&d_rows, (size_t) n * PV * 2));
     launch_pool_patch_rows(d_img, w, gx, K, d_rows, n, nullptr);
     const std::vector<uint16_t> dev = host_copy((const uint16_t*) d_rows, (size_t) n * PV);
     size_t differ = 0;
@@ -234,7 +235,7 @@ void check_rows_and_positions(int w, int h) {
         }
     }
     verdict("column and row positions" + tag + " (values unlike the host's)", (double) differ, 0.0);
-    for (void* p : {(void*) d_img, (void*) d_rows, (void*) d_x, (void*) d_tab}) cudaFree(p);
+    for (void* p : {(void*) d_img, (void*) d_rows, (void*) d_x, (void*) d_tab}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // The rotation table and the q, k, v epilogue: per head RMS-normed (q, k with their weights, v without), q and k turned
@@ -243,11 +244,11 @@ void check_qkv(int gx, int gy) {
     const int n = gx * gy;
     const std::vector<float> g = randn((size_t) n * 3 * E, 1.f), qn = randn(D, 0.1f, 1.f), kn = randn(D, 0.1f, 1.f);
     float *d_g = dev_copy(g), *d_qn = dev_copy(qn), *d_kn = dev_copy(kn), *d_tab = nullptr;
-    cudaMalloc(&d_tab, (size_t) n * 72 * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&d_tab, (size_t) n * 72 * 4));
     __half *d_q = nullptr, *d_k = nullptr, *d_v = nullptr;
     for (__half** p : {&d_q, &d_k, &d_v}) {
-        cudaMalloc(p, (size_t) H * n * DP * 2);
-        cudaMemset(*p, 0, (size_t) H * n * DP * 2);
+        BASALT_GPU_CHECK(cudaMalloc(p, (size_t) H * n * DP * 2));
+        BASALT_GPU_CHECK(cudaMemset(*p, 0, (size_t) H * n * DP * 2));
     }
     launch_rope_pool(d_tab, n, gx, K, kTheta, nullptr);
     launch_qkv_normed(d_g, d_qn, d_kn, d_tab, d_q, d_k, d_v, n, kEps, nullptr);
@@ -282,7 +283,7 @@ void check_qkv(int gx, int gy) {
     const std::string tag = " " + std::to_string(gx) + "x" + std::to_string(gy) + " patches";
     verdict("q, k normed and turned, v normed" + tag, rel_l2(got.data(), ref.data(), got.size()), 1e-3);
     verdict("padding columns untouched" + tag, pad, 0.0);
-    for (void* p : {(void*) d_g, (void*) d_qn, (void*) d_kn, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) cudaFree(p);
+    for (void* p : {(void*) d_g, (void*) d_qn, (void*) d_kn, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 double gelu_tanh(double x) { return 0.5 * x * (1.0 + std::tanh(0.7978845608028654 * x * (1.0 + 0.044715 * x * x))); }
@@ -294,7 +295,7 @@ void check_glue(int m) {
     const std::vector<float> &sb = W["v.std_bias"], &ss = W["v.std_scale"];
     float *d_x = dev_copy(x0), *d_g = dev_copy(g), *d_w = dev_copy(w), *d_sb = dev_copy(sb), *d_ss = dev_copy(ss);
     __nv_bfloat16* d_y = nullptr;
-    cudaMalloc(&d_y, (size_t) n * F * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&d_y, (size_t) n * F * 2));
     launch_norm_residual(d_x, d_g, d_w, n, kEps, nullptr);   // g read as [n][1152]
     std::vector<float> x = host_copy(d_x, x0.size()), ref(x0.size());
     for (int t = 0; t < n; ++t) {
@@ -333,7 +334,7 @@ void check_glue(int m) {
         }
     }
     verdict("pool, scale, standardise, norm (" + std::to_string(m) + " cells)", rel_l2(pg.data(), pref.data(), pref.size()), 4e-3);
-    for (void* p : {(void*) d_x, (void*) d_g, (void*) d_w, (void*) d_sb, (void*) d_ss, (void*) d_y}) cudaFree(p);
+    for (void* p : {(void*) d_x, (void*) d_g, (void*) d_w, (void*) d_sb, (void*) d_ss, (void*) d_y}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // ---- the host reference of the whole tower ----------------------------------------------------------------------------
@@ -504,18 +505,18 @@ void check_encoder(const basalt::core::FileRange& fr, int w, int h) {
 template <class Fn>
 double time_us(Fn fn) {
     fn();
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < 10; ++i) fn();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     return ms * 100.0;
 }
 
@@ -526,20 +527,20 @@ void bench() {
     __nv_bfloat16 *d_rows = nullptr, *act = nullptr;
     float *x = nullptr, *g = nullptr, *tab = nullptr, *vec = nullptr, *pos = nullptr;
     __half *q = nullptr, *k = nullptr, *v = nullptr;
-    cudaMalloc(&d_img, (size_t) w * h * 3);
-    cudaMalloc(&d_rows, (size_t) n * PV * 2);
-    cudaMalloc(&act, (size_t) n * F * 2);
-    cudaMalloc(&x, (size_t) n * E * 4);
-    cudaMalloc(&g, (size_t) n * 2 * F * 4);
-    cudaMalloc(&tab, (size_t) n * 72 * 4);
-    cudaMalloc(&vec, (size_t) E * 4);
-    cudaMalloc(&pos, (size_t) 2 * S * E * 4);
-    for (__half** p : {&q, &k, &v}) cudaMalloc(p, (size_t) H * n * DP * 2);
-    cudaMemset(d_img, 100, (size_t) w * h * 3);
-    cudaMemset(g, 0, (size_t) n * 2 * F * 4);
-    cudaMemset(x, 0, (size_t) n * E * 4);
-    cudaMemset(vec, 0, (size_t) E * 4);
-    cudaMemset(pos, 0, (size_t) 2 * S * E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&d_img, (size_t) w * h * 3));
+    BASALT_GPU_CHECK(cudaMalloc(&d_rows, (size_t) n * PV * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&act, (size_t) n * F * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) n * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&g, (size_t) n * 2 * F * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&tab, (size_t) n * 72 * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&vec, (size_t) E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&pos, (size_t) 2 * S * E * 4));
+    for (__half** p : {&q, &k, &v}) BASALT_GPU_CHECK(cudaMalloc(p, (size_t) H * n * DP * 2));
+    BASALT_GPU_CHECK(cudaMemset(d_img, 100, (size_t) w * h * 3));
+    BASALT_GPU_CHECK(cudaMemset(g, 0, (size_t) n * 2 * F * 4));
+    BASALT_GPU_CHECK(cudaMemset(x, 0, (size_t) n * E * 4));
+    BASALT_GPU_CHECK(cudaMemset(vec, 0, (size_t) E * 4));
+    BASALT_GPU_CHECK(cudaMemset(pos, 0, (size_t) 2 * S * E * 4));
     launch_rope_pool(tab, n, gx, K, kTheta, nullptr);
     auto line = [](const char* what, double us, double bytes) {
         std::printf("  bench %-38s %9.1f us/call  %6.0f GB/s\n", what, us, bytes / (us * 1e-6) / 1e9);
@@ -556,7 +557,7 @@ void bench() {
          (double) n * E * 4 + (double) m * E * 2);
     for (void* p : {(void*) d_img, (void*) d_rows, (void*) act, (void*) x, (void*) g, (void*) tab, (void*) vec, (void*) pos,
                     (void*) q, (void*) k, (void*) v})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 }  // namespace

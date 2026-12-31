@@ -3,6 +3,7 @@
 // copies of bytes the plan itself places run after its reads, its steps between the two, the reads that land on a card
 // before those that land in RAM (the start's bar says which), and a failure or a cancel reported.  The host cases need no GPU.
 #include "basalt/core/loader.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/mapped_table.hpp"
@@ -59,7 +60,7 @@ struct TestFile {
 bool has_device() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        (void) cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         return false;
     }
     return true;
@@ -340,8 +341,8 @@ void bf16_blocks(Conv conv) {
         std::string err;
         check(loader.run(plan, err), q8 ? "q8_0 run" : "q4_0 run");
         if (to_dev) {
-            cudaMemcpy(got.data(), dev, got.size(), cudaMemcpyDeviceToHost);
-            cudaFree(dev);
+            BASALT_GPU_CHECK(cudaMemcpy(got.data(), dev, got.size(), cudaMemcpyDeviceToHost));
+            BASALT_GPU_CHECK_QUIET(cudaFree(dev));
         }
         check(got == want, to_dev ? (q8 ? "q8_0 blocks on the device" : "q4_0 blocks on the device")
                                   : (q8 ? "q8_0 blocks in host memory" : "q4_0 blocks in host memory"));
@@ -639,7 +640,7 @@ void device(const TestFile& f) {
             void* bigd = nullptr;
             if (cudaMalloc(&bigd, big.bytes) != cudaSuccess) {
                 check(false, "slot reuse long item buffer");
-                cudaFree(d);
+                BASALT_GPU_CHECK_QUIET(cudaFree(d));
                 return;
             }
             big.dev = bigd;
@@ -657,8 +658,8 @@ void device(const TestFile& f) {
             check(cudaMemcpy(bigback.data(), bigd, big.bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
                       std::memcmp(bigback.data(), f.bytes.data() + 4096, big.bytes) == 0,
                   "slot reuse bytes of a long item");
-            cudaFree(d);
-            cudaFree(bigd);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d));
+            BASALT_GPU_CHECK_QUIET(cudaFree(bigd));
         }
     }
     {   // blobs whose sizes and offsets are not multiples of the block size, into slots of one arena, with staging
@@ -669,7 +670,7 @@ void device(const TestFile& f) {
         if (cudaHostAlloc(&odd, 1000, cudaHostAllocPortable) != cudaSuccess ||
             cudaMalloc(&arena, kSlot * kCount) != cudaSuccess) {
             check(false, "unaligned blob buffers");
-            cudaFreeHost(odd);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(odd));
             return;
         }
         LoadPlan plan;
@@ -692,8 +693,8 @@ void device(const TestFile& f) {
             ok = cudaMemcpy(back.data(), (uint8_t*) arena + i * kSlot, kBlob, cudaMemcpyDeviceToHost) == cudaSuccess &&
                  std::memcmp(back.data(), f.bytes.data() + kBase + order[i] * kBlob, kBlob) == 0;
         check(ok, "unaligned blob bytes");
-        cudaFree(arena);
-        cudaFreeHost(odd);
+        BASALT_GPU_CHECK_QUIET(cudaFree(arena));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(odd));
     }
     struct R { uint64_t off, len; };
     const R ranges[] = {{0, 4096}, {1, 5}, {12345, 3 << 20}, {777, (17 << 20) + 13}, {(5u << 20) + 3, 35u << 20},
@@ -718,7 +719,7 @@ void device(const TestFile& f) {
         check(cudaMemcpy(back.data(), d, r.len, cudaMemcpyDeviceToHost) == cudaSuccess &&
                   std::memcmp(back.data(), f.bytes.data() + r.off, r.len) == 0,
               "device range bytes");
-        cudaFree(d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
     }
     {   // a host source to the device, and a converted range
         std::vector<uint8_t> src(1 << 20);
@@ -727,7 +728,7 @@ void device(const TestFile& f) {
         void* w = nullptr;
         if (cudaMalloc(&d, src.size()) != cudaSuccess || cudaMalloc(&w, 8 << 20) != cudaSuccess) {
             check(false, "host source buffers");
-            cudaFree(d);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d));
             return;
         }
         LoadPlan plan;
@@ -748,8 +749,8 @@ void device(const TestFile& f) {
         std::string err;
         check(loader.run(plan, err), "host source and conversion run");
         std::vector<uint8_t> back(src.size()), wide(8 << 20);
-        cudaMemcpy(back.data(), d, back.size(), cudaMemcpyDeviceToHost);
-        cudaMemcpy(wide.data(), w, wide.size(), cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(back.data(), d, back.size(), cudaMemcpyDeviceToHost));
+        BASALT_GPU_CHECK(cudaMemcpy(wide.data(), w, wide.size(), cudaMemcpyDeviceToHost));
         check(back == src, "host source bytes");
         bool ok = true;
         for (uint64_t i = 0; i < (4u << 20) / 2 && ok; ++i) {
@@ -759,8 +760,8 @@ void device(const TestFile& f) {
             ok = std::memcmp(wide.data() + i * 4, &v, 4) == 0;
         }
         check(ok, "device widened elements");
-        cudaFree(d);
-        cudaFree(w);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
+        BASALT_GPU_CHECK_QUIET(cudaFree(w));
     }
     {   // a device read copied back to host memory and to a second allocation, in the same plan
         constexpr uint64_t kLen = (9u << 20) + 5;
@@ -770,9 +771,9 @@ void device(const TestFile& f) {
         if (cudaMalloc(&d, kLen) != cudaSuccess || cudaMalloc(&d2, kLen) != cudaSuccess ||
             cudaHostAlloc((void**) &h, kLen, cudaHostAllocPortable) != cudaSuccess) {
             check(false, "device copies buffers");
-            cudaFree(d);
-            cudaFree(d2);
-            cudaFreeHost(h);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d));
+            BASALT_GPU_CHECK_QUIET(cudaFree(d2));
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
             return;
         }
         LoadPlan plan;
@@ -798,12 +799,12 @@ void device(const TestFile& f) {
         std::string err;
         check(loader.run(plan, err), "device copies run");
         std::vector<uint8_t> twin_back(kLen);
-        cudaMemcpy(twin_back.data(), d2, kLen, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(twin_back.data(), d2, kLen, cudaMemcpyDeviceToHost));
         check(std::memcmp(h, f.bytes.data() + 4097, kLen) == 0, "a device read copied to host memory");
         check(std::memcmp(twin_back.data(), f.bytes.data() + 4097, kLen) == 0, "a device read copied to another allocation");
-        cudaFree(d);
-        cudaFree(d2);
-        cudaFreeHost(h);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d2));
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h));
     }
 }
 
@@ -817,7 +818,7 @@ void cards_first(const TestFile& f) {
     uint8_t* h = (uint8_t*) basalt::platform::alloc_aligned(kLen, 4096);
     if (cudaMalloc(&d, kLen) != cudaSuccess || h == nullptr) {
         check(false, "cards first: buffers");
-        cudaFree(d);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d));
         basalt::platform::free_aligned(h);
         return;
     }
@@ -868,7 +869,7 @@ void cards_first(const TestFile& f) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
     std::filesystem::remove(after, ec);
-    cudaFree(d);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d));
     basalt::platform::free_aligned(h);
 }
 
@@ -892,7 +893,7 @@ void pinned_fallback(const TestFile& f) {
     if (!has_device()) return;
 
     int cur_dev = 0;
-    (void) cudaGetDevice(&cur_dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&cur_dev));
     std::string err;
 
     constexpr uint64_t kRawLen = (5u << 20) + 123, kConvIn = 2u << 20, kConvOut = 4u << 20, kBigLen = (9u << 20) + 77;
@@ -900,9 +901,9 @@ void pinned_fallback(const TestFile& f) {
     if (cudaMalloc(&d_raw, kRawLen) != cudaSuccess || cudaMalloc(&d_conv, kConvOut) != cudaSuccess ||
         cudaMalloc(&d_big, kBigLen) != cudaSuccess) {
         check(false, "pinned fallback: device buffers");
-        cudaFree(d_raw);
-        cudaFree(d_conv);
-        cudaFree(d_big);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_raw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_conv));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_big));
         return;
     }
 
@@ -970,9 +971,9 @@ void pinned_fallback(const TestFile& f) {
         check(!loader.staging_pinned(), "pinned fallback: release_staging clears live staging");
         check(loader.run(plan1, err) && loader.staging_pinned(),
               "pinned fallback: returns to pinned staging after release_staging");
-        cudaFree(d_raw);
-        cudaFree(d_conv);
-        cudaFree(d_big);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_raw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_conv));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_big));
     }
 
     {   // Shared embedding helper: VRAM fallback stacked with pageable Loader staging, plus normal pinned path
@@ -1004,7 +1005,7 @@ void pinned_fallback(const TestFile& f) {
             check(cudaMemcpy(back.data(), embd.dev, kEmbdBytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
                       std::memcmp(back.data(), f.bytes.data() + kOff, kEmbdBytes) == 0,
                   "mapped fallback: VRAM embedding bytes match");
-            cudaFree(embd.dev);
+            BASALT_GPU_CHECK_QUIET(cudaFree(embd.dev));
         }
 
         // Normal pinned path
@@ -1025,9 +1026,9 @@ void pinned_fallback(const TestFile& f) {
             check(pin_loader.run(pin_plan, err) &&
                       std::memcmp(pinned_embd.host, f.bytes.data() + kOff, kEmbdBytes) == 0,
                   "mapped fallback: normal pinned embedding bytes match");
-            cudaFreeHost(pinned_embd.host);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(pinned_embd.host));
         } else if (pinned_embd.dev != nullptr) {
-            cudaFree(pinned_embd.dev);
+            BASALT_GPU_CHECK_QUIET(cudaFree(pinned_embd.dev));
         }
     }
 
