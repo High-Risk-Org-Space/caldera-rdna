@@ -30,6 +30,7 @@ import struct
 import numpy as np
 
 import model_sections as S
+import path_guard  # noqa: E402
 import qwen4moe_spec as Q
 import tiktoken_tokenizer as TT
 
@@ -65,7 +66,8 @@ class Checkpoint:
             raise S.ConvertError(f"{cfg} not found")
         self.config = json.loads(cfg.read_text(encoding="utf-8"))
         self.text = self.config.get("text_config", self.config)
-        self.files = sorted(self.dir.glob("*.safetensors")) + sorted(self.dir.glob("tensors/*.safetensors"))
+        self.files = [path_guard.check_contained(self.dir, p, S.ConvertError)
+                      for p in sorted(self.dir.glob("*.safetensors")) + sorted(self.dir.glob("tensors/*.safetensors"))]
         shard = r"model\.safetensors" if single else r"model-\d+-of-\d+\.safetensors"
         self.shards = [p for p in self.files if re.fullmatch(shard, p.name)]
         if not self.shards:
@@ -282,7 +284,7 @@ def expert_stats(path: str, n_layers: int, n_expert: int, hidden: int, ff: int):
     holds hh_l [experts, ff, ff], each expert's own sum of h h^T, gives the down matrices that second moment instead
     (with STATS_PRIOR tokens of the layer's)."""
     try:
-        z = np.load(path)
+        z = np.load(path, allow_pickle=False)   # .npz of plain arrays; never unpickle checkpoint data
     except (OSError, ValueError) as err:
         raise S.ConvertError(f"--expert-stats {path}: {err}")
     full, own = "cx_0" in z, "hh_0" in z

@@ -17,6 +17,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 from model_file import TENSOR_ALIGN  # noqa: E402
 
 
@@ -28,8 +29,9 @@ def _load_component_safetensors(comp_dir: pathlib.Path) -> tuple[dict[str, pathl
         idx = comp_dir / "model.safetensors.index.json"
     if idx.is_file():
         wm = json.loads(idx.read_text("utf-8"))["weight_map"]
-        shards = sorted({comp_dir / f for f in wm.values()})
-        return {k: comp_dir / v for k, v in wm.items()}, {s: safe_open(str(s), framework="numpy") for s in shards}
+        paths = {k: path_guard.contained_path(comp_dir, v, S.ConvertError) for k, v in wm.items()}
+        shards = sorted(set(paths.values()))
+        return paths, {s: safe_open(str(s), framework="numpy") for s in shards}
 
     for fname in ("diffusion_pytorch_model.safetensors", "model.safetensors"):
         single = comp_dir / fname
@@ -228,6 +230,8 @@ def convert_zimage(hf_dir: pathlib.Path, out: pathlib.Path, name: str | None, fo
             cname = _map_dit_name(hf_name)
             if cname is None:
                 continue
+            if cname in tens_meta:
+                raise S.ConvertError(f"two checkpoint tensors map to {cname}; refusing to shift offsets")
             arr = dit_handles[shard].get_tensor(hf_name)
             raw, dtype = _encode_array(arr, force_f32)
             parts.append(raw)
@@ -237,6 +241,8 @@ def convert_zimage(hf_dir: pathlib.Path, out: pathlib.Path, name: str | None, fo
             cname = _map_vae_name(hf_name)
             if cname is None:
                 continue
+            if cname in tens_meta:
+                raise S.ConvertError(f"two checkpoint tensors map to {cname}; refusing to shift offsets")
             arr = vae_handles[shard].get_tensor(hf_name)
             raw, dtype = _encode_array(arr, force_f32)
             parts.append(raw)

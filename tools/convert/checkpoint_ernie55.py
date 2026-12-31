@@ -33,6 +33,7 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import path_guard  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -241,15 +242,16 @@ class ErnieCheckpoint:
         self.text = self.config
         if self.config.get("model_type") != "ernie5_5_moe":
             raise S.ConvertError(f"config.json: model_type {self.config.get('model_type')!r}, expected 'ernie5_5_moe'")
-        self.shards = sorted(p for p in self.dir.glob("*.safetensors")
-                             if re.fullmatch(r"model-\d+-of-\d+\.safetensors", p.name))
+        self.shards = [path_guard.check_contained(self.dir, p, S.ConvertError)
+                       for p in sorted(self.dir.glob("*.safetensors"))
+                       if re.fullmatch(r"model-\d+-of-\d+\.safetensors", p.name)]
         if not self.shards:
             raise S.ConvertError(f"{self.dir}: no model-NNNNN-of-NNNNN.safetensors shards")
         self.files = list(self.shards)
         fi = self.dir / "flashindexer" / "flashindexer.safetensors"
         self.has_flashindexer = fi.is_file()
         if self.has_flashindexer:
-            self.files.append(fi)
+            self.files.append(path_guard.check_contained(self.dir, fi, S.ConvertError))
         self.t: dict[str, tuple[pathlib.Path, int, str, list[int], int]] = {}
         self.order: list[str] = []
         for p in self.files:

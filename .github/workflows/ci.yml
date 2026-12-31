@@ -38,6 +38,12 @@ jobs:
         run: |
           python3 scripts/test_check_gpu_calls.py
           python3 scripts/check_gpu_calls.py
+      # Converter integrity (FINDINGS theme 7): crafted weight_map/manifest
+      # traversal, trust_remote_code default, mtp_fetch hash fail-closed.
+      - name: Run converter integrity tests
+        run: |
+          python3 -m unittest discover -s tools/convert -p 'test_converter_integrity.py' -v
+          python3 -m unittest discover -s tools/convert -p 'test_mtp_fetch.py' -v
       - name: Run serve test suites
         run: python3 scripts/ci_serve_tests.py
 

@@ -28,6 +28,7 @@ import ggufq  # noqa: E402
 from arch import for_architecture  # noqa: E402
 from gguf_reader import GGUFFile  # noqa: E402
 from model_file import ModelWriter  # noqa: E402
+import path_guard  # noqa: E402
 
 
 class ConvertError(Exception):
@@ -535,7 +536,15 @@ class Mtp:
         mf = self.src / "mtp-manifest.json"
         if not mf.is_file():
             raise ConvertError(f"{mf} not found (run tools/convert/mtp_fetch.py fetch --out {self.src})")
-        self.manifest = {t["name"]: t for t in json.loads(mf.read_text())}
+        entries = json.loads(mf.read_text())
+        self.manifest = {}
+        for t in entries:   # manifest names/files are untrusted: no index injection, no traversal
+            path_guard.safe_tensor_name(t["name"], ConvertError)
+            if "file" in t:   # hash-only manifests exist; a missing file errors at use, below
+                path_guard.contained_path(self.src, t.get("file"), ConvertError)
+            if t["name"] in self.manifest:
+                raise ConvertError(f"{mf}: duplicate tensor {t['name']}")
+            self.manifest[t["name"]] = t
         for n in MTP_EXPERTS:
             if n not in self.manifest:
                 raise ConvertError(f"{mf}: tensor {n} is missing")
@@ -570,7 +579,7 @@ class Mtp:
             shape = t["shape"]
             short = name[len("mtp."):] if name.startswith("mtp.") else name
             short = short[len("layers.0."):] if short.startswith("layers.0.") else short
-            raw16 = np.fromfile(self.src / t["file"], dtype="<u2")
+            raw16 = np.fromfile(path_guard.contained_path(self.src, t.get("file"), ConvertError), dtype="<u2")
             if raw16.size != int(np.prod(shape)):
                 raise ConvertError(f"{t['file']}: {raw16.size} values, expected shape {shape}")
             if len(shape) == 1:      # norm weights: apply the Gemma RMSNorm "+1"
@@ -604,7 +613,8 @@ class Mtp:
         gu_t, dn_t = (self.manifest[n] for n in MTP_EXPERTS)
         if gu_t["shape"] != [MTP_NE, 2 * MTP_FF, MTP_H] or dn_t["shape"] != [MTP_NE, MTP_H, MTP_FF]:
             raise ConvertError(f"unexpected drafter expert shapes {gu_t['shape']} {dn_t['shape']}")
-        gu_path, dn_path = str(self.src / gu_t["file"]), str(self.src / dn_t["file"])
+        gu_path = str(path_guard.contained_path(self.src, gu_t.get("file"), ConvertError))
+        dn_path = str(path_guard.contained_path(self.src, dn_t.get("file"), ConvertError))
         jobs = ((gu_path, dn_path, MTP_H, MTP_FF, e) for e in range(MTP_NE))
         if pool is not None:
             yield from bounded_imap(pool, _mtp_expert_job, jobs, depth)
@@ -1124,6 +1134,7 @@ class DenseQ6K:
         hf = {}
         if checkpoint:
             for p in sorted(pathlib.Path(checkpoint).glob("model-0*.safetensors")):
+                path_guard.check_contained(checkpoint, p, ConvertError)
                 head, base = read_safetensors_header(p)
                 for k, t in head.items():
                     if k != "__metadata__":

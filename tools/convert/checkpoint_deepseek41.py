@@ -37,6 +37,7 @@ for _p in (str(HERE.parent), str(HERE)):
         sys.path.insert(0, _p)
 import ggufq  # noqa: E402
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 from checkpoint import _expert_job, bounded_imap  # noqa: E402
 from model_file import TENSOR_ALIGN, ModelFile  # noqa: E402
 
@@ -203,12 +204,14 @@ class Shards:
                 raise S.ConvertError(f"{self.dir / f} not found")
         self.config = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
         self.where = json.loads((self.dir / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
+        for f in set(self.where.values()):   # refuse traversal before any read or stream-delete
+            path_guard.contained_path(self.dir, f, S.ConvertError)
         self.heads: dict[str, tuple[dict, int]] = {}
         self.records: list[dict] = []
 
     def header(self, f: str):
         if f not in self.heads:
-            p = self.dir / f
+            p = path_guard.contained_path(self.dir, f, S.ConvertError)
             if self.stream and not p.is_file():
                 print(f"  waiting for {f} ...", flush=True)
                 while not p.is_file():
@@ -225,7 +228,7 @@ class Shards:
         head, base = self.header(f)
         v = head[name]
         a, b = v["data_offsets"]
-        return str(self.dir / f), base + a, v["dtype"], list(v["shape"]), b - a
+        return str(path_guard.contained_path(self.dir, f, S.ConvertError)), base + a, v["dtype"], list(v["shape"]), b - a
 
     def need(self, name, dtype, shape=None):
         _, _, dt, sh, _ = self.t(name)
@@ -234,7 +237,7 @@ class Shards:
 
     def release(self, f: str):
         if self.stream:
-            (self.dir / f).unlink(missing_ok=True)
+            path_guard.guarded_unlink(self.dir, f, S.ConvertError)
 
 
 class Plan:

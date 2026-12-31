@@ -30,6 +30,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
+import path_guard  # noqa: E402
 import stq  # noqa: E402
 from model_file import ModelFile, SECTION_ALIGN  # noqa: E402
 
@@ -235,9 +236,10 @@ class _SafetensorsReader:
         if idx.is_file():
             wm = json.loads(idx.read_text(encoding="utf-8")).get("weight_map", {})
             for k, rel in wm.items():
-                self.files[k] = directory / rel
+                self.files[k] = path_guard.contained_path(directory, rel, VerifyError)
         else:
             for p in sorted(directory.glob("*.safetensors")):
+                path_guard.check_contained(directory, p, VerifyError)
                 base, hdr = self._header(p)
                 for k in hdr:
                     if k != "__metadata__":

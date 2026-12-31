@@ -20,22 +20,26 @@ import argparse
 import glob
 import json
 import os
+import pathlib
 import re
+import sys
 import time
 
 os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"     # the hooks run in this process
 
-import numpy as np
-import pandas as pd
-import torch
-from safetensors import safe_open
-from transformers import AutoTokenizer
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import path_guard  # noqa: E402
+
+# Heavy imports (numpy/pandas/torch/safetensors/transformers/vLLM) are lazy,
+# inside the functions that need them, so argument parsing and the
+# trust_remote_code default can be tested without a GPU stack installed.
 
 MAXLEN = 4096
 BLOCK = 128          # Qwen's FP8 release: one weight_scale_inv per 128 x 128 block
 
 
 def conversations(data, n_chat, n_multi, n_code):
+    import pandas as pd
     out = []
     df = pd.read_parquet(glob.glob(f"{data}/smoltalk/data/all/test-*.parquet")[0]).sample(frac=1, random_state=1)
     for m in df["messages"][:n_chat]:
@@ -50,7 +54,7 @@ def conversations(data, n_chat, n_multi, n_code):
     return out
 
 
-def main():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--data", required=True)
@@ -58,11 +62,26 @@ def main():
     ap.add_argument("--chat", type=int, default=1200)
     ap.add_argument("--multi", type=int, default=800)
     ap.add_argument("--code", type=int, default=600)
-    a = ap.parse_args()
+    ap.add_argument("--trust-remote-code", action="store_true",
+                    help="execute Python code shipped inside the checkpoint directory "
+                         "(tokenizer/model classes). Off by default; only for a checkpoint "
+                         "whose code you have reviewed.")
+    return ap.parse_args(argv)
+
+
+def main():
+    import numpy as np
+    import torch
+    from safetensors import safe_open
+    from transformers import AutoTokenizer
+    a = parse_args()
+    if a.trust_remote_code:
+        print("WARNING: --trust-remote-code: executing code from the checkpoint directory "
+              f"{a.model} with this process's privileges", file=sys.stderr)
     cfg = json.load(open(f"{a.model}/config.json"))
     tc = cfg.get("text_config", cfg)
     E, H, FF, K = tc["num_experts"], tc["hidden_size"], tc["moe_intermediate_size"], tc["num_experts_per_tok"]
-    tok = AutoTokenizer.from_pretrained(a.model, trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(a.model, trust_remote_code=a.trust_remote_code)
     prompts = []
     for c in conversations(a.data, a.chat, a.multi, a.code):
         ids = tok.apply_chat_template(c, tokenize=True, add_generation_prompt=False, reasoning_effort="off")
@@ -71,6 +90,8 @@ def main():
     print(f"{len(prompts)} conversations, {sum(len(p['prompt_token_ids']) for p in prompts)} tokens", flush=True)
 
     idx = json.load(open(f"{a.model}/model.safetensors.index.json"))["weight_map"]
+    for f in set(idx.values()):
+        path_guard.contained_path(a.model, f)
 
     def layer_weights(l):
         """Each expert's gate and up matrices on the GPU, as stored (FP8 codes with their block scales, or BF16)."""
@@ -78,7 +99,7 @@ def main():
 
         def opened(f):
             if f not in files:
-                files[f] = safe_open(f"{a.model}/{f}", "pt", device="cuda")
+                files[f] = safe_open(str(path_guard.contained_path(a.model, f)), "pt", device="cuda")
             return files[f]
         for e in range(E):
             for role, dst in (("gate_proj", out[0]), ("up_proj", out[1])):
@@ -100,7 +121,7 @@ def main():
         return w.float() * s
 
     from vllm import LLM, SamplingParams
-    llm = LLM(a.model, dtype="bfloat16", trust_remote_code=True, enforce_eager=True, max_model_len=MAXLEN + 8,
+    llm = LLM(a.model, dtype="bfloat16", trust_remote_code=a.trust_remote_code, enforce_eager=True, max_model_len=MAXLEN + 8,
               max_num_seqs=64, max_num_batched_tokens=4096, gpu_memory_utilization=0.5, enable_prefix_caching=False,
               seed=0)
     acc, weights = {}, {}

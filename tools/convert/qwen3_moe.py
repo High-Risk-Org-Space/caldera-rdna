@@ -21,6 +21,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
 import ggufq  # noqa: E402
 import model_sections as S  # noqa: E402
+import path_guard  # noqa: E402
 import tokenizer  # noqa: E402
 from gguf_reader import GGUFFile  # noqa: E402
 from model_file import TENSOR_ALIGN  # noqa: E402
@@ -108,8 +109,9 @@ def _load_safetensors_index(hf_dir: pathlib.Path) -> tuple[dict[str, pathlib.Pat
     idx = hf_dir / "model.safetensors.index.json"
     if idx.is_file():
         wm = json.loads(idx.read_text("utf-8"))["weight_map"]
-        shards = sorted({hf_dir / f for f in wm.values()})
-        return {k: hf_dir / v for k, v in wm.items()}, {s: safe_open(str(s), framework="numpy") for s in shards}
+        paths = {k: path_guard.contained_path(hf_dir, v, S.ConvertError) for k, v in wm.items()}
+        shards = sorted(set(paths.values()))
+        return paths, {s: safe_open(str(s), framework="numpy") for s in shards}
     single = hf_dir / "model.safetensors"
     if not single.is_file():
         raise SystemExit(f"convert: no model.safetensors or model.safetensors.index.json in {hf_dir}")
@@ -221,6 +223,8 @@ def _convert_hf(hf_dir: pathlib.Path, out: pathlib.Path, q8_0: bool, name: str |
                     gname = _hf_map_name(hf_name)
                     if gname is None:
                         continue
+                    if gname in tens_meta:
+                        raise S.ConvertError(f"two checkpoint tensors map to {gname}; refusing to shift offsets")
                     arr = handles[shard].get_tensor(hf_name)
                     if arr.ndim == 2 and q8_0 and gname.startswith("blk.") and gname.endswith(".weight") and "norm" not in gname:
                         f32 = arr.astype(np.float32)

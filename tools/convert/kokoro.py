@@ -19,6 +19,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from model_file import ModelFile, ModelWriter, Stream, TENSOR_ALIGN  # noqa: E402
+sys.path.insert(0, str(HERE))
+import path_guard  # noqa: E402
 
 COPY_CHUNK = 16 << 20
 SAFETENSORS_HEADER_MAX = 64 << 20
@@ -84,14 +86,15 @@ def discover_kokoro_sources(input_path: pathlib.Path) -> tuple[list[pathlib.Path
             raise KokoroConvertError(f"{index_file}: empty weight_map")
         seen: list[pathlib.Path] = []
         for fname in weight_map.values():
-            p = input_path / fname
+            p = path_guard.contained_path(input_path, fname, KokoroConvertError)
             if p not in seen:
                 if not p.is_file():
                     raise KokoroConvertError(f"missing shard {p}")
                 seen.append(p)
         return seen, cfg_path
 
-    shards = sorted(input_path.glob("*.safetensors"))
+    shards = [path_guard.check_contained(input_path, p, KokoroConvertError)
+              for p in sorted(input_path.glob("*.safetensors"))]
     if not shards:
         raise KokoroConvertError(f"{input_path}: no .safetensors files found")
     return shards, cfg_path

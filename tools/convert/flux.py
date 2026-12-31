@@ -20,6 +20,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from model_file import ModelFile, ModelWriter, Stream, TENSOR_ALIGN  # noqa: E402
+sys.path.insert(0, str(HERE))
+import path_guard  # noqa: E402
 
 COPY_CHUNK = 16 << 20
 SAFETENSORS_HEADER_MAX = 64 << 20
@@ -122,7 +124,7 @@ def discover_safetensors_sources(input_path: pathlib.Path) -> tuple[list[pathlib
             weight_map = idx.get("weight_map", {})
             if not weight_map:
                 raise FluxConvertError(f"{index_file}: empty weight_map")
-            shards = sorted({d / fname for fname in weight_map.values()})
+            shards = sorted({path_guard.contained_path(d, fname, FluxConvertError) for fname in weight_map.values()})
             missing = [str(s) for s in shards if not s.is_file()]
             if missing:
                 raise FluxConvertError("missing safetensors shards: " + ", ".join(missing))
@@ -132,7 +134,7 @@ def discover_safetensors_sources(input_path: pathlib.Path) -> tuple[list[pathlib
         if single.is_file():
             return [single], cfg_path
 
-        any_st = sorted(d.glob("*.safetensors"))
+        any_st = [path_guard.check_contained(d, p, FluxConvertError) for p in sorted(d.glob("*.safetensors"))]
         if any_st:
             return any_st, cfg_path
 

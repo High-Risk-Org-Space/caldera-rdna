@@ -39,6 +39,7 @@ import numpy as np
 
 import checkpoint as C
 import model_sections as S
+import path_guard  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -735,7 +736,9 @@ class Drafter:
             raise S.ConvertError(f"{self.dir}: only the non-causal sliding-window drafter is converted")
         if self.ubtree and set(self.config.get("layer_types", [])) != {"full_attention"}:
             raise S.ConvertError(f"{self.dir}: UBTree requires full-attention draft layers")
-        self.files, self.t = sorted(self.dir.glob("*.safetensors")), {}
+        self.files = [path_guard.check_contained(self.dir, p, S.ConvertError)
+                      for p in sorted(self.dir.glob("*.safetensors"))]
+        self.t = {}
         for f in self.files:
             head, base = S.read_safetensors_header(f)
             for k, v in sorted(((k, v) for k, v in head.items() if k != "__metadata__"), key=lambda kv: kv[1]["data_offsets"][0]):
