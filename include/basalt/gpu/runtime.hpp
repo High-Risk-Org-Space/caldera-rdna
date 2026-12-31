@@ -58,8 +58,13 @@ inline constexpr const char* kBackendName = "CUDA";
 #if defined(__HIP_DEVICE_COMPILE__)
 // Every kernel here assumes 32-lane waves (docs/review/wave32-inventory.md).
 // A wave64 target (CDNA) must fail to compile, not run silently wrong.
-static_assert(__AMDGCN_WAVEFRONT_SIZE__ == basalt::gpu::kWaveSize,
-              "wave64 HIP target: kernels assume wave32; see docs/review/wave32-inventory.md");
+// (__AMDGCN_WAVEFRONT_SIZE__ is not defined by the ROCm clang in CI, so the
+// arch macros are the compile-time evidence; CMake has the same allowlist.)
+#if !defined(__gfx1030__) && !defined(__gfx1031__) && !defined(__gfx1032__) && !defined(__gfx1100__) && \
+    !defined(__gfx1101__) && !defined(__gfx1102__) && !defined(__gfx1103__) && !defined(__gfx1150__) && \
+    !defined(__gfx1151__) && !defined(__gfx1200__) && !defined(__gfx1201__)
+#error "unsupported HIP arch: kernels assume wave32 RDNA (gfx103x/110x/115x/120x); see docs/review/wave32-inventory.md"
+#endif
 #endif
 
 #define CUDART_VERSION 12000
