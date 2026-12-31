@@ -54,9 +54,17 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    statement-position calls the line-start lint does not count; BLAS status
    codes got their own BASALT_BLAS_CHECK variant. Exact remaining
    denominators: tests 3,295, tools 3 (3,298 total) — next subsystem
-   batches, not claimed done. Detail and reconciliation:
-   `docs/review/checked-launch-inventory.md`. No AMD GPU in CI: compile +
-   cpu-labelled helper falsifier only, runtime-unproven.
+   batches, not claimed done. Status update 2026-12-31 (phase 3 stage 2c):
+   tests+tools swept to zero in four batches (3,298 -> 3,041 -> 1,545 ->
+   345 -> 0; baseline file now empty, so the CI lint fails on any new
+   unchecked site anywhere), plus 172 discarded statement-position calls
+   beyond the lint denominator. Theme 2 is closed as a code sweep: every
+   subsystem counts 0 bare statements and 0 unchecked launches. Detail
+   and reconciliation: `docs/review/checked-launch-inventory.md`. No AMD
+   GPU in CI: compile + cpu-labelled helper falsifier only, so that the
+   checks fire on real hardware without false positives (capture,
+   teardown, benign-error sites) remains runtime-unproven; 9060 XT
+   commands in docs/testing-amd.md.
 3. **Silent fallbacks.** Unsupported shapes/types/arches no-op or truncate
    instead of erroring (kernels, dense, diffusion, converters dropping
    unmapped tensors, unknown GGUF arch converted as qwen4exp).

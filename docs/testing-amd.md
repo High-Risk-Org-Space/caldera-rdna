@@ -278,3 +278,22 @@ ctest --test-dir build-hip --output-on-failure -R '^(qwen4exp_draft_step_checks_
 Until that runs on the card, the trio is fixed-but-runtime-unproven: CI
 proves the refusal/failure decisions and HIP compilation, not that a real
 cooperative grid, MTP graph or dflash2 draft completes on AMD hardware.
+
+## Checked GPU calls (FINDINGS theme 2): runtime-unproven parts
+
+Every GPU runtime call and kernel launch in src/include/tests/tools is now
+checked (baseline zero; see docs/review/checked-launch-inventory.md), but CI
+has no AMD GPU, so this is compile/skip-proven only. On the RX 9060 XT,
+after the configure/build above, the exact runtime check is the whole
+gpu-labelled suite, which must report Passed (not Skipped) for the tests
+the card and packs support:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Any failure naming "GPU call failed: ..." is a previously-silent error now
+surfacing, or a site that was relying on ignoring a benign error (stream
+capture, teardown, peer access). Triage it as a real bug, or convert that
+one site to BASALT_GPU_IGNORE with the reason recorded at the call site;
+do not raise the lint baseline to silence it.

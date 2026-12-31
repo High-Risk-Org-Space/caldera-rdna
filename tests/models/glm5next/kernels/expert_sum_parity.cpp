@@ -4,6 +4,7 @@
 // checked against the copy it stands in for: the plan words must be in the device buffer before the next launch reads
 // them.
 #include "models/glm5next/kernels/expert_sum.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -83,22 +84,22 @@ int main() {
         std::vector<float*> d_row(nk);
         for (int e = 0; e < nk; ++e) {
             d_row[e] = d_alloc((size_t) g.n * sizeof(float));
-            cudaMemcpy(d_row[e], rows_h.data() + (size_t) e * g.n, (size_t) g.n * sizeof(float),
-                       cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(d_row[e], rows_h.data() + (size_t) e * g.n, (size_t) g.n * sizeof(float),
+                       cudaMemcpyHostToDevice));
         }
         basalt::models::glm5next::RowPtrs rows;
         for (int e = 0; e < nk; ++e) rows.p[e] = d_row[e];
         for (int e = nk; e < basalt::models::glm5next::kMaxSumRows; ++e) rows.p[e] = d_row[0];
 
         float* d_w = d_alloc(nk * sizeof(float));
-        cudaMemcpy(d_w, w_h.data(), nk * sizeof(float), cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_w, w_h.data(), nk * sizeof(float), cudaMemcpyHostToDevice));
         const size_t out_n = (size_t) g.n_tokens * g.n;
         float* d_out = d_alloc(out_n * sizeof(float));
         basalt::models::glm5next::weighted_sum_block(rows, d_w, g.n_tokens, g.k, g.n, d_out, 0);
         check(cudaGetLastError() == cudaSuccess, "weighted_sum_block launches");
         check(cudaDeviceSynchronize() == cudaSuccess, "weighted_sum_block runs");
         std::vector<float> out(out_n);
-        cudaMemcpy(out.data(), d_out, out_n * sizeof(float), cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(out.data(), d_out, out_n * sizeof(float), cudaMemcpyDeviceToHost));
 
         double worst_abs = 0.0, worst_rel = 0.0;
         for (int t = 0; t < g.n_tokens; ++t) {
@@ -127,21 +128,21 @@ int main() {
         bool same_row = other != 0;
         if (same_row) {
             for (int kk = 0; kk < g.k; ++kk) {
-                cudaMemcpy(d_row[other * g.k + kk], rows_h.data() + (size_t) kk * g.n, (size_t) g.n * sizeof(float),
-                           cudaMemcpyHostToDevice);
+                BASALT_GPU_CHECK(cudaMemcpy(d_row[other * g.k + kk], rows_h.data() + (size_t) kk * g.n, (size_t) g.n * sizeof(float),
+                           cudaMemcpyHostToDevice));
                 w_h[other * g.k + kk] = w_h[kk];
             }
-            cudaMemcpy(d_w, w_h.data(), nk * sizeof(float), cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(d_w, w_h.data(), nk * sizeof(float), cudaMemcpyHostToDevice));
             basalt::models::glm5next::weighted_sum_block(rows, d_w, g.n_tokens, g.k, g.n, d_out, 0);
             check(cudaDeviceSynchronize() == cudaSuccess, "the rerun runs");
-            cudaMemcpy(out.data(), d_out, out_n * sizeof(float), cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(out.data(), d_out, out_n * sizeof(float), cudaMemcpyDeviceToHost));
             same_row = std::memcmp(out.data(), out.data() + (size_t) other * g.n, g.n * sizeof(float)) == 0;
         }
         check(same_row, "one token's row does not depend on its position in the window");
 
-        for (float* p : d_row) cudaFree(p);
-        cudaFree(d_w);
-        cudaFree(d_out);
+        for (float* p : d_row) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_w));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     }
 
     // put_words: the plan words reach the device buffer, in stream order, before the next launch reads them - so a
@@ -155,9 +156,9 @@ int main() {
         basalt::models::glm5next::put_words(host.data(), d_words, (int) host.size(), 0);
         check(cudaGetLastError() == cudaSuccess, "put_words launches");
         check(cudaDeviceSynchronize() == cudaSuccess, "put_words runs");
-        cudaMemcpy(back.data(), d_words, host.size() * sizeof(int), cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(back.data(), d_words, host.size() * sizeof(int), cudaMemcpyDeviceToHost));
         check(std::memcmp(back.data(), host.data(), host.size() * sizeof(int)) == 0, "put_words lands the plan words");
-        cudaFree(d_words);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_words));
     }
 
     if (g_failures != 0) {

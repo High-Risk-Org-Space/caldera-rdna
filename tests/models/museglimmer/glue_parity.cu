@@ -2,6 +2,7 @@
 // attention's merge against plain references (a thread per value walking the row in a loop, thread 0 walking the chunks):
 // the same bits, at window widths and at a prompt chunk's rows.
 #include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
 
@@ -111,8 +112,8 @@ __global__ void ref_merge(const float* scratch, const int32_t* pos, const float*
 int fails = 0;
 void ok(const char* what, int rows, const void* a, const void* b, size_t bytes) {
     std::vector<uint8_t> x(bytes), y(bytes);
-    cudaMemcpy(x.data(), a, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(y.data(), b, bytes, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(x.data(), a, bytes, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(y.data(), b, bytes, cudaMemcpyDeviceToHost));
     if (std::memcmp(x.data(), y.data(), bytes) != 0) {
         size_t i = 0;
         while (x[i] == y[i]) ++i;
@@ -123,15 +124,15 @@ void ok(const char* what, int rows, const void* a, const void* b, size_t bytes) 
 template <class T>
 T* up(const std::vector<T>& h) {
     T* d = nullptr;
-    cudaMalloc(&d, h.size() * sizeof(T));
-    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d, h.size() * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return d;
 }
 template <class T>
 T* zeros(size_t n) {
     T* d = nullptr;
-    cudaMalloc(&d, n * sizeof(T));
-    cudaMemset(d, 0, n * sizeof(T));
+    BASALT_GPU_CHECK(cudaMalloc(&d, n * sizeof(T)));
+    BASALT_GPU_CHECK(cudaMemset(d, 0, n * sizeof(T)));
     return d;
 }
 std::vector<float> rnd(size_t n, std::mt19937& g, float sd, float mean = 0.f) {
@@ -150,13 +151,15 @@ void glue(int rows, std::mt19937& g) {
     float *xa = up(x0), *xb = up(x0);
     // add_norm
     ref_add_norm<<<rows, kRef>>>(xa, dy, dw, 1e-8f, E);
+    BASALT_GPU_CHECK_LAUNCH();
     mg::add_norm(xb, dy, dw, 1e-8f, rows, E, nullptr);
     ok("add_norm", rows, xa, xb, n * 4);
     // add_norm_pack = add_norm, then norm_pack
     uint16_t *aa = zeros<uint16_t>(n), *ab = zeros<uint16_t>(n);
-    cudaMemcpy(xa, x0.data(), n * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(xb, x0.data(), n * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(xa, x0.data(), n * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(xb, x0.data(), n * 4, cudaMemcpyHostToDevice));
     ref_add_norm<<<rows, kRef>>>(xa, dy, dw, 1e-8f, E);
+    BASALT_GPU_CHECK_LAUNCH();
     basalt::kernels::wgemm::norm_pack(xa, dw2, 1e-5f, E, rows, aa, nullptr, nullptr);
     mg::add_norm_pack(xb, dy, dw, 1e-8f, dw2, 1e-5f, ab, rows, E, nullptr);
     ok("add_norm_pack x", rows, xa, xb, n * 4);
@@ -164,8 +167,8 @@ void glue(int rows, std::mt19937& g) {
     // ffn_end: bf16 rows out, fp32 rows out, no next norm
     float *na = zeros<float>(n), *nb = zeros<float>(n);
     for (int mode = 0; mode < 3; ++mode) {
-        cudaMemcpy(xa, x0.data(), n * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(xb, x0.data(), n * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(xa, x0.data(), n * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(xb, x0.data(), n * 4, cudaMemcpyHostToDevice));
         mg::FfnEnd fa, fb;
         fa.x = xa, fb.x = xb;
         fa.mlp = fb.mlp = dm;
@@ -176,6 +179,7 @@ void glue(int rows, std::mt19937& g) {
         if (mode == 0) fa.act = aa, fb.act = ab;
         if (mode == 1) fa.xn = na, fb.xn = nb;
         ref_ffn_end<<<rows, kRefEnd, E * 4>>>(fa, E);
+        BASALT_GPU_CHECK_LAUNCH();
         mg::ffn_end(fb, rows, E, nullptr);
         ok("ffn_end x", rows, xa, xb, n * 4);
         if (mode == 0) ok("ffn_end act", rows, aa, ab, n * 2);
@@ -183,7 +187,7 @@ void glue(int rows, std::mt19937& g) {
     }
     for (void* p : {(void*) dy, (void*) dm, (void*) dw, (void*) dw2, (void*) dw3, (void*) xa, (void*) xb, (void*) aa, (void*) ab,
                     (void*) na, (void*) nb})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // attn_decode on random queries and an fp16 cache, its merge against ref_merge over the chunks' scratch
@@ -222,6 +226,7 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
     a.scratch = scr, a.act = ab;
     mg::attn_decode(a, rows, nullptr);
     ref_merge<<<rows * H, 128>>>(scr, dp, dg, H * hd, H, window, aa);
+    BASALT_GPU_CHECK_LAUNCH();
     char what[64];
     std::snprintf(what, sizeof what, "merge kv %d window %d pos %d", (int) kt, window, pos0);
     ok(what, rows, aa, ab, (size_t) rows * H * hd * 2);
@@ -234,7 +239,7 @@ void merge(int rows, int window, int pos0, mg::KvType kt, std::mt19937& g) {
     }
     std::snprintf(what, sizeof what, "rows alone kv %d window %d pos %d", (int) kt, window, pos0);
     ok(what, rows, aa, ab, (size_t) rows * H * hd * 2);
-    for (void* p : {(void*) dq, (void*) dg, (void*) dk, (void*) dv, (void*) dp, (void*) scr, (void*) aa, (void*) ab}) cudaFree(p);
+    for (void* p : {(void*) dq, (void*) dg, (void*) dk, (void*) dv, (void*) dp, (void*) scr, (void*) aa, (void*) ab}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 }  // namespace

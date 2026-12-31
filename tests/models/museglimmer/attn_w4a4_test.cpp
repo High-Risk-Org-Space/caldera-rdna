@@ -5,6 +5,7 @@
 // whatever the chunk's other rows. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77
 // without either.
 #include "models/museglimmer/adapter.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/museglimmer/model.hpp"
 
 #include "basalt/kernels/nvfp4_planes.hpp"
@@ -135,7 +136,7 @@ void product_case(const char* name, const Mat& w, const std::vector<float>& x, c
     check(finite && worst < 1e-5, std::string(name) + ": the product of the quantizer's codes within fp32 accumulation");
     check(rel < 0.12, std::string(name) + ": within NVFP4's rounding of the A16 product");
     check(std::memcmp(hy.data(), hy2.data(), hy2.size() * 4) == 0, std::string(name) + ": a row's bits whatever the chunk's other rows");
-    cudaFree(dx), cudaFree(act), cudaFree(gs), cudaFree(y), cudaFree(y2);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dx)), BASALT_GPU_CHECK_QUIET(cudaFree(act)), BASALT_GPU_CHECK_QUIET(cudaFree(gs)), BASALT_GPU_CHECK_QUIET(cudaFree(y)), BASALT_GPU_CHECK_QUIET(cudaFree(y2));
 }
 
 }  // namespace

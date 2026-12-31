@@ -5,6 +5,7 @@
 // (p < (pos+1)/pool, -INFINITY beyond it) and that a token's scores do not depend on its window. Model geometry
 // 32 heads x 128, pool 4; 5 heads x 64 pool 3 as an asymmetric canary.
 #include "models/glm5next/kernels/idx_score.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -84,16 +85,16 @@ int main() {
         float* d_pooled = d_alloc(pooled.size() * 4);
         int32_t* d_pos = (int32_t*) d_alloc(sizeof(int32_t) * n_tokens);
         float* d_scores = d_alloc(gpu.size() * 4);
-        cudaMemcpy(d_iq, iq.data(), iq.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_pooled, pooled.data(), pooled.size() * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_pos, pos, sizeof(int32_t) * n_tokens, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_iq, iq.data(), iq.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_w, w.data(), w.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_pooled, pooled.data(), pooled.size() * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_pos, pos, sizeof(int32_t) * n_tokens, cudaMemcpyHostToDevice));
 
         basalt::models::glm5next::idx_score(d_iq, d_w, d_pooled, d_pos, d_scores, n_tokens, n_pool, g.n_head,
                                             g.head_dim, g.pool, w_scale, 0);
         check(cudaGetLastError() == cudaSuccess, "idx_score launches");
         check(cudaDeviceSynchronize() == cudaSuccess, "idx_score runs");
-        cudaMemcpy(gpu.data(), d_scores, gpu.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(gpu.data(), d_scores, gpu.size() * 4, cudaMemcpyDeviceToHost));
 
         const float inf = std::numeric_limits<float>::infinity();
         for (int t = 0; t < n_tokens; ++t) {
@@ -149,7 +150,7 @@ int main() {
                 check(false, "a lone token runs");
                 break;
             }
-            cudaMemcpy(one.data(), d_one, n_pool * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(one.data(), d_one, n_pool * 4, cudaMemcpyDeviceToHost));
             for (int p = 0; p < n_pool; ++p)
                 if (!std::isinf(one[p]))
                     alone = std::fmax(alone, std::fabs(one[p] - gpu[(size_t) t * n_pool + p]));
@@ -157,8 +158,8 @@ int main() {
         std::printf("heads=%d dim=%d pool=%d: lone token against its window row: %.3e\n", g.n_head, g.head_dim,
                     g.pool, alone);
         check(alone < 1e-6f, "a token scored alone matches its row in the window");
-        cudaFree(d_one);
-        cudaFree(d_iq); cudaFree(d_w); cudaFree(d_pooled); cudaFree(d_pos); cudaFree(d_scores);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_one));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_iq)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pooled)); BASALT_GPU_CHECK_QUIET(cudaFree(d_pos)); BASALT_GPU_CHECK_QUIET(cudaFree(d_scores));
     }
     if (g_failures != 0) {
         std::printf("IDX_SCORE PARITY: %d FAILURES\n", g_failures);

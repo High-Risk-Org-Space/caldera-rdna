@@ -9,11 +9,10 @@ Counts GPU runtime call sites and kernel launches, classifying each as:
   shim            definition inside include/basalt/gpu/runtime.hpp (the CUDA->HIP mapping itself)
 
 Enforcement: scripts/gpu_call_baseline.json records the exact remaining bare+launch
-count per file (the explicit allowlist of not-yet-converted sites). The lint fails
-when any file's count grows above its baseline entry or a new file appears with
-unchecked sites, so new unchecked code cannot land while the sweep proceeds by
-subsystem. `--update-baseline` rewrites the allowlist after a conversion batch;
-review that diff like any other: counts must only go down.
+count per file (the explicit allowlist of not-yet-converted sites). The sweep is
+complete and the baseline is empty ({}), so the lint fails on any unchecked site
+anywhere. `--update-baseline` rewrites the allowlist; with a zero baseline that
+diff needs a site-by-site justification.
 
 Usage:
   check_gpu_calls.py [--root DIR] [--baseline FILE] [--update-baseline] [--inventory]

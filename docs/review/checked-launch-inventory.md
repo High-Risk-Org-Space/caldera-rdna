@@ -112,20 +112,62 @@ Denominator reconciliation, script-counted at each step:
   production-path sweep. Destructor/noexcept/cleanup sites and free/destroy
   calls use the non-throwing QUIET variant, which logs instead.
 
-Remaining exact denominators: tests 3,295 (3,273 bare + 22 launches), tools 3
-— total 3,298, all of it outside src/. Those are the next subsystem batches;
-this sweep does not claim them.
+Remaining exact denominators at that point: tests 3,295 (3,273 bare +
+22 launches), tools 3 — total 3,298, all of it outside src/. The next
+section closes those.
+
+## tests+tools sweep (phase 3, stage 2c) — theme 2 closed
+
+Four batches (core/cuda/model/prefill/vision tests + tools; kernel parity
+tests; qwen4exp model tests; remaining model families' tests) took tests and
+tools to zero bare statements and zero unchecked launches.
+Denominator reconciliation, script-counted at each step:
+
+- Start: 3,298 unchecked (tests 3,273 bare + 22 launches, tools 3).
+- Batches: 3,298 -> 3,041 -> 1,545 -> 345 -> 0. Baseline file now `{}`.
+- Beyond the lint denominator, 172 more discarded statement-position calls
+  the line-start lint does not count were converted as well (destructor
+  frees on the signature line, same-line repeats of a different call,
+  comma chains, a discarded ternary cleanup rewritten as if/else, and
+  14 `cudaGetLastError()` expected-error clears, now BASALT_GPU_IGNORE
+  with the reason at the call site). Total discarded sites handled:
+  3,470 = 3,298 lint-counted + 172 beyond it.
+- 22 launches gained BASALT_GPU_CHECK_LAUNCH; conditional launches are
+  brace-wrapped so the check runs only when the launch did, except
+  red_control, where one check after the if/else chain covers launch
+  config and the planted over-read still surfaces at the checked
+  synchronize (that fault is the test's point).
+- Throw semantics in tests: BASALT_GPU_CHECK throws GpuError, which fails
+  the test naming the call. Merged suites catch it per entry
+  (`tests/common/suite_main.hpp` reports FAIL with the message instead of
+  aborting the suite); standalone test binaries fail through ctest with
+  the GpuError text. Cleanup/teardown and free/destroy/destructor sites
+  use the non-throwing QUIET variant, which logs instead.
+- Intentional ignores (17, each with the reason at the call site):
+  2 stream-query flush probes in dec_commit_parity (not-ready is
+  expected), 14 expected-error clears after device/OOM probes, and
+  1 full-card stream-capture probe in batch_graph_memory_test whose
+  failure is the path under test. The 3 tools sites
+  (tools/convert/fp4q_cuda.cu) are cleanup frees in a C-ABI entry point
+  that reports by return code: explicitly checked-and-ignored with the
+  reason recorded, no throw across the C ABI and no helper include in
+  that standalone nvcc build.
+
+Final inventory (`scripts/check_gpu_calls.py --inventory`): 17,371 sites
+= 0 bare + 0 unchecked launches + 15,622 checked + 1,200 checked launches
++ 411 other (result passed onward, not provably checked by this scan)
++ 138 shim. Every subsystem row is zero bare / zero unchecked launches.
 
 ## Enforcement
 
-`scripts/gpu_call_baseline.json` is the explicit allowlist: the exact remaining
-unchecked count per file (141 files, 3,298 sites, all in tests/tools). CI runs
-`scripts/test_check_gpu_calls.py` (unit tests, including the injected-site
-falsifier: a new bare `cudaMemcpy` in a scratch tree fails the lint, the checked
-form passes) and `scripts/check_gpu_calls.py`, which fails when any file's count
-grows above its baseline entry or a new file gains unchecked sites. After each
-conversion batch, `--update-baseline` rewrites the allowlist; that diff must only
-shrink counts.
+`scripts/gpu_call_baseline.json` is now empty (`{}`): the allowlist has no
+entries left, so CI's `scripts/check_gpu_calls.py` fails on any new
+unchecked site anywhere in src/include/tests/tools/examples.
+`scripts/test_check_gpu_calls.py` unit-tests the lint, including the
+injected-site falsifier: a new bare `cudaMemcpy` in a scratch tree fails
+the lint, the checked form passes. `--update-baseline` remains for
+recording a deliberate, reviewed exception; that diff must be justified
+site by site, since the baseline is otherwise zero.
 
 ## Runtime proof status
 

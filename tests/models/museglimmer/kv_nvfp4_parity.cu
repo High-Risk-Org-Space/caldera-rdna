@@ -7,6 +7,7 @@
 //  - the prompt attention over an NVFP4 cache against a double reference over the decoded values.
 // Exits 77 without a GPU.
 #include "basalt/models/museglimmer/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
@@ -160,7 +161,7 @@ void write_format(int rows) {
     check(k_close, "NVFP4 keys written within a code step of their normed values");
     for (int r = rows; r < rows + 1 && r < cap; ++r) pad_kept &= kc[(size_t) r * cb] == 0xEE;
     check(pad_kept, "a cell not written is left as it was");
-    for (void* x : {(void*) dq, (void*) dk, (void*) dv, (void*) dout, (void*) dp, (void*) ck_, (void*) cv_, (void*) dlo, (void*) dhi}) cudaFree(x);
+    for (void* x : {(void*) dq, (void*) dk, (void*) dv, (void*) dout, (void*) dp, (void*) ck_, (void*) cv_, (void*) dlo, (void*) dhi}) BASALT_GPU_CHECK_QUIET(cudaFree(x));
 }
 
 // ---- the decode attention over a random NVFP4 cache against the same values held as fp16
@@ -224,7 +225,7 @@ void decode(int rows, int window, int pos0) {
     check(h4 == h1, what);
     for (void* t : {(void*) dq, (void*) dg, (void*) scr, (void*) dp, (void*) d4k, (void*) d4v, (void*) d16k, (void*) d16v, (void*) a4,
                     (void*) a16, (void*) one})
-        cudaFree(t);
+        BASALT_GPU_CHECK_QUIET(cudaFree(t));
 }
 
 // ---- the prompt attention over an NVFP4 global cache against a double reference over the decoded values
@@ -288,7 +289,7 @@ void prompt(int64_t pos0, int rows) {
     const double rel = std::sqrt(sum_sq / std::max(ref_sq, 1e-300));
     std::printf("  prompt pos0 %lld rows %d: max abs error %.3g, relative rms %.3g\n", (long long) pos0, rows, max_err, rel);
     check(rel < 2e-3 && max_err < 2e-2, "prompt NVFP4 against the double reference");
-    for (void* t : {(void*) dq, (void*) dg, (void*) dout, (void*) d4k, (void*) d4v}) cudaFree(t);
+    for (void* t : {(void*) dq, (void*) dg, (void*) dout, (void*) d4k, (void*) d4v}) BASALT_GPU_CHECK_QUIET(cudaFree(t));
 }
 
 }  // namespace

@@ -3,6 +3,7 @@
 // head is 128 wide (ssm_norm[128], eps attention.layer_norm_rms_epsilon); 192 runs as the asymmetric canary, 16 as
 // the under-a-warp one - the launcher must still start for a row narrower than 32 channels.
 #include "models/glm5next/kernels/kda_norm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -77,14 +78,14 @@ int main() {
         for (auto& v : w) v = 0.8f + 0.4f * rng();
 
         float *d_o = d_alloc(n * 4), *d_z = d_alloc(n * 4), *d_w = d_alloc(hd * 4), *d_out = d_alloc(n * 4);
-        cudaMemcpy(d_o, o.data(), n * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_z, z.data(), n * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_w, w.data(), hd * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_o, o.data(), n * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_z, z.data(), n * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_w, w.data(), hd * 4, cudaMemcpyHostToDevice));
 
         basalt::models::glm5next::kda_norm(d_o, d_z, d_w, d_out, kRows, hd, kEps, 0);
         check(cudaGetLastError() == cudaSuccess, "norm launches");
         check(cudaDeviceSynchronize() == cudaSuccess, "norm runs");
-        cudaMemcpy(out_gpu.data(), d_out, n * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(out_gpu.data(), d_out, n * 4, cudaMemcpyDeviceToHost));
 
         // the oracle, in the kernel's exact order: lane q-chains, then the butterfly, then scale·w·sigmoid. A width
         // under 32 lanes still runs one quarter, and the lanes past the row contribute nothing, as in the kernel.
@@ -132,14 +133,14 @@ int main() {
                 check(false, "a lone row runs");
                 break;
             }
-            cudaMemcpy(one.data(), d_one, (size_t) hd * 4, cudaMemcpyDeviceToHost);
+            BASALT_GPU_CHECK(cudaMemcpy(one.data(), d_one, (size_t) hd * 4, cudaMemcpyDeviceToHost));
             for (int d = 0; d < hd; ++d)
                 alone = std::fmax(alone, std::fabs(one[d] - out_gpu[(size_t) r * hd + d]));
         }
         std::printf("hd=%d: lone row against its window row: %.3e\n", hd, alone);
         check(alone < 1e-6f, "a row normed alone matches its row in the window");
-        cudaFree(d_one);
-        cudaFree(d_o); cudaFree(d_z); cudaFree(d_w); cudaFree(d_out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_one));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_o)); BASALT_GPU_CHECK_QUIET(cudaFree(d_z)); BASALT_GPU_CHECK_QUIET(cudaFree(d_w)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     }
     if (g_failures != 0) {
         std::printf("KDA NORM PARITY: %d FAILURES\n", g_failures);

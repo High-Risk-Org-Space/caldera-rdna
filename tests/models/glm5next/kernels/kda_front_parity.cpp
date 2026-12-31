@@ -3,6 +3,7 @@
 // ascending warp sum, and the bounded sigmoid decay. Any remaining difference is CUDA libm vs host libm ULP noise,
 // checked to be tiny. One token, 4 heads of 128 channels (the model's head geometry).
 #include "models/glm5next/kernels/kda_front.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -49,7 +50,7 @@ float* d_alloc(size_t bytes) {
     return (float*) p;
 }
 
-void copy_h2d(float* dst, const std::vector<float>& src) { cudaMemcpy(dst, src.data(), src.size() * 4, cudaMemcpyHostToDevice); }
+void copy_h2d(float* dst, const std::vector<float>& src) { BASALT_GPU_CHECK(cudaMemcpy(dst, src.data(), src.size() * 4, cudaMemcpyHostToDevice)); }
 
 }  // namespace
 
@@ -96,11 +97,11 @@ int main() {
                                         kHeads, kHc, 0);
     check(cudaGetLastError() == cudaSuccess, "front launches");
     check(cudaDeviceSynchronize() == cudaSuccess, "front runs");
-    cudaMemcpy(qn_gpu.data(), d_qn, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(kn_gpu.data(), d_kn, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(v_gpu.data(), d_v, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(g_gpu.data(), d_g, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(beta_gpu.data(), d_beta, kHeads * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(qn_gpu.data(), d_qn, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(kn_gpu.data(), d_kn, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(v_gpu.data(), d_v, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(g_gpu.data(), d_g, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(beta_gpu.data(), d_beta, kHeads * 4, cudaMemcpyDeviceToHost));
 
     // the oracle
     const float qscale = 1.0f / std::sqrt((float) kHc);
@@ -186,10 +187,10 @@ int main() {
                                         d_g, d_beta, kHeads, kHc, 0);
     check(cudaGetLastError() == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess, "strided front runs");
     std::vector<float> qn2(n), kn2(n), v2(n), g2(n);
-    cudaMemcpy(qn2.data(), d_qn, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(kn2.data(), d_kn, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(v2.data(), d_v, n * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(g2.data(), d_g, n * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(qn2.data(), d_qn, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(kn2.data(), d_kn, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(v2.data(), d_v, n * 4, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(g2.data(), d_g, n * 4, cudaMemcpyDeviceToHost));
     float worst2 = 0.0f;
     for (size_t i = 0; i < n; ++i) {
         worst2 = std::fmax(worst2, std::fabs(qn2[i] - qn_gpu[i]));
@@ -199,10 +200,10 @@ int main() {
     }
     std::printf("max |strided - contiguous| = %.3e\n", worst2);
     check(worst2 == 0.0f, "a strided layout gives the same answer");
-    cudaFree(d_x2);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x2));
 
-    cudaFree(d_x); cudaFree(d_hist); cudaFree(d_conv); cudaFree(d_a); cudaFree(d_dt); cudaFree(d_aneg); cudaFree(d_braw);
-    cudaFree(d_qn); cudaFree(d_kn); cudaFree(d_v); cudaFree(d_g); cudaFree(d_beta);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x)); BASALT_GPU_CHECK_QUIET(cudaFree(d_hist)); BASALT_GPU_CHECK_QUIET(cudaFree(d_conv)); BASALT_GPU_CHECK_QUIET(cudaFree(d_a)); BASALT_GPU_CHECK_QUIET(cudaFree(d_dt)); BASALT_GPU_CHECK_QUIET(cudaFree(d_aneg)); BASALT_GPU_CHECK_QUIET(cudaFree(d_braw));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_qn)); BASALT_GPU_CHECK_QUIET(cudaFree(d_kn)); BASALT_GPU_CHECK_QUIET(cudaFree(d_v)); BASALT_GPU_CHECK_QUIET(cudaFree(d_g)); BASALT_GPU_CHECK_QUIET(cudaFree(d_beta));
     if (g_failures != 0) {
         std::printf("KDA FRONT PARITY: %d FAILURES\n", g_failures);
         return 1;

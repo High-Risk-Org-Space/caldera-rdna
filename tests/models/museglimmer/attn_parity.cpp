@@ -3,6 +3,7 @@
 // of 4128 cells) and a global one, rows that start past the window, the output times sigmoid of the gate. Exits 77
 // without a GPU. Cases follow PierpaoloPernici's community port.
 #include "basalt/models/museglimmer/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -134,7 +135,7 @@ void run(const char* name, int window, int64_t cap, int64_t pos0, int rows, doub
     mg::attn_prompt(a, 1, nullptr);
     ck(cudaMemcpy(again.data(), dout, H * HD * 4, cudaMemcpyDeviceToHost));
     check(std::memcmp(again.data(), out.data() + at, H * HD * 4) == 0, "the same bits alone and at the end of a batch");
-    cudaFree(dq), cudaFree(dg), cudaFree(dout), cudaFree(dk), cudaFree(dv);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dq)), BASALT_GPU_CHECK_QUIET(cudaFree(dg)), BASALT_GPU_CHECK_QUIET(cudaFree(dout)), BASALT_GPU_CHECK_QUIET(cudaFree(dk)), BASALT_GPU_CHECK_QUIET(cudaFree(dv));
 }
 
 }  // namespace

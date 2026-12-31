@@ -3,6 +3,7 @@
 // key. The model's pool is 4 slots x 128 channels; 3 slots x 96 and 8 x 128 run as asymmetric canaries so a
 // slot/channel stride swap cannot pass.
 #include "models/glm5next/kernels/kpool.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -75,14 +76,14 @@ int main() {
         float* d_gate = d_alloc(n_pk * 4);
         float* d_ape = d_alloc((size_t) kpool * hd * 4);
         float* d_out = d_alloc(n_pk * 4);
-        cudaMemcpy(d_key, key.data(), n_pk * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_gate, gate.data(), n_pk * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_ape, ape.data(), (size_t) kpool * hd * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_key, key.data(), n_pk * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_gate, gate.data(), n_pk * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_ape, ape.data(), (size_t) kpool * hd * 4, cudaMemcpyHostToDevice));
 
         basalt::models::glm5next::kpool_compress(d_key, d_gate, d_ape, d_out, kPools, kpool, hd, 0);
         check(cudaGetLastError() == cudaSuccess, "kpool launches");
         check(cudaDeviceSynchronize() == cudaSuccess, "kpool runs");
-        cudaMemcpy(out_gpu.data(), d_out, n_pk * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(out_gpu.data(), d_out, n_pk * 4, cudaMemcpyDeviceToHost));
 
         // the oracle, in the kernel's exact order
         for (int p = 0; p < kPools; ++p) {
@@ -111,7 +112,7 @@ int main() {
         std::snprintf(what, sizeof what, "kpool matches the oracle within 1e-4 at kpool=%d hd=%d", kpool, hd);
         check(worst < 1e-4f, what);
         check(std::isfinite(worst), "no NaN/Inf");
-        cudaFree(d_key); cudaFree(d_gate); cudaFree(d_ape); cudaFree(d_out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_key)); BASALT_GPU_CHECK_QUIET(cudaFree(d_gate)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ape)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
     }
     if (g_failures != 0) {
         std::printf("KPOOL PARITY: %d FAILURES\n", g_failures);

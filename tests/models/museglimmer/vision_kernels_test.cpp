@@ -4,6 +4,7 @@
 // launch_post_pool_shuffle's LayerNorm, pool x pool average and 2 x 2 shuffle land each value in its place within one bf16
 // step of a double reference. Exits 77 without a GPU.
 #include "models/museglimmer/vision/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -136,7 +137,7 @@ void embed_case(int gh, int gw) {
     check(worst < 1e-4, what);
     std::snprintf(what, sizeof what, "the transposed reading is %.2e away, so the test tells the two apart", worst_other);
     if (gh != gw) check(worst_other > 1e-2, what);
-    cudaFree(de), cudaFree(dt), cudaFree(dw), cudaFree(db), cudaFree(dx), cudaFree(dord);
+    BASALT_GPU_CHECK_QUIET(cudaFree(de)), BASALT_GPU_CHECK_QUIET(cudaFree(dt)), BASALT_GPU_CHECK_QUIET(cudaFree(dw)), BASALT_GPU_CHECK_QUIET(cudaFree(db)), BASALT_GPU_CHECK_QUIET(cudaFree(dx)), BASALT_GPU_CHECK_QUIET(cudaFree(dord));
 }
 
 void pool_case(int gh, int gw, int pool) {
@@ -186,7 +187,7 @@ void pool_case(int gh, int gw, int pool) {
                   "reference (%zu of %zu rounded to nearest)",
                   gh, gw, pool, cells, W, exact, (size_t) cells * 4 * W);
     check(bad == 0, what);
-    cudaFree(dx), cudaFree(dw), cudaFree(db), cudaFree(dat), cudaFree(dy);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dx)), BASALT_GPU_CHECK_QUIET(cudaFree(dw)), BASALT_GPU_CHECK_QUIET(cudaFree(db)), BASALT_GPU_CHECK_QUIET(cudaFree(dat)), BASALT_GPU_CHECK_QUIET(cudaFree(dy));
 }
 
 }  // namespace

@@ -4,6 +4,7 @@
 // the selection semantics and the attention math, not the chunked fp32 accumulation order; the chunk stage and full
 // softmax agree to a few 1e-6. The same tolerance style the DeepSeek-V4.1 sparse-MQA parity uses.
 #include "models/glm5next/kernels/mla_sparse.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -83,15 +84,15 @@ void run_case(const char* name, int n_tokens, int n_head, int n_sel, int n_cells
     int32_t* d_cl = (int32_t*) d_alloc(cache_len.size() * 4);
     float* d_out = (float*) d_alloc(gpu.size() * 4);
     float* d_ws = (float*) d_alloc(ws * 4);
-    cudaMemcpy(d_q, q_abs.data(), q_abs.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_lat, latent.data(), latent.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_cl, cache_len.data(), cache_len.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMemcpy(d_q, q_abs.data(), q_abs.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_lat, latent.data(), latent.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_cl, cache_len.data(), cache_len.size() * 4, cudaMemcpyHostToDevice));
 
     basalt::models::glm5next::mla_sparse(d_q, d_lat, d_ids, d_cl, d_out, scale, n_tokens, n_head, n_sel, d_ws, 0);
     check(cudaGetLastError() == cudaSuccess, "mla_sparse launches");
     check(cudaDeviceSynchronize() == cudaSuccess, "mla_sparse runs");
-    cudaMemcpy(gpu.data(), d_out, gpu.size() * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(gpu.data(), d_out, gpu.size() * 4, cudaMemcpyDeviceToHost));
 
     for (int t = 0; t < n_tokens; ++t)
         for (int h = 0; h < n_head; ++h)
@@ -125,15 +126,15 @@ void run_case(const char* name, int n_tokens, int n_head, int n_sel, int n_cells
             break;
         }
         std::vector<float> one((size_t) n_head * 512);
-        cudaMemcpy(one.data(), d_one, one.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(one.data(), d_one, one.size() * 4, cudaMemcpyDeviceToHost));
         for (size_t i = 0; i < one.size(); ++i)
             alone = std::max(alone, std::fabs((double) one[i] - (double) gpu[(size_t) t * n_head * 512 + i]));
     }
     std::printf("%-14s one token alone against its window row: max_abs %.2e\n", name, alone);
     check(alone < 1e-6, "a token attended alone matches its row in the window");
-    cudaFree(d_one);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_one));
 
-    cudaFree(d_q); cudaFree(d_lat); cudaFree(d_ids); cudaFree(d_cl); cudaFree(d_out); cudaFree(d_ws);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_q)); BASALT_GPU_CHECK_QUIET(cudaFree(d_lat)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ids)); BASALT_GPU_CHECK_QUIET(cudaFree(d_cl)); BASALT_GPU_CHECK_QUIET(cudaFree(d_out)); BASALT_GPU_CHECK_QUIET(cudaFree(d_ws));
 }
 
 }  // namespace
