@@ -3,8 +3,8 @@
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25504 function definitions in 2079 source
-files; 37321 call edges resolved to a single definition,
-52219 ambiguous, 56867 external or
+files; 37322 call edges resolved to a single definition,
+52220 ambiguous, 56868 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8064 are test functions.
 
@@ -32,7 +32,7 @@ can appear twice.
 | `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
 | `engine/core` | 1122 | 81 | 1038 | 1001 | 0 |
 | `engine/program` | 967 | 74 | 1564 | 1324 | 1 |
-| `engine/models/deepseek41` | 959 | 66 | 1214 | 1795 | 167 |
+| `engine/models/deepseek41` | 959 | 66 | 1215 | 1796 | 167 |
 | `tests/kernels` | 668 | 78 | 88 | 2877 | 668 |
 | `engine/prefill` | 633 | 26 | 411 | 1320 | 0 |
 | `engine/models/hy4flash` | 617 | 28 | 750 | 1036 | 77 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56867) are dominated by
+External/unresolved edges (56868) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler
