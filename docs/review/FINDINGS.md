@@ -99,6 +99,19 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    disables batched memcpy and breaks peer-copy verification on HIP;
    37% of native tests never build on AMD; sm_120 numeric gate misfires on
    gfx parts.
+   Status 2026-12-31 (phase 4 theme 2): the 6 wave32/arch Highs are closed
+   (ledger: 47 open after theme 1, 41 after theme 2; inventory with
+   denominators in `docs/review/wave32-inventory.md`). Wave32 is now
+   compile-time asserted (CMake arch allowlist + device-compile
+   static_assert) and runtime-refused in device_info/cudaInitDevice;
+   HIP batched copy is implemented per-copy so peer verification runs;
+   cudaInitDevice selects/creates the context; no fabricated HIP context
+   reaches NVDEC (CPU decode with reason); expert_plan bounds ids and
+   shape; arch dispatch is per-device (13 caches); named [64] device
+   caches are index-guarded with uncached fallback. Proof: cpu-labelled
+   `arch_guard_test` (injected wave64/dev-64/mixed-arch). No AMD GPU in
+   CI: device paths compile/skip only; 9060 XT commands in
+   docs/testing-amd.md.
 5. **Async lifetime.** Pageable host buffers passed to async copies then
    freed; deferred checkpoint copies invisible to finish() (host UAF);
    staging slots reused after failed event sync; static scratch realloc UAF.

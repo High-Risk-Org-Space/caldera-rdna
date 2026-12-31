@@ -1991,7 +1991,8 @@ void run(const Product& p, void* stream) {
     static std::atomic<bool> raised[64];
     int dev = 0;
     BASALT_GPU_CHECK(cudaGetDevice(&dev));
-    if (!raised[dev].load(std::memory_order_acquire)) {
+    const bool cacheable = basalt::gpu::device_index_cacheable(dev);   // dev >= 64: set every call, never index
+    if (!cacheable || !raised[dev].load(std::memory_order_acquire)) {
         auto opt = [](auto fn) {
             if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, kSmemBytes) != cudaSuccess) {
                 basalt::log::error("basalt", "prefill mxfp8: shared-memory opt-in failed");
@@ -2002,7 +2003,7 @@ void run(const Product& p, void* stream) {
         opt(gemm_kernel<false, true>);
         opt(gemm_kernel<true, false>);
         opt(gemm_kernel<false, false>);
-        raised[dev].store(true, std::memory_order_release);
+        if (cacheable) raised[dev].store(true, std::memory_order_release);
     }
     GemmArgs a{};
     a.base = p.base;

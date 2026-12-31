@@ -58,8 +58,11 @@ void* current_context() {
         return nullptr;
     }
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
-    int dev = 0;
-    return hipGetDevice(&dev) == hipSuccess ? reinterpret_cast<void*>(static_cast<uintptr_t>(dev + 1)) : nullptr;
+    // There is no CUDA context on HIP. The old code fabricated
+    // reinterpret_cast<void*>(dev + 1), which the NVDEC path would memcpy
+    // into FFmpeg's AVCUDADeviceContext and dereference (F-VIS-1). Null is
+    // the honest answer; read_video then decodes on the CPU with a reason.
+    return nullptr;
 #else
     void* fn = nullptr;
     cudaDriverEntryPointQueryResult q{};

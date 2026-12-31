@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25464 function definitions in 2074 source
-files; 37203 call edges resolved to a single definition,
-52100 ambiguous, 56727 external or
+25473 function definitions in 2076 source
+files; 37218 call edges resolved to a single definition,
+52127 ambiguous, 56733 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
-sites); 8047 are test functions.
+sites); 8049 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -26,7 +26,7 @@ can appear twice.
 |---|---|---|---|---|---|
 | `serve/tests` | 3293 | 133 | 2399 | 8612 | 3293 |
 | `engine/models/qwen4exp` | 3241 | 285 | 4550 | 5333 | 0 |
-| `engine/kernels` | 2274 | 127 | 1580 | 5420 | 0 |
+| `engine/kernels` | 2274 | 127 | 1580 | 5421 | 0 |
 | `tools/convert` | 1492 | 78 | 1630 | 6334 | 773 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
 | `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
@@ -42,8 +42,8 @@ can appear twice.
 | `tools` | 503 | 39 | 333 | 1628 | 191 |
 | `engine/models/ernie55` | 493 | 22 | 680 | 1346 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
-| `tests/core` | 430 | 55 | 32 | 802 | 430 |
-| `engine/vision` | 421 | 18 | 198 | 756 | 0 |
+| `tests/core` | 432 | 56 | 32 | 804 | 432 |
+| `engine/vision` | 421 | 18 | 198 | 753 | 0 |
 | `engine/platform` | 370 | 17 | 257 | 704 | 0 |
 | `tests/program` | 342 | 58 | 77 | 817 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
@@ -52,7 +52,7 @@ can appear twice.
 | `serve/models` | 263 | 16 | 112 | 516 | 0 |
 | `engine/models/glm5next` | 250 | 29 | 339 | 228 | 4 |
 | `engine/dense` | 235 | 6 | 499 | 191 | 0 |
-| `engine/gpu` | 195 | 8 | 44 | 314 | 0 |
+| `engine/gpu` | 202 | 9 | 41 | 320 | 0 |
 | `tests/vision` | 136 | 12 | 0 | 319 | 136 |
 | `serve/api` | 124 | 12 | 30 | 343 | 0 |
 | `serve/util` | 111 | 11 | 55 | 237 | 0 |
@@ -108,7 +108,7 @@ the engine layout.
 | `engine/models/qwen4exp` | `engine/core` | 531 |
 | `tools/convert` | `engine/core` | 524 |
 | `serve/tests` | `serve` | 435 |
-| `tests/core` | `engine/core` | 406 |
+| `tests/core` | `engine/core` | 407 |
 | `engine/models/qwen4exp` | `engine/log.hpp` | 371 |
 | `serve/tests` | `serve/engine` | 280 |
 | `serve/tests` | `engine/core` | 262 |
@@ -133,7 +133,7 @@ the engine layout.
 | Function | Location | Lines |
 |---|---|---|
 | `make_handler` | `serve/handler.py:305` | 1641 |
-| `moe_fp4_run_wmma_128_kernel` | `src/prefill/moe_fp4.cu:2743` | 1548 |
+| `moe_fp4_run_wmma_128_kernel` | `src/prefill/moe_fp4.cu:2744` | 1548 |
 | `main` | `tests/models/qwen4exp/kernels/dec_moe_parity.cpp:586` | 1499 |
 | `test_all` | `tests/program/grammar_llama_schema_test.cpp:70` | 1477 |
 | `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:371` | 1250 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=74, entry-point=492, filesystem=1070, gpu-kernel=1829, network=384, parser=879, subprocess=188, test=8047, vendored=32.
+Tag counts across all functions: auth=74, entry-point=493, filesystem=1070, gpu-kernel=1829, network=384, parser=879, subprocess=188, test=8049, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6759 non-test, non-entry, non-kernel functions have zero resolved
+6761 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 492 |
-| `check` | 224 |
+| `main` | 493 |
+| `check` | 225 |
 | `__init__` | 211 |
 | `setUp` | 98 |
 | `run` | 97 |
@@ -258,9 +258,9 @@ By subsystem (top 15):
 | `read` | 52 |
 | `generate` | 52 |
 | `init` | 51 |
+| `get` | 47 |
 | `bytes` | 47 |
 | `tearDown` | 47 |
-| `get` | 46 |
 | `finish` | 46 |
 
 Per-model-family runtimes under `engine/models/*` intentionally repeat
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56727) are dominated by
+External/unresolved edges (56733) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

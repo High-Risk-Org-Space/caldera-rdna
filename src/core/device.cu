@@ -303,6 +303,14 @@ DeviceInfo device_info(int ordinal) {
 
     // The binary holds code for one compute capability only; a card of another compute capability is refused here rather than failing
     // at its first kernel launch.
+    // Every kernel assumes 32-lane waves (docs/review/wave32-inventory.md).
+    // A wave64 device (CDNA) is refused here, before any kernel can run
+    // silently wrong; there is no degraded wave64 mode.
+    if (!basalt::gpu::wave_size_supported(p.warpSize)) {
+        throw CudaError("device " + d.name + " reports warpSize " + std::to_string(p.warpSize) +
+                            "; this build's kernels assume wave32 (RDNA/CUDA) and refuse wave64 devices",
+                        -1);
+    }
     if (!cuda_cc_is_ours(d.cc_major, d.cc_minor)) {
         throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
                             std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +

@@ -476,14 +476,14 @@ using v16f16 = _Float16 __attribute__((ext_vector_type(16)));
 using v8f32  = float __attribute__((ext_vector_type(8)));
 
 static bool is_wmma_device() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
               (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
-    return cached != 0;
+    }) != 0;
 }
 
 __device__ __forceinline__ int find_expert_for_tile(const int32_t* __restrict__ tile_off, int n, int32_t gtile) {
@@ -2042,13 +2042,13 @@ __global__ __launch_bounds__(128) void quantize_tiled_batch_bf16_kernel(
 }
 
 bool is_gfx12_device() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    return cached != 0;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
+    }) != 0;
 }
 
 }  // namespace

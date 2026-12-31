@@ -491,13 +491,13 @@ __global__ __launch_bounds__(256) void q8_gemm_wmma_gfx12_kernel(
 }
 
 bool is_gfx12_device() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    return cached != 0;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
+    }) != 0;
 }
 
 }  // namespace

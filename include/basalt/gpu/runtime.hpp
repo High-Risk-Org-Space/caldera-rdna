@@ -13,6 +13,8 @@
 
 #include <cuda_runtime.h>
 
+#include "basalt/gpu/arch_guard.hpp"
+
 namespace basalt::gpu {
 inline constexpr bool kIsHip = false;
 inline constexpr bool kIsCuda = true;
@@ -50,7 +52,15 @@ inline constexpr const char* kBackendName = "CUDA";
 #endif
 
 
+#include "basalt/gpu/arch_guard.hpp"
 #include "basalt/gpu/host_alias.hpp"
+
+#if defined(__HIP_DEVICE_COMPILE__)
+// Every kernel here assumes 32-lane waves (docs/review/wave32-inventory.md).
+// A wave64 target (CDNA) must fail to compile, not run silently wrong.
+static_assert(__AMDGCN_WAVEFRONT_SIZE__ == basalt::gpu::kWaveSize,
+              "wave64 HIP target: kernels assume wave32; see docs/review/wave32-inventory.md");
+#endif
 
 #define CUDART_VERSION 12000
 #ifndef CUDART_CB
@@ -200,12 +210,25 @@ inline cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
 inline cudaError_t cudaDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPriority) {
     return hipDeviceGetStreamPriorityRange(leastPriority, greatestPriority);
 }
+// CUDA's cudaInitDevice creates the device's primary context without
+// changing the caller's current device. The old shim only called hipInit(0),
+// so callers could allocate/pin on the wrong card (engine-core 12). This
+// selects the device, forces its context, refuses a non-wave32 device
+// loudly, and restores the caller's device on every path.
 inline cudaError_t cudaInitDevice(int device, unsigned int /*deviceFlags*/ = 0, unsigned int /*flags*/ = 0) {
+    if (const cudaError_t e = hipInit(0); e != hipSuccess) return e;
     int count = 0;
-    const cudaError_t e = hipGetDeviceCount(&count);
-    if (e != hipSuccess) return e;
+    if (const cudaError_t e = hipGetDeviceCount(&count); e != hipSuccess) return e;
     if (device < 0 || device >= count) return hipErrorInvalidDevice;
-    return hipInit(0);
+    hipDeviceProp_t prop{};
+    if (const cudaError_t e = hipGetDeviceProperties(&prop, device); e != hipSuccess) return e;
+    if (!basalt::gpu::wave_size_supported(prop.warpSize)) return hipErrorInvalidDevice;
+    int previous = -1;
+    if (const cudaError_t e = hipGetDevice(&previous); e != hipSuccess) return e;
+    if (const cudaError_t e = hipSetDevice(device); e != hipSuccess) return e;
+    const cudaError_t made = hipFree(nullptr);   // creates the primary context on `device`
+    if (const cudaError_t e = hipSetDevice(previous); e != hipSuccess) return e;
+    return made;
 }
 
 // ---- Memory management --------------------------------------------------------------------------

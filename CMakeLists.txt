@@ -23,6 +23,18 @@ else()
 endif()
 
 if(BASALT_BACKEND STREQUAL "HIP")
+  # Kernels assume wave32 (docs/review/wave32-inventory.md); a wave64 (CDNA)
+  # or unaudited arch must fail here, not run silently wrong. Keep this list
+  # in step with hip_arch_wave32() in include/basalt/gpu/arch_guard.hpp.
+  foreach(_basalt_arch IN LISTS BASALT_HIP_ARCHES)
+    string(REGEX REPLACE ":.*$" "" _basalt_arch_base "${_basalt_arch}")
+    if(NOT _basalt_arch_base MATCHES "^gfx(103[012]|110[0-3]|115[01]|120[01])$")
+      message(FATAL_ERROR "BASALT_HIP_ARCHES entry '${_basalt_arch}' is not a supported wave32 RDNA arch "
+                          "(gfx1030-1032, gfx1100-1103, gfx1150-1151, gfx1200-1201); wave64 targets are refused")
+    endif()
+  endforeach()
+  unset(_basalt_arch)
+  unset(_basalt_arch_base)
   if(NOT DEFINED CMAKE_HIP_ARCHITECTURES)
     set(CMAKE_HIP_ARCHITECTURES "${BASALT_HIP_ARCHES}" CACHE STRING "HIP architectures" FORCE)
   endif()
@@ -3435,6 +3447,13 @@ endif()  # BASALT_BACKEND STREQUAL "CUDA" (native_expert_parity..iq1s_parity)
   basalt_embed_manifest(silent_fallback_test)
   basalt_cpu_test(NAME silent_fallback_test COMMAND silent_fallback_test)
   set_tests_properties(silent_fallback_test PROPERTIES TIMEOUT 60)
+  # Phase 4 theme 2 falsifiers (wave32/HIP arch): CPU only, injected values.
+  add_executable(arch_guard_test tests/core/arch_guard_test.cpp)
+  target_include_directories(arch_guard_test PRIVATE ${_gpu_include_directories})
+  target_link_libraries(arch_guard_test PRIVATE ${_gpu_runtime_target} warnings)
+  basalt_embed_manifest(arch_guard_test)
+  basalt_cpu_test(NAME arch_guard_test COMMAND arch_guard_test)
+  set_tests_properties(arch_guard_test PROPERTIES TIMEOUT 60)
   # the STQ-Trellis (PAIR1) codec and experts: the shipped fixture tiles, every ISA bit for bit, a double reference
   add_executable(stq_pair1_parity tests/kernels/stq_pair1_parity.cpp)
   target_link_libraries(stq_pair1_parity PRIVATE kernels_cpu)

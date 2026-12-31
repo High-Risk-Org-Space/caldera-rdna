@@ -472,35 +472,33 @@ __global__ __launch_bounds__(256, 4) void fp8_a8_gemm_wmma_gfx12_kernel(
 }
 
 bool fp8_is_gfx12() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
+    int dev = 0;
         BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
         cudaDeviceProp prop{};
-        cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
-    }
-    return cached != 0;
+        return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12) ? 1 : 0;
+    }) != 0;
 }
 
 static bool fp8_is_gfx11() {
-    static int cached = -1;
-    if (cached < 0) {
-        int dev = 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
+    int dev = 0;
         BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
         cudaDeviceProp prop{};
-        cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
-    }
-    return cached != 0;
+        return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 11) ? 1 : 0;
+    }) != 0;
 }
 
 static bool fp8_has_wmma() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
-    return cached != 0;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12 || (prop.major == 10 && prop.minor >= 3))) ? 1 : 0;
+    }) != 0;
 }
 
 template <int Mode>

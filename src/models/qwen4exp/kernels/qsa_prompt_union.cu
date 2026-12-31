@@ -2603,24 +2603,24 @@ bool split_d_ready() {
     return true;
 }
 static int qsa_union_arch() {
-    static int cached = -1;
-    if (cached >= 0) return cached;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12)) ? prop.major : 0;
-    return cached;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && (prop.major == 11 || prop.major == 12)) ? prop.major : 0;
+    });
 }
 static bool qsa_union_is_gfx12() { return qsa_union_arch() != 0; }
 #if defined(BASALT_BACKEND_HIP) || defined(__HIPCC__)
 static bool qsa_union_is_gfx103() {
-    static int cached = -1;
-    if (cached >= 0) return cached != 0;
+    static basalt::gpu::PerDeviceIntCache cache;   // per device: mixed gfx11+gfx12 dispatch (kernels-b F01)
     int dev = 0;
     BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    return cache.get(dev, [](int dev) {
     cudaDeviceProp prop{};
-    cached = (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 10 && prop.minor == 3) ? 1 : 0;
-    return cached != 0;
+    return (cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 10 && prop.minor == 3) ? 1 : 0;
+    }) != 0;
 }
 #endif
 template <bool Q8>
