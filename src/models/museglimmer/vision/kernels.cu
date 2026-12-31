@@ -1,6 +1,7 @@
 // src/models/museglimmer/vision/kernels.cu - see kernels.hpp. The attention is adapted from src/vision/vision_kernels.cu's
 // flash attention (heads of 96, a block table of windows and frames, fp32 out).
 #include "models/museglimmer/vision/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_bf16.h>
 #if defined(__HIPCC__)
@@ -371,32 +372,32 @@ __global__ void rms_k(float* x, int cols, float eps) {
 }  // namespace
 
 void launch_patch_rows(const uint8_t* a, const uint8_t* b, int gw, int n, float* rows, cudaStream_t s) {
-    if (n > 0) patch_rows_k<<<n, 256, 0, s>>>(a, b, gw, rows);
+    if (n > 0) { patch_rows_k<<<n, 256, 0, s>>>(a, b, gw, rows); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_embed(const float* e, const int32_t* order, const float* table, int grid, const float* w, const float* b, float* x,
                   int n, int W, int gh, int gw, float eps, cudaStream_t s) {
-    if (n > 0) embed_k<<<n, kThreads, (size_t) W * 4, s>>>(e, order, table, grid, w, b, x, W, gh, gw, eps);
+    if (n > 0) { embed_k<<<n, kThreads, (size_t) W * 4, s>>>(e, order, table, grid, w, b, x, W, gh, gw, eps); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_ln_mx8(const float* x, const float* w, const float* b, int rows, int W, float eps, void* act, cudaStream_t s) {
     uint8_t* codes = (uint8_t*) act;
-    if (rows > 0) ln_mx8_k<<<rows, kThreads, 0, s>>>(x, w, b, W, eps, codes, codes + (size_t) rows * W);
+    if (rows > 0) { ln_mx8_k<<<rows, kThreads, 0, s>>>(x, w, b, W, eps, codes, codes + (size_t) rows * W); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_ln_bf16(const float* x, const float* w, const float* b, int rows, int W, float eps, uint16_t* y, cudaStream_t s) {
-    if (rows > 0) ln_bf16_k<<<rows, kThreads, 0, s>>>(x, w, b, W, eps, (__nv_bfloat16*) y);
+    if (rows > 0) { ln_bf16_k<<<rows, kThreads, 0, s>>>(x, w, b, W, eps, (__nv_bfloat16*) y); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_mx8(const float* x, const float* bias, bool gelu, int rows, int cols, int ld, void* act, cudaStream_t s) {
     uint8_t* codes = (uint8_t*) act;
-    if (rows > 0) mx8_k<<<rows, kThreads, 0, s>>>(x, bias, gelu, cols, ld, codes, codes + (size_t) rows * cols);
+    if (rows > 0) { mx8_k<<<rows, kThreads, 0, s>>>(x, bias, gelu, cols, ld, codes, codes + (size_t) rows * cols); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_qkv(const float* g, const float* bias, const int32_t* order, const float* inv_freq, int gw, int r0, int rows,
                 int n, int heads, uint16_t* q, uint16_t* k, uint16_t* v, cudaStream_t s) {
     if (rows > 0)
-        qkv_k<<<rows, 256, 0, s>>>(g, bias, order, inv_freq, gw, r0, n, heads, (__half*) q, (__half*) k, (__half*) v);
+        { qkv_k<<<rows, 256, 0, s>>>(g, bias, order, inv_freq, gw, r0, n, heads, (__half*) q, (__half*) k, (__half*) v); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, const AttnBlock* tab, int count, int n,
@@ -404,31 +405,31 @@ void launch_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, c
     if (count < 1) return;
     const float scale_log2 = 1.4426950408889634f / sqrtf((float) HD);
     attention_k<<<dim3((unsigned) count, (unsigned) heads), 128, 0, s>>>((const __half*) q, (const __half*) k, (const __half*) v,
-                                                                         tab, n, heads, out, scale_log2);
+                                                                         tab, n, heads, out, scale_log2); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void launch_bias_residual(float* x, const float* g, const float* bias, int rows, int cols, cudaStream_t s) {
     const size_t total = (size_t) rows * cols;
-    if (total) bias_residual_k<<<blocks(total, 256), 256, 0, s>>>(x, g, bias, total, cols);
+    if (total) { bias_residual_k<<<blocks(total, 256), 256, 0, s>>>(x, g, bias, total, cols); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_nvfp4_bf16(const uint8_t* planes, int rows, int K, uint16_t* y, cudaStream_t s) {
     const size_t total = (size_t) rows * K / 2;
-    if (total) nvfp4_bf16_k<<<blocks(total, 256), 256, 0, s>>>(planes, rows, K, (__nv_bfloat16*) y);
+    if (total) { nvfp4_bf16_k<<<blocks(total, 256), 256, 0, s>>>(planes, rows, K, (__nv_bfloat16*) y); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_post_pool_shuffle(const float* x, const int32_t* at, const float* w, const float* b, int gh, int gw, int pool, int W,
                               float eps, uint16_t* y, cudaStream_t s) {
     const int cells = (gh / pool) * (gw / pool);
-    if (cells > 0) post_pool_shuffle_k<<<cells, kThreads, (size_t) W * 4, s>>>(x, at, w, b, W, gw, pool, eps, (__nv_bfloat16*) y);
+    if (cells > 0) { post_pool_shuffle_k<<<cells, kThreads, (size_t) W * 4, s>>>(x, at, w, b, W, gw, pool, eps, (__nv_bfloat16*) y); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_gelu_bf16(const float* x, uint16_t* y, int64_t count, cudaStream_t s) {
-    if (count > 0) gelu_bf16_k<<<blocks((size_t) count, 256), 256, 0, s>>>(x, (__nv_bfloat16*) y, count);
+    if (count > 0) { gelu_bf16_k<<<blocks((size_t) count, 256), 256, 0, s>>>(x, (__nv_bfloat16*) y, count); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 void launch_rms(float* x, int rows, int cols, float eps, cudaStream_t s) {
-    if (rows > 0) rms_k<<<rows, kThreads, 0, s>>>(x, cols, eps);
+    if (rows > 0) { rms_k<<<rows, kThreads, 0, s>>>(x, cols, eps); BASALT_GPU_CHECK_LAUNCH(); }
 }
 
 }  // namespace basalt::models::museglimmer::vision

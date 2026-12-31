@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include "basalt/gpu/check.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -23,7 +24,7 @@ struct DeviceGuard {
         if (prev != d && cudaSetDevice(d) != cudaSuccess) throw std::runtime_error("cudaSetDevice failed");
     }
     ~DeviceGuard() {
-        if (prev >= 0) cudaSetDevice(prev);
+        if (prev >= 0) BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
     }
 };
 
@@ -73,21 +74,21 @@ inline std::vector<float> rnd(size_t n, float lo, float hi, unsigned seed) {
 template <class T>
 T* dev(const std::vector<T>& h) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16));
-    cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16)));
+    BASALT_GPU_CHECK(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return p;
 }
 template <class T>
 T* zeros(size_t n) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(n * sizeof(T), 16));
-    cudaMemset(p, 0, std::max<size_t>(n * sizeof(T), 16));
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(n * sizeof(T), 16)));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(n * sizeof(T), 16)));
     return p;
 }
 template <class T>
 std::vector<T> host(const T* p, size_t n) {
     std::vector<T> h(n);
-    cudaMemcpy(h.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost));
     return h;
 }
 
@@ -133,10 +134,10 @@ inline float bf16(uint16_t b) {
 template <class F>
 double time_us(F&& f, int reps = 20) {
     f();
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < reps; ++i) f();
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / reps;
 }
 

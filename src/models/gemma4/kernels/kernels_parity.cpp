@@ -4,6 +4,7 @@
 // split anywhere bitwise equal; a picture's rows read as one span (both ways at the window layers); the fused glue; an
 // MXFP8 expert layer, decode and prompt; and microbench lines of the decode and prompt attention and the glue.
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/gemma4/kernels.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
@@ -34,14 +35,14 @@ void expect(bool ok, const char* what, double err) {
 template <class T>
 T* dev(const std::vector<T>& h) {
     T* p = nullptr;
-    cudaMalloc(&p, h.size() * sizeof(T) + 16);
-    cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&p, h.size() * sizeof(T) + 16));
+    BASALT_GPU_CHECK(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return p;
 }
 template <class T>
 std::vector<T> host(const T* d, size_t n) {
     std::vector<T> h(n);
-    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost));
     return h;
 }
 
@@ -124,19 +125,19 @@ std::vector<float> run_case(const Case& cs, std::mt19937& rng, bool check, std::
     }
     float *dq = dev(q), *dk = dev(k), *dv = dev(v), *dqn = dev(ref.qn), *dkn = dev(ref.kn), *dlo = dev(lo), *dhi = dev(hi);
     void *ck = nullptr, *cv = nullptr;
-    cudaMalloc(&ck, (size_t) cap * kd * 2);
-    cudaMalloc(&cv, (size_t) cap * kd * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&ck, (size_t) cap * kd * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&cv, (size_t) cap * kd * 2));
     float *qp = nullptr, *out = nullptr, *scr = nullptr;
-    cudaMalloc(&qp, (size_t) R * qd * 4);
-    cudaMalloc(&out, (size_t) R * qd * 4);
-    cudaMalloc(&scr, attn_scratch_floats(R, nq, hd) * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&qp, (size_t) R * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) R * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&scr, attn_scratch_floats(R, nq, hd) * 4));
     std::vector<int32_t> pos(R);
     int32_t* dpos = nullptr;
-    cudaMalloc(&dpos, R * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dpos, R * 4));
     for (int p0 = 0; p0 < P; p0 += R) {
         const int n = std::min(R, P - p0);
         for (int i = 0; i < n; ++i) pos[i] = p0 + i;
-        cudaMemcpy(dpos, pos.data(), n * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dpos, pos.data(), n * 4, cudaMemcpyHostToDevice));
         Prep pr;
         pr.q = dq + (size_t) p0 * qd, pr.k = dk + (size_t) p0 * kd, pr.v = dv + (size_t) p0 * kd;
         pr.ldq = qd, pr.ldk = kd, pr.ldv = kd, pr.pos = dpos, pr.q_norm = dqn, pr.k_norm = dkn, pr.rope = {dlo, dhi}, pr.sh = sh;
@@ -148,7 +149,7 @@ std::vector<float> run_case(const Case& cs, std::mt19937& rng, bool check, std::
         a.max_keys = sh.window > 0 ? sh.window : P, a.scratch = scr, a.out = out;
         attn_decode(a, n, nullptr);
     }
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const int last0 = (P - 1) / R * R, nl = P - last0;
     std::vector<float> got = host(out, (size_t) nl * qd);
     if (check) {
@@ -211,7 +212,7 @@ std::vector<float> run_case(const Case& cs, std::mt19937& rng, bool check, std::
     }
     for (void* p : {(void*) dq, (void*) dk, (void*) dv, (void*) dqn, (void*) dkn, (void*) dlo, (void*) dhi, ck, cv, (void*) qp, (void*) out,
                     (void*) scr, (void*) dpos})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
     return got;
 }
 
@@ -232,7 +233,7 @@ void glue_checks(std::mt19937& rng) {
     expect(err < 1e-4, "add_norm", err);
     auto g = randv((size_t) R * FP, rng, 2.f), u = randv((size_t) R * FP, rng);
     float *dg = dev(g), *du = dev(u), *dh = nullptr;
-    cudaMalloc(&dh, (size_t) R * FP * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dh, (size_t) R * FP * 4));
     gelu_mul(dg, du, R, F, FP, FP, dh, nullptr);
     got = host(dh, (size_t) R * FP);
     err = 0;
@@ -283,7 +284,7 @@ void glue_checks(std::mt19937& rng) {
     uint16_t* dt = dev(tab);
     int32_t* dtok = dev(tok);
     float* de2 = nullptr;
-    cudaMalloc(&de2, (size_t) 3 * E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&de2, (size_t) 3 * E * 4));
     embed_rows(dt, dtok, 3, E, 53.f, de2, nullptr);
     got = host(de2, (size_t) 3 * E);
     err = 0;
@@ -311,21 +312,21 @@ void batch_check(std::mt19937& rng, const LayerShape& sh, const char* name) {
     void* c[2][2];
     for (int s = 0; s < 2; ++s)
         for (int j = 0; j < 2; ++j) {
-            cudaMalloc(&c[s][j], (size_t) cap[s] * kd * 2);
+            BASALT_GPU_CHECK(cudaMalloc(&c[s][j], (size_t) cap[s] * kd * 2));
             auto fill = randv((size_t) cap[s] * kd, rng);
             std::vector<__half> hf(fill.size());
             for (size_t i = 0; i < fill.size(); ++i) hf[i] = __float2half_rn(fill[i]);
-            cudaMemcpy(c[s][j], hf.data(), hf.size() * 2, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMemcpy(c[s][j], hf.data(), hf.size() * 2, cudaMemcpyHostToDevice));
         }
     auto q = randv((size_t) 5 * qd, rng, 2.f), k = randv((size_t) 5 * kd, rng, 2.f), v = randv((size_t) 5 * kd, rng, 2.f);
     float *dq = dev(q), *dk = dev(k), *dv = dev(v), *qp, *out, *scr;
-    cudaMalloc(&qp, (size_t) 5 * qd * 4);
-    cudaMalloc(&out, (size_t) 5 * qd * 4);
-    cudaMalloc(&scr, attn_scratch_floats(5, nq, hd) * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&qp, (size_t) 5 * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) 5 * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&scr, attn_scratch_floats(5, nq, hd) * 4));
     int32_t* dpos;
-    cudaMalloc(&dpos, 5 * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dpos, 5 * 4));
     auto run = [&](int row0, int n, const std::vector<int32_t>& pos, const KvSegs& kv) {
-        cudaMemcpy(dpos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dpos, pos.data(), pos.size() * 4, cudaMemcpyHostToDevice));
         Prep pr;
         pr.q = dq + (size_t) row0 * qd, pr.k = dk + (size_t) row0 * kd, pr.v = dv + (size_t) row0 * kd;
         pr.ldq = qd, pr.ldk = kd, pr.ldv = kd, pr.pos = dpos, pr.q_norm = dqn, pr.k_norm = dkn, pr.rope = rt, pr.sh = sh;
@@ -364,28 +365,28 @@ void bench(std::mt19937& rng) {
         std::vector<__half> cache((size_t) cap * kd);
         for (auto& x : cache) x = __float2half_rn(std::normal_distribution<float>(0.f, 0.3f)(rng));
         void *ck = nullptr, *cv = nullptr;
-        cudaMalloc(&ck, cache.size() * 2);
-        cudaMalloc(&cv, cache.size() * 2);
-        cudaMemcpy(ck, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice);
-        cudaMemcpy(cv, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc(&ck, cache.size() * 2));
+        BASALT_GPU_CHECK(cudaMalloc(&cv, cache.size() * 2));
+        BASALT_GPU_CHECK(cudaMemcpy(ck, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(cv, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice));
         auto q = randv(qd, rng), kn = randv(hd, rng);
         std::vector<float> lo(rope_lo_floats(hd)), hi(rope_hi_floats(hd, P));
         rope_tables(hd, sh.rot, 1e6, P, lo.data(), hi.data());
         std::vector<int32_t> pos{P - 1};
         float *dq = dev(q), *dkn = dev(kn), *dlo = dev(lo), *dhi = dev(hi), *out, *scr;
         int32_t* dpos = dev(pos);
-        cudaMalloc(&out, (size_t) qd * 4);
-        cudaMalloc(&scr, attn_scratch_floats(1, sh.n_head, hd) * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) qd * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&scr, attn_scratch_floats(1, sh.n_head, hd) * 4));
         Attn a;
         a.q = dq, a.pos = dpos, a.k_norm = dkn, a.rope = {dlo, dhi}, a.sh = sh, a.scratch = scr, a.out = out;
         a.max_keys = sh.window > 0 ? sh.window : P;
         a.kv.c[0] = {ck, sh.one ? nullptr : cv, cap};
         for (int i = 0; i < 20; ++i) attn_decode(a, 1, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const int iters = 200;
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) attn_decode(a, 1, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / iters;
         const double bytes = (double) (sh.window > 0 ? std::min(P, sh.window) : P) * kd * 2 * (sh.one ? 1 : 2);
         std::printf("bench attn_decode %s, 1 row: %.1f us, %.0f GB/s\n", name, us, bytes / us / 1e3);
@@ -412,15 +413,15 @@ void prompt_case(const char* name, const LayerShape& sh, int past, int C, KvType
     auto q = randv((size_t) C * qd, rng, 2.f), k = randv((size_t) C * kd, rng, 2.f), v = randv((size_t) C * kd, rng, 2.f);
     float *dq = dev(q), *dk = dev(k), *dv = dev(v), *qp, *ref, *got, *scr;
     void *ck = nullptr, *cv = nullptr;
-    cudaMalloc(&ck, (size_t) cap * kd * kv_elem_bytes(kv));
-    cudaMalloc(&cv, (size_t) cap * kd * kv_elem_bytes(kv));
-    cudaMalloc(&qp, (size_t) C * qd * 4);
-    cudaMalloc(&ref, (size_t) C * qd * 4);
-    cudaMalloc(&got, (size_t) C * qd * 4);
-    cudaMalloc(&scr, attn_scratch_floats(C, nq, hd) * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&ck, (size_t) cap * kd * kv_elem_bytes(kv)));
+    BASALT_GPU_CHECK(cudaMalloc(&cv, (size_t) cap * kd * kv_elem_bytes(kv)));
+    BASALT_GPU_CHECK(cudaMalloc(&qp, (size_t) C * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&ref, (size_t) C * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&got, (size_t) C * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&scr, attn_scratch_floats(C, nq, hd) * 4));
     std::vector<int32_t> pos(C);
     int32_t* dpos;
-    cudaMalloc(&dpos, (size_t) C * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&dpos, (size_t) C * 4));
     Prep pr;
     pr.q = dq, pr.k = dk, pr.v = dv, pr.ldq = qd, pr.ldk = kd, pr.ldv = kd, pr.pos = dpos, pr.q_norm = dqn, pr.k_norm = dkn;
     pr.rope = rt, pr.sh = sh, pr.kv_type = kv, pr.q_out = qp;
@@ -428,12 +429,12 @@ void prompt_case(const char* name, const LayerShape& sh, int past, int C, KvType
     for (int p0 = 0; p0 < N; p0 += C) {   // the earlier positions from the same projections, then the rows
         const int n = std::min(C, N - p0);
         for (int i = 0; i < n; ++i) pos[i] = p0 + i;
-        cudaMemcpy(dpos, pos.data(), (size_t) n * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dpos, pos.data(), (size_t) n * 4, cudaMemcpyHostToDevice));
         attn_prep(pr, n, nullptr);
     }
     if (N % C) {   // the rows\x27 own window last
         for (int i = 0; i < C; ++i) pos[i] = past + i;
-        cudaMemcpy(dpos, pos.data(), (size_t) C * 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(dpos, pos.data(), (size_t) C * 4, cudaMemcpyHostToDevice));
         attn_prep(pr, C, nullptr);
     }
     Attn a;
@@ -443,7 +444,7 @@ void prompt_case(const char* name, const LayerShape& sh, int past, int C, KvType
     AttnPrompt ap;
     ap.q = qp, ap.pos0 = past, ap.k_norm = dkn, ap.rope = rt, ap.sh = sh, ap.kv_type = kv, ap.kv = pr.kv.c[0], ap.out = got;
     attn_prompt(ap, C, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const std::vector<float> r = host(ref, (size_t) C * qd), o = host(got, (size_t) C * qd);
     double err = 0;
     for (size_t i = 0; i < r.size(); ++i) err = std::max(err, (double) std::fabs(r[i] - o[i]));
@@ -458,20 +459,20 @@ void prompt_case(const char* name, const LayerShape& sh, int past, int C, KvType
     expect(std::memcmp(split.data(), o.data(), o.size() * 4) == 0, "  split in two calls: bitwise the same", 0.0);
     if (sh.one) {   // the keys rotated once into fp16 and read in place: bitwise the tiles the attention derives itself
         void *k16 = nullptr, *v16 = nullptr;
-        cudaMalloc(&k16, (size_t) cap * kd * 2);
-        if (kv == KvType::F8) cudaMalloc(&v16, (size_t) cap * kd * 2);
+        BASALT_GPU_CHECK(cudaMalloc(&k16, (size_t) cap * kd * 2));
+        if (kv == KvType::F8) BASALT_GPU_CHECK(cudaMalloc(&v16, (size_t) cap * kd * 2));
         derive_keys(pr.kv.c[0], dkn, rt, sh, kv, N, k16, v16, nullptr);
         AttnPrompt ad = ap;
         ad.kv = {k16, v16 ? v16 : ck, cap}, ad.sh.one = false, ad.kv_type = KvType::F16, ad.out = ref;
         attn_prompt(ad, C, nullptr);
         const std::vector<float> dk16 = host(ref, (size_t) C * qd);
         expect(std::memcmp(dk16.data(), o.data(), o.size() * 4) == 0, "  derive_keys then fp16 tiles in place: bitwise the same", 0.0);
-        cudaFree(k16);
-        if (v16) cudaFree(v16);
+        BASALT_GPU_CHECK_QUIET(cudaFree(k16));
+        if (v16) BASALT_GPU_CHECK_QUIET(cudaFree(v16));
     }
     for (void* p : {(void*) dq, (void*) dk, (void*) dv, (void*) dqn, (void*) dkn, (void*) rt.lo, (void*) rt.hi, ck, cv, (void*) qp,
                     (void*) ref, (void*) got, (void*) scr, (void*) dpos})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // A picture's C rows after `past` positions read as one span: a window layer's row against double precision over the
@@ -490,11 +491,11 @@ void span_case(const char* name, const LayerShape& sh, int past, int C, std::mt1
     auto q = randv((size_t) N * qd, rng, 2.f), k = randv((size_t) N * kd, rng, 2.f), v = randv((size_t) N * kd, rng, 2.f);
     float *dq = dev(q), *dk = dev(k), *dv = dev(v), *qp, *got, *plain;
     void *ck = nullptr, *cv = nullptr;
-    cudaMalloc(&ck, (size_t) cap * kd * 2);
-    cudaMalloc(&cv, (size_t) cap * kd * 2);
-    cudaMalloc(&qp, (size_t) N * qd * 4);
-    cudaMalloc(&got, (size_t) N * qd * 4);
-    cudaMalloc(&plain, (size_t) N * qd * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&ck, (size_t) cap * kd * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&cv, (size_t) cap * kd * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&qp, (size_t) N * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&got, (size_t) N * qd * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&plain, (size_t) N * qd * 4));
     std::vector<int32_t> pos(N);
     for (int i = 0; i < N; ++i) pos[i] = i;
     int32_t* dpos = dev(pos);
@@ -515,7 +516,7 @@ void span_case(const char* name, const LayerShape& sh, int past, int C, std::mt1
         ap.out = got + (size_t) p0 * qd;
         attn_prompt(ap, n, nullptr);
     }
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const std::vector<float> o = host(got, (size_t) N * qd), pl = host(plain, (size_t) N * qd);
     if (sh.window == 0) {
         expect(std::memcmp(o.data(), pl.data(), o.size() * 4) == 0, name, 0.0);
@@ -550,7 +551,7 @@ void span_case(const char* name, const LayerShape& sh, int past, int C, std::mt1
     }
     for (void* p : {(void*) dq, (void*) dk, (void*) dv, (void*) dqn, (void*) dkn, (void*) rt.lo, (void*) rt.hi, ck, cv, (void*) qp,
                     (void*) got, (void*) plain, (void*) dpos})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // The prompt attention of a chunk of C rows after `past` positions (cache contents random): time and fp16 tensor rate.
@@ -560,43 +561,43 @@ void prompt_bench(const char* name, const LayerShape& sh, int past, int C, std::
     std::vector<__half> cache((size_t) cap * kd);
     for (auto& x : cache) x = __float2half_rn(std::normal_distribution<float>(0.f, 0.3f)(rng));
     void *ck = nullptr, *cv = nullptr;
-    cudaMalloc(&ck, cache.size() * 2);
-    cudaMalloc(&cv, cache.size() * 2);
-    cudaMemcpy(ck, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice);
-    cudaMemcpy(cv, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&ck, cache.size() * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&cv, cache.size() * 2));
+    BASALT_GPU_CHECK(cudaMemcpy(ck, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(cv, cache.data(), cache.size() * 2, cudaMemcpyHostToDevice));
     auto q = randv((size_t) C * qd, rng, 0.3f), kn = randv(hd, rng);
     std::vector<float> lo(rope_lo_floats(hd)), hi(rope_hi_floats(hd, N));
     rope_tables(hd, sh.rot, 1e6, N, lo.data(), hi.data());
     float *dq = dev(q), *dkn = dev(kn), *out;
-    cudaMalloc(&out, (size_t) C * qd * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) C * qd * 4));
     AttnPrompt ap;
     ap.q = dq, ap.pos0 = past, ap.k_norm = dkn, ap.rope = {dev(lo), dev(hi)}, ap.sh = sh, ap.kv = {ck, cv, cap}, ap.out = out;
     for (int i = 0; i < 3; ++i) attn_prompt(ap, C, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const int iters = 10;
     const auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < iters; ++i) attn_prompt(ap, C, nullptr);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / iters;
     double keys = 0;
     for (int r = 0; r < C; ++r) keys += sh.window > 0 ? std::min(past + r + 1, sh.window) : past + r + 1;
     std::printf("bench attn_prompt %s: %.0f us, %.0f TFLOPS (fp16)\n", name, us, keys * sh.n_head * hd * 4 / us / 1e6);
     if (sh.one) {   // the prompt path's form: keys rotated once into fp16, the tiles read in place
         void* k16 = nullptr;
-        cudaMalloc(&k16, (size_t) cap * kd * 2);
+        BASALT_GPU_CHECK(cudaMalloc(&k16, (size_t) cap * kd * 2));
         AttnPrompt ad = ap;
         ad.kv = {k16, ck, cap}, ad.sh.one = false;
         const auto t1 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) derive_keys(ap.kv, dkn, ap.rope, sh, KvType::F16, N, k16, nullptr, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const double dus = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t1).count() / iters;
         const auto t2 = std::chrono::steady_clock::now();
         for (int i = 0; i < iters; ++i) attn_prompt(ad, C, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const double aus = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t2).count() / iters;
         std::printf("bench derive_keys %d keys %.0f us, then attn_prompt on fp16 tiles %.0f us, %.0f TFLOPS\n", N, dus, aus,
                     keys * sh.n_head * hd * 4 / aus / 1e6);
-        cudaFree(k16);
+        BASALT_GPU_CHECK_QUIET(cudaFree(k16));
     }
     for (void* p : {(void*) dq, (void*) dkn, (void*) out, ck, cv, (void*) ap.rope.lo, (void*) ap.rope.hi}) cudaFree(p);
 }
@@ -621,7 +622,7 @@ void fused_checks(std::mt19937& rng) {
     auto x = randv((size_t) R * E, rng), w = randv(E, rng, 0.2f), w2 = randv(E, rng, 0.2f);
     float *dx = dev(x), *dw = dev(w), *dw2 = dev(w2);
     uint16_t* act = nullptr;
-    cudaMalloc(&act, (size_t) R * 8192 * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&act, (size_t) R * 8192 * 2));
     const std::vector<float>& gx = x;
     auto g = randv((size_t) R * FP, rng, 2.f), u = randv((size_t) R * FP, rng);
     float *dg = dev(g), *du = dev(u);
@@ -637,8 +638,8 @@ void fused_checks(std::mt19937& rng) {
     expect(eg < 8e-3, "gelu_pack (bf16, zero padding)", eg);
     float* xr = nullptr;
     void* xq = nullptr;
-    cudaMalloc(&xr, (size_t) R * E * 4);
-    cudaMalloc(&xq, (size_t) R * (E / 32) * 36);
+    BASALT_GPU_CHECK(cudaMalloc(&xr, (size_t) R * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&xq, (size_t) R * (E / 32) * 36));
     moe_inputs(dx, dw, (float) eps, R, E, xr, xq, nullptr);
     std::vector<float> gxr = host(xr, (size_t) R * E);
     std::vector<uint8_t> gq = host((uint8_t*) xq, (size_t) R * (E / 32) * 36);
@@ -666,7 +667,7 @@ void fused_checks(std::mt19937& rng) {
     std::vector<float> sc{0.75f};
     float *dm = dev(mlp), *de = dev(exs), *dwt = dev(wt), *dn1 = dev(n1), *dn2 = dev(n2), *dnp = dev(np), *dsc = dev(sc);
     float *xa = dev(x), *xb = dev(x), *xn = nullptr;
-    cudaMalloc(&xn, (size_t) R * E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&xn, (size_t) R * E * 4));
     FfnEnd fe;
     fe.x = xa, fe.mlp = dm, fe.experts = de, fe.weights = dwt, fe.k = K, fe.n1 = dn1, fe.n2 = dn2, fe.n_post = dnp, fe.scalar = dsc;
     ffn_end(fe, R, E, nullptr);
@@ -687,10 +688,10 @@ void fused_checks(std::mt19937& rng) {
     // microbench: one row each
     const auto time = [&](auto&& f) {
         for (int i = 0; i < 20; ++i) f();
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const auto t0 = std::chrono::steady_clock::now();
         for (int i = 0; i < 200; ++i) f();
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / 200;
     };
     const double t2 = time([&] { gelu_pack(dg, du, 1, F, FP, FP, act, nullptr); });
@@ -699,7 +700,7 @@ void fused_checks(std::mt19937& rng) {
     std::printf("bench 1 row: gelu_pack %.1f us, moe_inputs %.1f us, ffn_end with the next input %.1f us\n", t2, t3, t4);
     for (void* q : {(void*) dx, (void*) dw, (void*) dw2, (void*) act, (void*) dg, (void*) du, (void*) xr, xq, (void*) dm,
                     (void*) de, (void*) dwt, (void*) dn1, (void*) dn2, (void*) dnp, (void*) dsc, (void*) xa, (void*) xb, (void*) xn})
-        cudaFree(q);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q));
 }
 
 // An MXFP8 expert layer at the model's geometry (hidden 2816, expert width 704, the down rows padded with zero columns to
@@ -807,15 +808,15 @@ MxRun mx_prompt(const MxLayer& m, const uint8_t* dw, const std::vector<float>& x
     float* dx = dev(x);
     int32_t* did = dev(ids);
     int32_t *bounds, *tok, *dst, *exp, *blk;
-    cudaMalloc(&bounds, (NE + 1) * 4), cudaMalloc(&blk, (NE + 1) * 4);
-    cudaMalloc(&tok, P * 4), cudaMalloc(&dst, P * 4), cudaMalloc(&exp, P * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&bounds, (NE + 1) * 4)), BASALT_GPU_CHECK(cudaMalloc(&blk, (NE + 1) * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&tok, P * 4)), BASALT_GPU_CHECK(cudaMalloc(&dst, P * 4)), BASALT_GPU_CHECK(cudaMalloc(&exp, P * 4));
     void *scr, *ax, *ah;
-    cudaMalloc(&scr, bk::moe_sort_scratch(P, NE));
-    cudaMalloc(&ax, mx8::act_bytes(rows, E)), cudaMalloc(&ah, mx8::act_bytes(P, Fk));
+    BASALT_GPU_CHECK(cudaMalloc(&scr, bk::moe_sort_scratch(P, NE)));
+    BASALT_GPU_CHECK(cudaMalloc(&ax, mx8::act_bytes(rows, E))), BASALT_GPU_CHECK(cudaMalloc(&ah, mx8::act_bytes(P, Fk)));
     uint16_t* h16;
     float* out;
-    cudaMalloc(&h16, (size_t) P * Fk * 2), cudaMalloc(&out, (size_t) P * E * 4);
-    cudaMemset(h16, 0, (size_t) P * Fk * 2);
+    BASALT_GPU_CHECK(cudaMalloc(&h16, (size_t) P * Fk * 2)), BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) P * E * 4));
+    BASALT_GPU_CHECK(cudaMemset(h16, 0, (size_t) P * Fk * 2));
     bk::moe_sort(did, rows, MxLayer::K, NE, scr, bounds, tok, dst, exp, nullptr);
     mx8::plan_blocks(bounds, NE, blk, nullptr);
     mx8::quantize_tokens(dx, rows, E, E, ax, nullptr);
@@ -837,7 +838,7 @@ MxRun mx_prompt(const MxLayer& m, const uint8_t* dw, const std::vector<float>& x
     r.dst = host(dst, (size_t) P);
     for (void* q : {(void*) dx, (void*) did, (void*) bounds, (void*) blk, (void*) tok, (void*) dst, (void*) exp, scr, ax, ah,
                     (void*) h16, (void*) out})
-        cudaFree(q);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q));
     return r;
 }
 
@@ -853,11 +854,11 @@ std::vector<float> mx_decode(const MxLayer& m, const uint8_t* dw, const std::vec
     int32_t* did = dev(ids);
     unsigned long long* ptr;
     int32_t *start, *ng, *dst, *tok;
-    cudaMalloc(&ptr, P * 8), cudaMalloc(&start, (P + 2) * 4), cudaMalloc(&ng, 4), cudaMalloc(&dst, P * 4), cudaMalloc(&tok, P * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&ptr, P * 8)), BASALT_GPU_CHECK(cudaMalloc(&start, (P + 2) * 4)), BASALT_GPU_CHECK(cudaMalloc(&ng, 4)), BASALT_GPU_CHECK(cudaMalloc(&dst, P * 4)), BASALT_GPU_CHECK(cudaMalloc(&tok, P * 4));
     void *xq, *scr;
     float* out;
-    cudaMalloc(&xq, (size_t) rows * (E / 32) * 36), cudaMalloc(&scr, bk::native_expert_scratch_bytes(P, MxLayer::F));
-    cudaMalloc(&out, (size_t) P * E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&xq, (size_t) rows * (E / 32) * 36)), BASALT_GPU_CHECK(cudaMalloc(&scr, bk::native_expert_scratch_bytes(P, MxLayer::F)));
+    BASALT_GPU_CHECK(cudaMalloc(&out, (size_t) P * E * 4));
     bk::quantize_q8_1_rows(dx, rows, E, xq, nullptr);
     bk::moe_plan(did, rows, MxLayer::K, NE, dtab, ptr, start, ng, dst, tok, nullptr);
     bk::NativeExpertLayout L = bk::native_expert_layout(46, 46, E, MxLayer::F);
@@ -866,7 +867,7 @@ std::vector<float> mx_decode(const MxLayer& m, const uint8_t* dw, const std::vec
     std::vector<float> r = host(out, (size_t) P * E);
     for (void* q : {(void*) dtab, (void*) dx, (void*) did, (void*) ptr, (void*) start, (void*) ng, (void*) dst, (void*) tok, xq,
                     scr, (void*) out})
-        cudaFree(q);
+        BASALT_GPU_CHECK_QUIET(cudaFree(q));
     return r;
 }
 
@@ -874,9 +875,9 @@ void experts_mxfp8_checks(std::mt19937& rng) {
     const int E = MxLayer::E, F = MxLayer::F, Fk = MxLayer::Fk, NE = MxLayer::NE, K = MxLayer::K;
     const MxLayer m = mx_layer(rng);
     uint8_t* dw = nullptr;
-    cudaMalloc(&dw, m.host.size() + 4096);
-    cudaMemcpy(dw, m.host.data(), m.host.size(), cudaMemcpyHostToDevice);
-    cudaMemset(dw + m.host.size(), 0, 4096);
+    BASALT_GPU_CHECK(cudaMalloc(&dw, m.host.size() + 4096));
+    BASALT_GPU_CHECK(cudaMemcpy(dw, m.host.data(), m.host.size(), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemset(dw + m.host.size(), 0, 4096));
     const int T = 24, Td = basalt::models::gemma4::kRows;   // a prompt chunk's rows, a decode window's
     std::vector<float> x = randv((size_t) T * E, rng);
     std::vector<int32_t> ids((size_t) T * K);
@@ -968,7 +969,7 @@ void experts_mxfp8_checks(std::mt19937& rng) {
         const bool same5 = std::memcmp(p5.out.data(), pr.out.data() + (size_t) t0 * K * E, (size_t) 5 * K * E * 4) == 0;
         expect(same5, "mxfp8 experts, prompt: the last 5 rows as a chunk = in the whole chunk (bitwise)", 0);
     }
-    cudaFree(dw);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dw));
 }
 
 }  // namespace

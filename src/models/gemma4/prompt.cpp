@@ -1,5 +1,6 @@
 // src/models/gemma4/prompt.cpp - the prompt path of a Gemma 4 session (prompt.hpp).
 #include "models/gemma4/prompt.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/model/beside.hpp"
 
@@ -87,12 +88,12 @@ uint64_t PromptPath::bytes(const Geometry& g, int64_t n_ff_pad, bool mlp_nvfp4, 
 PromptPath::~PromptPath() {
     end();
     for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], pace_[0], pace_[1]})
-        if (e) cudaEventDestroy(e);
-    if (copy_) cudaStreamDestroy(copy_);
-    if (beside_) cudaStreamDestroy(beside_);
-    if (staged_) cudaEventDestroy(staged_);
-    if (io_h_) cudaFreeHost(io_h_);
-    if (base_) cudaFree(base_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (copy_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(copy_));
+    if (beside_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(beside_));
+    if (staged_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(staged_));
+    if (io_h_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(io_h_));
+    if (base_) BASALT_GPU_CHECK_QUIET(cudaFree(base_));
 }
 
 bool PromptPath::init(const Gemma4Model& m, std::string& err) {
@@ -111,7 +112,7 @@ bool PromptPath::init(const Gemma4Model& m, std::string& err) {
         return false;
     }
     int lo = 0, hi = 0;
-    cudaDeviceGetStreamPriorityRange(&lo, &hi);
+    BASALT_GPU_CHECK(cudaDeviceGetStreamPriorityRange(&lo, &hi));
     if (cudaStreamCreateWithPriority(&beside_, cudaStreamNonBlocking, hi) != cudaSuccess) {
         cudaGetLastError();
         err = "cannot create the prompt path\x27s stream";
@@ -122,7 +123,7 @@ bool PromptPath::init(const Gemma4Model& m, std::string& err) {
 
 void PromptPath::park() {
     if (!base_) return;
-    cudaFree(base_);
+    BASALT_GPU_CHECK_QUIET(cudaFree(base_));
     base_ = nullptr;
 }
 
@@ -139,7 +140,7 @@ bool PromptPath::unpark(std::string& err) {
     }
     c = Carve{static_cast<uint8_t*>(base_)};
     layout(c, m.geo(), m.n_ff_pad(), m.mlp_nvfp4(), m.context(), m.kv_type(), m.mxfp8_experts());
-    if (h16_) cudaMemset(h16_, 0, (size_t) kChunk * m.geo().n_used * ((m.geo().n_ff_exp + 127) / 128 * 128) * 2);   // the pad columns stay zero
+    if (h16_) BASALT_GPU_CHECK(cudaMemset(h16_, 0, (size_t) kChunk * m.geo().n_used * ((m.geo().n_ff_exp + 127) / 128 * 128) * 2));   // the pad columns stay zero
     return true;
 }
 
@@ -206,8 +207,8 @@ void PromptPath::end() {
     if (!began_) return;
     began_ = false;
     if (staging_) {
-        cudaStreamSynchronize(copy_);
-        cudaFree(staging_);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(copy_));
+        BASALT_GPU_CHECK_QUIET(cudaFree(staging_));
         staging_ = nullptr;
         stage_n_ = 0;
     }
@@ -216,21 +217,21 @@ void PromptPath::end() {
 
 void PromptPath::issue(int l) {
     const int b = l & 1;
-    cudaStreamWaitEvent(copy_, done_[b], 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(copy_, done_[b], 0));
     for (const Staged& x : ram_[(size_t) l])
-        cudaMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * m_->stage_slot(), x.host, x.bytes, cudaMemcpyHostToDevice, copy_);
-    cudaEventRecord(copied_[b], copy_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * m_->stage_slot(), x.host, x.bytes, cudaMemcpyHostToDevice, copy_));
+    BASALT_GPU_CHECK(cudaEventRecord(copied_[b], copy_));
 }
 
 void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st) {
-    cudaEventSynchronize(staged_);
+    BASALT_GPU_CHECK(cudaEventSynchronize(staged_));
     for (int i = 0; i < rows; ++i) {
         if (tokens) io_h_[i] = tokens[i];
         io_h_[kChunk + i] = (int32_t) (pos0 + i);
     }
-    if (tokens) cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st);
-    cudaEventRecord(staged_, st);
+    if (tokens) BASALT_GPU_CHECK(cudaMemcpyAsync(io_, io_h_, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(io_ + kChunk, io_h_ + kChunk, (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+    BASALT_GPU_CHECK(cudaEventRecord(staged_, st));
 }
 
 void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced) {
@@ -242,7 +243,7 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
 
 void PromptPath::picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st) {
     stage(nullptr, rows, pos0, st);
-    cudaMemcpyAsync(x_, emb, (size_t) rows * m_->geo().n_embd * sizeof(float), cudaMemcpyHostToDevice, st);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(x_, emb, (size_t) rows * m_->geo().n_embd * sizeof(float), cudaMemcpyHostToDevice, st));
     layers(rows, pos0, true, caches, st);
 }
 
@@ -259,7 +260,7 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
     for (int l = 0; l < g.n_layers; ++l) {
         if (paced && l % kSlice == 0) {   // the slice's share of the step budget: its rows times its part of the layers
             const int i = l / kSlice;
-            if (i >= 2) cudaEventSynchronize(pace_[i % 2]);   // the slice before the last has run
+            if (i >= 2) BASALT_GPU_CHECK(cudaEventSynchronize(pace_[i % 2]));   // the slice before the last has run
             model::beside_take(((int64_t) rows * std::min(kSlice, g.n_layers - l) + g.n_layers - 1) / g.n_layers);
         }
         const LayerWeights& w = m.layer(l);
@@ -286,7 +287,7 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             // cuts memory traffic 4x vs deriving separate FP16 K and V tiles (and is bitwise identical).
             static const bool is_gfx12 = []() {
                 int dev = 0;
-                (void) cudaGetDevice(&dev);
+                BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
                 cudaDeviceProp prop{};
                 return cudaGetDeviceProperties(&prop, dev) == cudaSuccess && prop.major == 12;
             }();
@@ -331,7 +332,7 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             bk::rms_norm_rows(x_, w.pre_ffw2, rows, E, eps, xn_, st);
             bk::moe_sort(ids_, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
             const unsigned long long* blobs = tabs_ + (size_t) l * NE;
-            if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+            if (staging_) BASALT_GPU_CHECK(cudaStreamWaitEvent(st, copied_[l & 1], 0));
             const bk::NativeExpertLayout L = bk::native_expert_layout(w.gu_type, w.d_type, E, Fe);
             if (w.gu_type == kTypeMxfp8) {   // E4M3 activations per 32 values; H rounded to fp16 between the products
                 const int64_t Fk = (Fe + 127) / 128 * 128;   // the down rows' padded width: H's columns past Fe stay zero
@@ -363,13 +364,13 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
                 fp4::run(dn, st);
             }
             if (staging_) {   // the buffer is free for the layer after the next
-                cudaEventRecord(done_[l & 1], st);
+                BASALT_GPU_CHECK(cudaEventRecord(done_[l & 1], st));
                 if (l + 2 < g.n_layers) issue(l + 2);
             }
             fe.experts = ex_, fe.weights = rw_, fe.k = k, fe.n1 = w.post_ffw1, fe.n2 = w.post_ffw2;
         }
         ffn_end(fe, rows, E, st);
-        if (paced && (l % kSlice == kSlice - 1 || l + 1 == g.n_layers)) cudaEventRecord(pace_[(l / kSlice) % 2], st);
+        if (paced && (l % kSlice == kSlice - 1 || l + 1 == g.n_layers)) BASALT_GPU_CHECK(cudaEventRecord(pace_[(l / kSlice) % 2], st));
     }
 }
 

@@ -11,6 +11,7 @@
 // because the kpool-th token of a pool is the one being computed. See dsa_cells for the tail cells, the one place this
 // pass reads more into the reference than the kernels prove.
 #include "models/glm5next/forward.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/artifact/dequant.hpp"        // the host dequantizers for an embedding row the pack stores packed
 #include "basalt/artifact/gguf_reader.hpp"  // ggml_type_name, for the dense types a pack carries
@@ -218,7 +219,7 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
         const size_t qbytes = kernels::native_q8_1_bytes(kqmax_, kMmvqCols) + kQ8Slack;
         if (!ck(cudaMalloc(&dq8_, qbytes), "quantized projection activations", err) ||
             !ck(cudaMemset(dq8_, 0, qbytes), "quantized projection activations", err)) {
-            if (dq8_) cudaFree(dq8_);
+            if (dq8_) BASALT_GPU_CHECK_QUIET(cudaFree(dq8_));
             dq8_ = nullptr;
         } else {
             held_bytes_ += qbytes;
@@ -342,12 +343,12 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
     }
     ok_ = ok_ && err.empty();
     if (!ok_) {
-        cudaFree(kda_first_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(kda_first_));
         kda_first_ = nullptr;
-        cudaFree(conv_pack_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(conv_pack_));
         conv_pack_ = nullptr;
-        cudaFree(mtp_prev_h_);
-        cudaFree(mtp_logits_);
+        BASALT_GPU_CHECK_QUIET(cudaFree(mtp_prev_h_));
+        BASALT_GPU_CHECK_QUIET(cudaFree(mtp_logits_));
         mtp_prev_h_ = mtp_logits_ = nullptr;
         drafts_ = false;
         if (err.empty()) err = "glm5next forward: the pack has fewer KDA layers than its geometry describes";
@@ -361,37 +362,37 @@ GlmForward::GlmForward(GlmSession& session, std::string& err)
 
 GlmForward::~GlmForward() {
     free_scratch();
-    cudaFree(big_val_);
+    BASALT_GPU_CHECK_QUIET(cudaFree(big_val_));
     for (float* p : fp32_val_)
-        if (p) cudaFree(p);
-    if (conv_pack_) cudaFree(conv_pack_);
-    if (x_q8_) cudaFree(x_q8_);
-    if (dq8_) cudaFree(dq8_);
-    if (hq8_) cudaFree(hq8_);
-    if (mmq_xq_) cudaFree(mmq_xq_);
-    if (mmq_ids_) cudaFree(mmq_ids_);
-    if (mmq_bounds_) cudaFree(mmq_bounds_);
-    if (row_rows_) cudaFree(row_rows_);
-    if (kda_first_) cudaFree(kda_first_);
-    if (mtp_prev_h_) cudaFree(mtp_prev_h_);
-    if (mtp_prev_ids_) cudaFree(mtp_prev_ids_);
-    if (mtp_logits_) cudaFree(mtp_logits_);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (conv_pack_) BASALT_GPU_CHECK_QUIET(cudaFree(conv_pack_));
+    if (x_q8_) BASALT_GPU_CHECK_QUIET(cudaFree(x_q8_));
+    if (dq8_) BASALT_GPU_CHECK_QUIET(cudaFree(dq8_));
+    if (hq8_) BASALT_GPU_CHECK_QUIET(cudaFree(hq8_));
+    if (mmq_xq_) BASALT_GPU_CHECK_QUIET(cudaFree(mmq_xq_));
+    if (mmq_ids_) BASALT_GPU_CHECK_QUIET(cudaFree(mmq_ids_));
+    if (mmq_bounds_) BASALT_GPU_CHECK_QUIET(cudaFree(mmq_bounds_));
+    if (row_rows_) BASALT_GPU_CHECK_QUIET(cudaFree(row_rows_));
+    if (kda_first_) BASALT_GPU_CHECK_QUIET(cudaFree(kda_first_));
+    if (mtp_prev_h_) BASALT_GPU_CHECK_QUIET(cudaFree(mtp_prev_h_));
+    if (mtp_prev_ids_) BASALT_GPU_CHECK_QUIET(cudaFree(mtp_prev_ids_));
+    if (mtp_logits_) BASALT_GPU_CHECK_QUIET(cudaFree(mtp_logits_));
     for (void* p : mmq_pad_)
-        if (p) cudaFree(p);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     delete mmq_;
-    if (ex_scr_) cudaFree(ex_scr_);
-    if (ex_rows_) cudaFree(ex_rows_);
+    if (ex_scr_) BASALT_GPU_CHECK_QUIET(cudaFree(ex_scr_));
+    if (ex_rows_) BASALT_GPU_CHECK_QUIET(cudaFree(ex_rows_));
     for (void* p : plan_dev_)
-        if (p) cudaFree(p);
-    if (h_join_) cudaFreeHost(h_join_);
+        if (p) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (h_join_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_join_));
     delete prompt_;
-    if (h_ids_) cudaFreeHost(h_ids_);
-    if (h_x_) cudaFreeHost(h_x_);
+    if (h_ids_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_));
+    if (h_x_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x_));
     delete s_;
 }
 
 void GlmForward::free_scratch() {
-    for (void* b : scratch_blocks_) cudaFree(b);
+    for (void* b : scratch_blocks_) BASALT_GPU_CHECK_QUIET(cudaFree(b));
     scratch_blocks_.clear();
     scratch_units_ = 0;
     cap_ = 0;
@@ -405,8 +406,8 @@ void GlmForward::free_scratch() {
 
 bool GlmForward::pin_rows(int T, std::string& err) {
     if (T <= pin_cap_) return true;
-    if (h_ids_) cudaFreeHost(h_ids_);
-    if (h_x_) cudaFreeHost(h_x_);
+    if (h_ids_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ids_));
+    if (h_x_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x_));
     h_ids_ = nullptr;
     h_x_ = nullptr;
     pin_cap_ = 0;
@@ -421,7 +422,7 @@ bool GlmForward::pin_rows(int T, std::string& err) {
 
 void GlmForward::release_wide_window() {
     if (cap_ <= kExpertRows) return;
-    cudaStreamSynchronize(session_.stream());
+    BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(session_.stream()));
     free_scratch();
 }
 
@@ -504,7 +505,7 @@ bool GlmForward::grow(int max_tokens, std::string& err) {
         good &= alloc(&s->mtp_cat, TE * 2, "drafter merge rows");
         // The cells of the window's last row outlive the window in `mtp_prev_ids_`, at the same row stride.
         if (mtp_sel_stride_ != n_sel_max) {
-            cudaFree(mtp_prev_ids_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(mtp_prev_ids_));
             mtp_prev_ids_ = nullptr;
             mtp_sel_stride_ = 0;
             mtp_prev_pos_ = -1;
@@ -660,7 +661,7 @@ bool GlmForward::proj_heads(const DevTensor* w, const float* x, float* y, int T,
         head_bytes == kernels::native_mmvq_weight_bytes(kQ8_0, K, N)) {
         const size_t need = kernels::native_q8_1_bytes(K, H);
         if (need > hq8_bytes_) {
-            cudaFree(hq8_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(hq8_));
             hq8_ = nullptr;
             hq8_bytes_ = 0;
             if (!ck(cudaMalloc(&hq8_, need), "per-head activations", err)) return false;
@@ -706,18 +707,18 @@ bool GlmForward::grow_mmq(int rows, std::string& err) {
     int32_t* ids = nullptr;
     if (!ck(cudaMalloc(&xq, prefill::mmq::q8_bytes(rows, kqmax_)), "wide-window activations", err) ||
         !ck(cudaMalloc(reinterpret_cast<void**>(&ids), (size_t) rows * sizeof(int32_t)), "wide-window row map", err)) {
-        if (xq) cudaFree(xq);
-        if (ids) cudaFree(ids);
+        if (xq) BASALT_GPU_CHECK_QUIET(cudaFree(xq));
+        if (ids) BASALT_GPU_CHECK_QUIET(cudaFree(ids));
         return false;
     }
     if (!mmq_bounds_ &&
         !ck(cudaMalloc(reinterpret_cast<void**>(&mmq_bounds_), 2 * sizeof(int32_t)), "wide-window bounds", err)) {
-        cudaFree(xq);
-        cudaFree(ids);
+        BASALT_GPU_CHECK_QUIET(cudaFree(xq));
+        BASALT_GPU_CHECK_QUIET(cudaFree(ids));
         return false;
     }
-    if (mmq_xq_) cudaFree(mmq_xq_);
-    if (mmq_ids_) cudaFree(mmq_ids_);
+    if (mmq_xq_) BASALT_GPU_CHECK_QUIET(cudaFree(mmq_xq_));
+    if (mmq_ids_) BASALT_GPU_CHECK_QUIET(cudaFree(mmq_ids_));
     mmq_xq_ = xq;
     mmq_ids_ = ids;
     mmq_cap_ = rows;
@@ -737,7 +738,7 @@ const void* GlmForward::mmq_weight(const DevTensor& w, int K, std::string& err) 
     if (!ck(cudaMalloc(&pad, w.bytes + past), w.name.c_str(), err)) return nullptr;
     if (!ck(cudaMemcpy(pad, w.ptr, w.bytes, cudaMemcpyDeviceToDevice), w.name.c_str(), err) ||
         !ck(cudaMemset((uint8_t*) pad + w.bytes, 0, past), w.name.c_str(), err)) {
-        cudaFree(pad);
+        BASALT_GPU_CHECK_QUIET(cudaFree(pad));
         return nullptr;
     }
     mmq_src_.push_back(w.ptr);
@@ -817,7 +818,7 @@ const float* GlmForward::weight(int layer, const char* name, std::string& err) {
         float* up = dequantized(*t, err, big_values_ >= values ? big_val_ : nullptr, big_values_);
         if (!up) return nullptr;
         if (up != big_val_) {
-            cudaFree(big_val_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(big_val_));
             big_val_ = up;
             big_values_ = values;
         }
@@ -872,7 +873,7 @@ float* GlmForward::dequantized(const DevTensor& t, std::string& err, float* reus
     float* out = nullptr;
     if (!ck(cudaMalloc(reinterpret_cast<void**>(&out), values * sizeof(float)), t.name.c_str(), err)) return nullptr;
     if (!ck(cudaMemcpy(out, vals.data(), vals.size() * sizeof(float), cudaMemcpyHostToDevice), t.name.c_str(), err)) {
-        cudaFree(out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(out));
         return nullptr;
     }
     return out;
@@ -1741,7 +1742,7 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
     } else {
         const uint64_t bytes = (uint64_t) rows * geo_.n_vocab * sizeof(float);
         if (bytes > row_bytes_) {
-            cudaFree(row_rows_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(row_rows_));
             row_rows_ = nullptr;
             row_bytes_ = 0;
             if (cudaMalloc(reinterpret_cast<void**>(&row_rows_), bytes) != cudaSuccess) {
@@ -1752,7 +1753,7 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
         }
         if (!proj(model_.tensor("output.weight"), s->normed + (size_t) (n_tokens - rows) * E, row_rows_, rows,
                   geo_.n_vocab, E, err)) {
-            cudaFree(row_rows_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(row_rows_));
             row_rows_ = nullptr;
             row_bytes_ = 0;
             return false;

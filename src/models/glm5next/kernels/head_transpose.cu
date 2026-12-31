@@ -5,6 +5,7 @@
 // shared projection kernel in the engine reads. The attention and the query projection write the other one, so the
 // window pays one permutation. Four floats a thread where the width allows it; the copy is bandwidth, not work.
 #include "models/glm5next/kernels/head_transpose.hpp"
+#include "basalt/gpu/check.hpp"
 
 namespace basalt::models::glm5next {
 namespace {
@@ -35,14 +36,14 @@ void head_major(const float* x, float* xt, int n_tok, int n_head, int width, cud
     if (width % 4 || n_tok <= 0 || n_head <= 0) return;
     const int total = n_tok * n_head * (width / 4);
     head_major_kernel<<<(total + 255) / 256, 256, 0, stream>>>((const float4*) x, (float4*) xt, n_tok, n_head,
-                                                                width / 4);
+                                                                width / 4); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void head_store(const float* src, float* y, int n_tok, int n_head, int head, int width, cudaStream_t stream) {
     if (width % 4 || n_tok <= 0 || n_head <= 0 || head < 0 || head >= n_head) return;
     const int total = n_tok * (width / 4);
     head_store_kernel<<<(total + 255) / 256, 256, 0, stream>>>((const float4*) src, (float4*) y, n_tok, n_head, head,
-                                                                width / 4);
+                                                                width / 4); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

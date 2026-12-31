@@ -7,6 +7,7 @@
 // third pass. dk <= 256 and a multiple of 4 (the model's is 128); the block is dv rounded to a warp multiple (the
 // model's is 128 too), and the head's row-owning threads are the first dv of it.
 #include "models/glm5next/kernels/kda.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -137,7 +138,7 @@ bool kda_scan(float* state, const float* fronts, float* out, int rows, int n_hea
     if (rows <= 0 || n_heads <= 0 || dv != dk) return false;
     const auto go = [&](auto tag) {
         constexpr int DK = decltype(tag)::value, RB = kScanRows<DK>;
-        kda_scan_kernel<DK><<<n_heads * (dv / RB), RB, 0, stream>>>(state, fronts, out, first, rows, n_heads, dv);
+        kda_scan_kernel<DK><<<n_heads * (dv / RB), RB, 0, stream>>>(state, fronts, out, first, rows, n_heads, dv); BASALT_GPU_CHECK_LAUNCH();
         return true;
     };
     switch (dk) {
@@ -153,7 +154,7 @@ void kda_step(const float* state, const float* q, const float* k, const float* v
               float* out, int n_heads, int dk, int dv, cudaStream_t stream) {
     if (n_heads <= 0 || dk <= 0 || dk > kMaxDk || dv <= 0) return;
     const int threads = ((dv + 31) / 32) * 32;
-    kda_step_kernel<<<n_heads, threads, 0, stream>>>(const_cast<float*>(state), q, k, v, g, beta, out, dk, dv);
+    kda_step_kernel<<<n_heads, threads, 0, stream>>>(const_cast<float*>(state), q, k, v, g, beta, out, dk, dv); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

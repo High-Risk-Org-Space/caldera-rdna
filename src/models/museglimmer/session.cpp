@@ -1,13 +1,14 @@
 // src/models/museglimmer/session.cpp - a Muse Glimmer session's setup: the forward scratch its sessions share, the session's
 // own buffers, and make_session.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/alloc_granule.hpp"
 
 namespace basalt::models::museglimmer {
 
 Shared::~Shared() {
-    if (draft_done) cudaEventDestroy(draft_done);
-    for (void* p : bufs) cudaFree(p);
+    if (draft_done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(draft_done));
+    for (void* p : bufs) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 namespace {
@@ -127,15 +128,15 @@ bool Shared::init(const MuseGlimmerModel& m, int rows, bool main, std::string& e
 }
 
 Session::~Session() {
-    if (stream_) cudaStreamSynchronize(stream_);
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
     split_sync();
     graphs_.clear();
     split_graphs_.clear();
-    for (void* p : bufs_) cudaFree(p);
-    for (void* p : pinned_) cudaFreeHost(p);
+    for (void* p : bufs_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    for (void* p : pinned_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
     for (cudaEvent_t e : stage_ev_)
-        if (e) cudaEventDestroy(e);
-    if (stream_) cudaStreamDestroy(stream_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
 }
 
 bool Session::init(std::string& err) {

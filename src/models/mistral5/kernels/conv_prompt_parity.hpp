@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "kernel_test.hpp"
 
 namespace basalt::models::mistral5::kernel_test {
@@ -58,7 +59,7 @@ inline bool test_conv_prompt() {
         ok &= std::memcmp(chunked.data(), y.data(), y.size() * sizeof(float)) == 0 && host(past, h.size()) == tail;
         gdp_gram(split, p, records, a, r, s, nullptr);
         ok &= host(records, ab.size()) == host(at, ab.size());
-        cudaFree(split), cudaFree(past), cudaFree(records);
+        BASALT_GPU_CHECK_QUIET(cudaFree(split)), BASALT_GPU_CHECK_QUIET(cudaFree(past)), BASALT_GPU_CHECK_QUIET(cudaFree(records));
         if (taps == 4) {
             std::vector<double> expected(cv.size());
             for (int i = 0; i < r; ++i) {

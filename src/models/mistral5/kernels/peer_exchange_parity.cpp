@@ -1,6 +1,7 @@
 // src/models/mistral5/kernels/peer_exchange_parity.cpp - the second card's exchange (kernels.hpp, PeerLink and PeerChain):
 // the rows a pair gets back are the rows the second card made, bit for bit. Needs two cards that reach each other.
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -34,21 +35,21 @@ std::vector<float> rnd(size_t n, float lo, float hi, unsigned seed) {
 template <class T>
 T* dev(const std::vector<T>& h) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16));
-    cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(h.size() * sizeof(T), 16)));
+    BASALT_GPU_CHECK(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice));
     return p;
 }
 template <class T>
 T* zeros(size_t n) {
     T* p = nullptr;
-    cudaMalloc(&p, std::max<size_t>(n * sizeof(T), 16));
-    cudaMemset(p, 0, std::max<size_t>(n * sizeof(T), 16));
+    BASALT_GPU_CHECK(cudaMalloc(&p, std::max<size_t>(n * sizeof(T), 16)));
+    BASALT_GPU_CHECK(cudaMemset(p, 0, std::max<size_t>(n * sizeof(T), 16)));
     return p;
 }
 template <class T>
 std::vector<T> host(const T* p, size_t n) {
     std::vector<T> h(n);
-    cudaMemcpy(h.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(h.data(), p, n * sizeof(T), cudaMemcpyDeviceToHost));
     return h;
 }
 
@@ -58,20 +59,20 @@ std::vector<T> host(const T* p, size_t n) {
 void test_peer_exchange() {
     constexpr int kLayers = 4, kExperts = 64, kK = 8;
     int32_t* lost = nullptr;
-    cudaHostAlloc((void**) &lost, 4, cudaHostAllocPortable | cudaHostAllocMapped);
+    BASALT_GPU_CHECK(cudaHostAlloc((void**) &lost, 4, cudaHostAllocPortable | cudaHostAllocMapped));
     *lost = 0;
-    cudaSetDevice(0);
-    cudaDeviceEnablePeerAccess(1, 0);
-    cudaSetDevice(1);
-    cudaDeviceEnablePeerAccess(0, 0);
-    cudaSetDevice(0);
+    BASALT_GPU_CHECK(cudaSetDevice(0));
+    BASALT_GPU_IGNORE(cudaDeviceEnablePeerAccess(1, 0), "peer access may already be enabled; already-enabled is benign");
+    BASALT_GPU_CHECK(cudaSetDevice(1));
+    BASALT_GPU_IGNORE(cudaDeviceEnablePeerAccess(0, 0), "peer access may already be enabled; already-enabled is benign");
+    BASALT_GPU_CHECK(cudaSetDevice(0));
     (void) cudaGetLastError();   // an access that was enabled before is not an error here
     for (const int width : {1024, 3072}) {
         const int rows_list[] = {1, 3, 8, 16, 17, 33, 64};
         // main card (device 0)
-        cudaSetDevice(0);
+        BASALT_GPU_CHECK(cudaSetDevice(0));
         cudaStream_t sm;
-        cudaStreamCreate(&sm);
+        BASALT_GPU_CHECK(cudaStreamCreate(&sm));
         unsigned long long* done = zeros<unsigned long long>((size_t) kLayers * kPeerFlagStride);
         unsigned long long* sent = zeros<unsigned long long>(kLayers);
         unsigned* arrive = zeros<unsigned>(1);
@@ -83,15 +84,15 @@ void test_peer_exchange() {
         MoeBell* bell = zeros<MoeBell>(1);
         uint32_t* seq = zeros<uint32_t>(1);
         // second card (device 1)
-        cudaSetDevice(1);
+        BASALT_GPU_CHECK(cudaSetDevice(1));
         cudaStream_t sp;
-        cudaStreamCreate(&sp);
+        BASALT_GPU_CHECK(cudaStreamCreate(&sp));
         unsigned long long* go = zeros<unsigned long long>((size_t) kLayers * kPeerFlagStride);
         unsigned long long* last = zeros<unsigned long long>(kLayers);
         int32_t* p_ids = zeros<int32_t>((size_t) kLayers * kPeerPairs);
         float* p_lat = zeros<float>((size_t) kLayers * kPeerRows * width);
         float* p_out = zeros<float>((size_t) kPeerPairs * width);
-        cudaSetDevice(0);
+        BASALT_GPU_CHECK(cudaSetDevice(0));
         int bad_rows = 0, bad_ids = 0, windows = 0;
         for (int rep = 0; rep < 12; ++rep)
             for (const int rows : rows_list) {
@@ -100,7 +101,7 @@ void test_peer_exchange() {
                 std::vector<float*> x(kLayers), merged(kLayers);
                 std::vector<std::vector<float>> xh(kLayers);
                 std::vector<std::vector<int32_t>> idh(kLayers);
-                cudaSetDevice(0);
+                BASALT_GPU_CHECK(cudaSetDevice(0));
                 for (int l = 0; l < kLayers; ++l) {
                     std::mt19937 g(1000u * rep + 10u * rows + l + width);
                     idh[l].resize((size_t) pairs);
@@ -124,7 +125,7 @@ void test_peer_exchange() {
                     return k;
                 };
                 // the second card's chain first, then the main card's layers
-                cudaSetDevice(1);
+                BASALT_GPU_CHECK(cudaSetDevice(1));
                 for (int l = 0; l < kLayers; ++l) {
                     PeerChain c;
                     c.go = go + (size_t) l * kPeerFlagStride;
@@ -137,28 +138,28 @@ void test_peer_exchange() {
                     const float* lat = p_lat + (size_t) l * kPeerRows * width;
                     // pair r * kK + j answers with row r: one strided copy per slot j, so the queue stays short
                     for (int j = 0; j < kK; ++j)
-                        cudaMemcpy2DAsync(p_out + (size_t) j * width, (size_t) kK * width * 4, lat, (size_t) width * 4, (size_t) width * 4,
-                                          (size_t) rows, cudaMemcpyDeviceToDevice, sp);
+                        BASALT_GPU_CHECK(cudaMemcpy2DAsync(p_out + (size_t) j * width, (size_t) kK * width * 4, lat, (size_t) width * 4, (size_t) width * 4,
+                                          (size_t) rows, cudaMemcpyDeviceToDevice, sp));
                     peer_return(c, p_out, back, (size_t) pairs * width * 4, 0, 1, sp);
                 }
-                cudaSetDevice(0);
+                BASALT_GPU_CHECK(cudaSetDevice(0));
                 for (int l = 0; l < kLayers; ++l) {
                     const PeerLink k = link(l);
                     peer_send(k, ids[l], x[l], rows, kK, width, sm);
                     moe_merge(ids[l], rows, kK, tab, host_rows, merged[l], width, bell, seq, sm, nullptr, 0, k);
                 }
-                cudaStreamSynchronize(sm);
-                cudaSetDevice(1);
-                cudaStreamSynchronize(sp);
-                cudaSetDevice(0);
+                BASALT_GPU_CHECK(cudaStreamSynchronize(sm));
+                BASALT_GPU_CHECK(cudaSetDevice(1));
+                BASALT_GPU_CHECK(cudaStreamSynchronize(sp));
+                BASALT_GPU_CHECK(cudaSetDevice(0));
                 for (int l = 0; l < kLayers; ++l) {
                     const std::vector<float> got = host(merged[l], (size_t) pairs * width);
                     for (int p = 0; p < pairs; ++p)
                         if (std::memcmp(&got[(size_t) p * width], &xh[l][(size_t) (p / kK) * width], (size_t) width * 4) != 0) ++bad_rows;
                     if (host(p_ids + (size_t) l * kPeerPairs, (size_t) pairs) != idh[l]) ++bad_ids;
-                    cudaFree(ids[l]);
-                    cudaFree(x[l]);
-                    cudaFree(merged[l]);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(ids[l]));
+                    BASALT_GPU_CHECK_QUIET(cudaFree(x[l]));
+                    BASALT_GPU_CHECK_QUIET(cudaFree(merged[l]));
                 }
                 ++windows;
             }
@@ -170,17 +171,17 @@ void test_peer_exchange() {
         expect(*lost == 0, "peer exchange: no wait gave up");
         std::printf("peer exchange, width %d: %d windows of 1..64 rows, %d layers each, %d bad rows, %d bad choice lists\n", width,
                     windows, kLayers, bad_rows, bad_ids);
-        cudaSetDevice(0);
+        BASALT_GPU_CHECK(cudaSetDevice(0));
         for (void* q : {(void*) done, (void*) sent, (void*) arrive, (void*) back, (void*) has, (void*) tab, (void*) host_rows,
                         (void*) bell, (void*) seq})
-            cudaFree(q);
-        cudaStreamDestroy(sm);
-        cudaSetDevice(1);
+            BASALT_GPU_CHECK_QUIET(cudaFree(q));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sm));
+        BASALT_GPU_CHECK(cudaSetDevice(1));
         for (void* q : {(void*) go, (void*) last, (void*) p_ids, (void*) p_lat, (void*) p_out}) cudaFree(q);
-        cudaStreamDestroy(sp);
-        cudaSetDevice(0);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(sp));
+        BASALT_GPU_CHECK(cudaSetDevice(0));
     }
-    cudaFreeHost(lost);
+    BASALT_GPU_CHECK_QUIET(cudaFreeHost(lost));
 }
 
 }  // namespace

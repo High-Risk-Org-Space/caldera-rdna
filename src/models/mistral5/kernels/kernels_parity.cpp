@@ -7,6 +7,7 @@
 //   3. the sparse MQA: kv_store (FP8, int8) and sdsa_attend over the stored rows; idx_prepare, idx_scores, idx_topk
 //   4. the vision glue: v_qkv_rope, v_softmax_bf16, v_unfold2, v_swiglu
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "bench_mma_peak.hpp"
@@ -58,7 +59,7 @@ void test_residual() {
     uint8_t *d_q = zeros<uint8_t>(qb), *d_qref = zeros<uint8_t>(qb);
     // the write of update + update2, then two reads (the second with its q8_1 codes)
     cudaStream_t qs;
-    cudaStreamCreate(&qs);
+    BASALT_GPU_CHECK(cudaStreamCreate(&qs));
     StreamRead rd[2];
     rd[0].logit = d_lg, rd[0].norm = d_w, rd[0].out = d_out;
     rd[1].logit = d_lg2, rd[1].norm = d_w2, rd[1].out = d_out2, rd[1].out_q = d_q;
@@ -94,7 +95,7 @@ void test_residual() {
     report_error("step read 1", a1, ref1);
     expect(rel_err(a0, ref0, 1e-2) < 1e-4 && rel_err(a1, ref1, 1e-2) < 1e-4, "stream_step reads");
     basalt::kernels::native_quantize_q8_1(d_out2, d_qref, W, R, qs);
-    cudaStreamSynchronize(qs);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(qs));
     const auto codes = host(d_q, qb);
     expect(codes == host(d_qref, qb), "stream_step q8_1 codes are native_quantize_q8_1's bits");
 #if !defined(BASALT_BACKEND_HIP)
@@ -141,7 +142,7 @@ void test_residual() {
                "stream_step: a chunk's rows (a block a row) are bitwise the cluster kernel's");
         for (void* p : {(void*) sa, (void*) sc, (void*) dub, (void*) du2, (void*) dnb, (void*) dnb2, (void*) oa, (void*) oa2, (void*) ob,
                         (void*) ob2, (void*) qa, (void*) qb2})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
 
     // relu2
@@ -158,8 +159,8 @@ void test_residual() {
     uint8_t *d_rq = zeros<uint8_t>(x.size() / 32 * 36), *d_rqr = zeros<uint8_t>(x.size() / 32 * 36);
     relu2_q8_1(d_x, d_y2, d_rq, (int64_t) x.size(), 16.f, nullptr);
     basalt::kernels::native_quantize_q8_1(d_y, d_rqr, (int) x.size(), 1, qs);
-    cudaStreamSynchronize(qs);
-    cudaStreamDestroy(qs);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(qs));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(qs));
     expect(host(d_y2, x.size()) == host(d_y, x.size()), "relu2_q8_1: relu2's bits");
     expect(host(d_rq, x.size() / 32 * 36) == host(d_rqr, x.size() / 32 * 36), "relu2_q8_1: native_quantize_q8_1's codes");
     {
@@ -167,8 +168,8 @@ void test_residual() {
         uint8_t* b_q = zeros<uint8_t>(4096 / 32 * 36);
         std::printf("bench relu2_q8_1 4096 values (the shared expert's window row): %.1f us\n",
                     time_us([&] { relu2_q8_1(b_h, b_h, b_q, 4096, 16.f, nullptr); }));
-        cudaFree(b_h);
-        cudaFree(b_q);
+        BASALT_GPU_CHECK_QUIET(cudaFree(b_h));
+        BASALT_GPU_CHECK_QUIET(cudaFree(b_q));
     }
 
     // mtp_concat
@@ -192,7 +193,7 @@ void test_residual() {
                     (void*) d_x, (void*) d_y, (void*) d_he,
                     (void*) d_hh, (void*) d_cat, (void*) d_up2, (void*) d_lg2, (void*) d_w2, (void*) d_out2, (void*) d_q,
                     (void*) d_qref, (void*) d_o1, (void*) d_y2, (void*) d_rq, (void*) d_rqr})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // ---- 2. the DeltaProduct --------------------------------------------------------------------------------------------
@@ -222,8 +223,8 @@ void test_gdp_commit() {
     const uint64_t hashes[] = {0x92ca6fac71944a62ull, 0xb159d1125efe0031ull, 0xb4dc7fe8075fc122ull, 0x9e462745ae805510ull};
     int i = 0;
     for (int n : {1, 2, 3, kRows - 1}) {
-        cudaMemcpy(ref, initial, bytes, cudaMemcpyDeviceToDevice);
-        cudaMemcpy(got, initial, bytes, cudaMemcpyDeviceToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(ref, initial, bytes, cudaMemcpyDeviceToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(got, initial, bytes, cudaMemcpyDeviceToDevice));
         serial(n);
         gdp_commit(conv, ab, got, layers, n, s, nullptr);
         const auto expected = host(ref, layers * S), actual = host(got, layers * S);
@@ -258,7 +259,7 @@ void test_gdp() {
         for (int r = 0; r < R; ++r)
             for (int c = 0; c < C; ++c) same = same && inc[(size_t) r * C + c] == proj[(size_t) r * ld + c];
         expect(same, "gdp_conv: the inputs' copy");
-        cudaFree(d_inc);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_inc));
     }
     const auto conv = host(d_conv, (size_t) R * C);
     std::vector<double> cref((size_t) R * C);
@@ -343,8 +344,8 @@ void test_gdp() {
             own.insert(own.end(), {in, cv, abk, st, sw, rin, rcv, rab, rsw});
         }
         GdpSeg* d_sg = nullptr;
-        cudaMalloc((void**) &d_sg, sizeof sg_h);
-        cudaMemcpy(d_sg, sg_h, sizeof sg_h, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMalloc((void**) &d_sg, sizeof sg_h));
+        BASALT_GPU_CHECK(cudaMemcpy(d_sg, sg_h, sizeof sg_h, cudaMemcpyHostToDevice));
         gdp_conv_prep_segs(d_proj, ld, d_w, R, s, d_abin, ABW, d_al, d_dt, d_sg, 2, GdpOff{}, nullptr);
         gdp_scan_segs(ABW, s, d_go, d_sg, 2, GdpOff{}, nullptr);
         for (int k = 0; k < 2; ++k) {
@@ -357,7 +358,7 @@ void test_gdp() {
         std::printf("gdp segments in one launch: %s\n", same ? "each the bits of its own window" : "DIFFER");
         expect(same, "gdp_conv_prep_segs / gdp_scan_segs");
         own.insert(own.end(), {(void*) d_sg, (void*) d_abin, (void*) d_go, (void*) d_go_ref});
-        for (void* p : own) cudaFree(p);
+        for (void* p : own) BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     gdp_prep(d_conv, d_ab, ABW, d_al, d_dt, R, s, nullptr);
     gdp_scan(d_conv, d_ab, ABW, d_S, d_S, R, s, d_out, nullptr);
@@ -375,7 +376,7 @@ void test_gdp() {
         for (size_t i = 0; i < S.size(); ++i) abs_err = std::max(abs_err, std::fabs(got[i] - S[i]));
         std::printf("gdp_commit vs FP64: max abs %.2e, max relative %.2e\n", abs_err, rel_err(got, S, 0));
         expect(rel_err(got, S, 1e-2) < 1e-3, "gdp_commit vs FP64");
-        cudaFree(committed);
+        BASALT_GPU_CHECK_QUIET(cudaFree(committed));
     }
     // row by row from the same state: the same bits
     float* d_S1 = dev(S0);
@@ -389,7 +390,7 @@ void test_gdp() {
     {   // the prompt scan: the inner products of gdp_gram and one reduction a row, the same recurrence (the sums associate differently)
         const int LW = ABW + H * s.rec_n();
         float* d_abw = zeros<float>((size_t) R * LW);
-        cudaMemcpy2D(d_abw, (size_t) LW * 4, d_ab, (size_t) ABW * 4, (size_t) ABW * 4, R, cudaMemcpyDeviceToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy2D(d_abw, (size_t) LW * 4, d_ab, (size_t) ABW * 4, (size_t) ABW * 4, R, cudaMemcpyDeviceToDevice));
         gdp_gram(d_conv, C, d_abw, LW, R, s, nullptr);
         float* d_S2 = dev(S0);
         float* d_o2 = zeros<float>(oref.size());
@@ -401,7 +402,7 @@ void test_gdp() {
         std::printf("gdp_scan vs FP64: output %.2e state %.2e; gdp_scan_prompt: output %.2e state %.2e\n", rel_err(out, oref, 1e-2),
                     rel_err(host(d_S, S.size()), S, 1e-2), rel_err(host(d_o2, oref.size()), oref, 1e-2),
                     rel_err(host(d_S2, S.size()), S, 1e-2));
-        cudaFree(d_abw), cudaFree(d_S2), cudaFree(d_o2);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_abw)), BASALT_GPU_CHECK_QUIET(cudaFree(d_S2)), BASALT_GPU_CHECK_QUIET(cudaFree(d_o2));
     }
 
     // the gated group norm
@@ -411,13 +412,13 @@ void test_gdp() {
     uint8_t *d_gq = zeros<uint8_t>(gq), *d_gqr = zeros<uint8_t>(gq);
     gdp_gate_norm(d_out, d_g, ld, d_gw, 1e-5f, R, s, d_y, d_gq, nullptr);
     cudaStream_t qs;
-    cudaStreamCreate(&qs);
+    BASALT_GPU_CHECK(cudaStreamCreate(&qs));
     basalt::kernels::native_quantize_q8_1(d_y, d_gqr, H * kGdpV, R, qs);
-    cudaStreamSynchronize(qs);
-    cudaStreamDestroy(qs);
+    BASALT_GPU_CHECK(cudaStreamSynchronize(qs));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(qs));
     expect(host(d_gq, gq) == host(d_gqr, gq), "gdp_gate_norm: q8_1 codes are native_quantize_q8_1's bits");
-    cudaFree(d_gq);
-    cudaFree(d_gqr);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_gq));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_gqr));
     std::vector<double> yref(oref.size());
     for (int r = 0; r < R; ++r)
         for (int h = 0; h < H; ++h) {
@@ -445,7 +446,7 @@ void test_gdp() {
     {
         const int LW = AB + full.heads * full.rec_n();
         float* b_abw = zeros<float>((size_t) RB * LW);
-        cudaMemcpy2D(b_abw, (size_t) LW * 4, b_ab, (size_t) AB * 4, (size_t) AB * 4, RB, cudaMemcpyDeviceToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy2D(b_abw, (size_t) LW * 4, b_ab, (size_t) AB * 4, (size_t) AB * 4, RB, cudaMemcpyDeviceToDevice));
         gdp_gram(b_conv, CB, b_abw, LW, RB, full, nullptr);
         const double gram = time_us([&] { gdp_gram(b_conv, CB, b_abw, LW, RB, full, nullptr); }, 5);
         const double scan = time_us([&] { gdp_scan_prompt(b_conv, CB, b_abw, LW, b_S, b_S, RB, full, b_o, nullptr); }, 5);
@@ -454,12 +455,12 @@ void test_gdp() {
         const double scan_bytes = 4. * (RB * (CB + records + full.out_cols()) + 2 * full.out_cols() * kGdpK);
         std::printf("bench gdp_gram 2048 rows x 24 heads: %.1f us, %.0f effective GB/s\n", gram, gram_bytes / (gram * 1000.));
         std::printf("bench gdp_scan_prompt 2048 rows x 24 heads: %.1f us, %.0f effective GB/s\n", scan, scan_bytes / (scan * 1000.));
-        cudaFree(b_abw);
+        BASALT_GPU_CHECK_QUIET(cudaFree(b_abw));
     }
     for (void* p : {(void*) d_proj, (void*) d_w, (void*) d_st0, (void*) d_ab, (void*) d_al, (void*) d_dt, (void*) d_conv,
                     (void*) d_S, (void*) d_out, (void*) d_S1, (void*) d_o1, (void*) d_g, (void*) d_gw, (void*) d_y,
                     (void*) b_conv, (void*) b_ab, (void*) b_al, (void*) b_dt, (void*) b_S, (void*) b_o})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // ---- 3. the sparse MQA ------------------------------------------------------------------------------------------------
@@ -597,7 +598,7 @@ void test_sdsa(KvFmt fmt) {
                 same_s = same_s && std::equal(one.begin(), one.end(), sc.begin() + (size_t) r * lds);
             }
             expect(same_s, "idx_scores row alone is bitwise the window");
-            cudaFree(d_one);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_one));
         }
         int32_t* d_isel = zeros<int32_t>((size_t) P * itop);
         idx_topk(d_sc, lds, d_pos, P, itop, P, d_isel, nullptr, nullptr);
@@ -633,8 +634,8 @@ void test_sdsa(KvFmt fmt) {
             const uint8_t* tab_h[64];
             for (int r = 0; r < R; ++r) tab_h[r] = c2.kv;
             const uint8_t** tab = nullptr;
-            cudaMalloc((void**) &tab, sizeof(void*) * (size_t) R);
-            cudaMemcpy(tab, tab_h, sizeof(void*) * (size_t) R, cudaMemcpyHostToDevice);
+            BASALT_GPU_CHECK(cudaMalloc((void**) &tab, sizeof(void*) * (size_t) R));
+            BASALT_GPU_CHECK(cudaMemcpy(tab, tab_h, sizeof(void*) * (size_t) R, cudaMemcpyHostToDevice));
             float* d_o6 = zeros<float>((size_t) R * heads * D);
             SdsaCache none = c2;
             none.kv = nullptr;
@@ -698,19 +699,19 @@ void test_sdsa(KvFmt fmt) {
                             time_us([&] { idx_topk(l_sc, LK, d_lp, LR, 2048, LK, l_sel, l_top, nullptr); }, 10),
                             time_us([&] { sdsa_attend(l_q, (int64_t) heads * D, d_lp, d_ls, LR, heads, 2048, scale, lc, LK, l_scr, l_o, nullptr); }, 10));
                 for (void* p : {(void*) d_lp, (void*) d_ls, (void*) l_qf, (void*) l_qw, (void*) l_sc, (void*) l_sel, (void*) l_q, (void*) l_o, l_scr, l_top})
-                    cudaFree(p);
+                    BASALT_GPU_CHECK_QUIET(cudaFree(p));
             }
-            cudaFree(lc.kv);
-            cudaFree(lc.idx);
+            BASALT_GPU_CHECK_QUIET(cudaFree(lc.kv));
+            BASALT_GPU_CHECK_QUIET(cudaFree(lc.idx));
         }
         for (void* p : {(void*) d_kw, (void*) d_kn, (void*) d_kb, (void*) d_iq, (void*) d_qf, (void*) d_qw, (void*) d_sc,
                         (void*) d_isel, (void*) bc.kv, (void*) bc.idx, (void*) d_bp, (void*) b_qf, (void*) b_qw,
                         (void*) b_sc, (void*) b_sel, (void*) b_q, (void*) b_o, b_scr})
-            cudaFree(p);
+            BASALT_GPU_CHECK_QUIET(cudaFree(p));
     }
     for (void* p : {(void*) c.kv, (void*) c.idx, (void*) d_kv, (void*) d_pos, (void*) d_q, (void*) d_qp, (void*) d_sel, scr,
                     (void*) d_o})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // The top-k of long rows over several blocks: the keys the reference takes, in position order, and the same keys as one block
@@ -737,7 +738,7 @@ void test_topk_split() {
         void* scr = zeros<uint8_t>(idx_topk_scratch_bytes(1, top_k, LK));
         idx_topk(d_s, 0, d_p1, 1, top_k, LK, d_a, scr, nullptr);
         idx_topk(d_s, 0, d_pw, wide, top_k, LK, d_b, nullptr, nullptr);
-        cudaDeviceSynchronize();
+        BASALT_GPU_CHECK(cudaDeviceSynchronize());
         const auto a = host(d_a, (size_t) top_k), b = host(d_b, (size_t) wide * top_k);
         std::vector<int> k((size_t) cs.n);
         std::iota(k.begin(), k.end(), 0);
@@ -825,7 +826,7 @@ void test_vision() {
     expect(herr < 8e-3, "v_swiglu");
     for (void* x : {(void*) d_qkv, (void*) d_q, (void*) d_k, (void*) d_v, (void*) d_s, (void*) d_p, (void*) d_x, (void*) d_u,
                     (void*) d_gu, (void*) d_h})
-        cudaFree(x);
+        BASALT_GPU_CHECK_QUIET(cudaFree(x));
 }
 
 
@@ -852,7 +853,7 @@ void test_head_screen() {
             }
         }
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     uint8_t* d_head = dev(head);
     const size_t sb = basalt::kernels::mx_screen_bytes(K, N), scr = basalt::kernels::mx_screen_scratch_bytes(N);
     uint8_t *d_screen = zeros<uint8_t>(sb), *d_scr = zeros<uint8_t>(scr);
@@ -874,7 +875,7 @@ void test_head_screen() {
         float* d_x = dev(x);
         basalt::kernels::native_quantize_q8_1(d_x, d_xq, K, 1, st);
         basalt::kernels::native_mxfp8_mmvq(d_head, d_xq, d_y, K, N, 1, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const auto y = host(d_y, N);
         int best = 0;
         for (int r = 1; r < N; ++r) if (y[r] > y[best]) best = r;
@@ -883,21 +884,21 @@ void test_head_screen() {
         std::vector<int> list(64);
         for (int& v : list) v = (int) (g() % N);
         const int cnt = 40;
-        cudaMemcpy(d_list, list.data(), 64 * 4, cudaMemcpyHostToDevice);
-        cudaMemcpy(d_cnt, &cnt, 4, cudaMemcpyHostToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(d_list, list.data(), 64 * 4, cudaMemcpyHostToDevice));
+        BASALT_GPU_CHECK(cudaMemcpy(d_cnt, &cnt, 4, cudaMemcpyHostToDevice));
         basalt::kernels::native_mxfp8_mmvq_rows(d_head, d_xq, K, d_list, d_cnt, 64, 1, d_ex, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const auto ex = host(d_ex, 64);
         for (int i = 0; i < cnt; ++i) rows_same &= std::memcmp(&ex[i], &y[list[i]], 4) == 0;
         basalt::kernels::mx_screen_top1(d_screen, d_head, d_xq, K, N, nullptr, d_scr, d_id, nullptr, d_lp, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const int id = host(d_id, 1)[0];
         const float lp = host(d_lp, 1)[0];
         ++trials;
         found += id == best;
         if (id == best) worst_lp = std::max(worst_lp, std::fabs(lp - (-std::log(sum))));
         if (t % 4) expect(id == best, "mx_screen_top1: a confident pick is the head's argmax");
-        cudaFree(d_x);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
     }
     std::printf("head screen: %d/%d picks the full head's, log prob within %.2e; listed rows %s\n", found, trials, worst_lp,
                 rows_same ? "the bits of the head" : "DIFFER");
@@ -909,10 +910,10 @@ void test_head_screen() {
         uint8_t *d_s2 = zeros<uint8_t>(sb), *d_s3 = zeros<uint8_t>(sb);
         basalt::kernels::mx_screen_pack(d_h2, K, N, d_s2, st);
         std::copy(head.begin() + row0 * rb, head.begin() + (row0 + n) * rb, h2.begin() + row0 * rb);
-        cudaMemcpyAsync(d_h2 + row0 * rb, d_head + row0 * rb, (size_t) (n * rb), cudaMemcpyDeviceToDevice, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_h2 + row0 * rb, d_head + row0 * rb, (size_t) (n * rb), cudaMemcpyDeviceToDevice, st));
         basalt::kernels::mx_screen_pack_rows(d_h2, K, N, row0, n, d_s2, st);
         basalt::kernels::mx_screen_pack(d_h2, K, N, d_s3, st);
-        cudaStreamSynchronize(st);
+        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
         const auto a = host(d_s2, sb), b = host(d_s3, sb);
         const bool same = std::memcmp(a.data(), b.data(), sb) == 0;
         std::printf("head screen: rows repacked in place %s\n", same ? "the whole pack's bytes" : "DIFFER");
@@ -921,8 +922,8 @@ void test_head_screen() {
     }
     for (void* p : {(void*) d_head, (void*) d_screen, (void*) d_scr, (void*) d_y, (void*) d_xq, (void*) d_id, (void*) d_lp,
                     (void*) d_list, (void*) d_cnt, (void*) d_ex})
-        cudaFree(p);
-    cudaStreamDestroy(st);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
 }
 
 

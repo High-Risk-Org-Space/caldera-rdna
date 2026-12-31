@@ -5,6 +5,7 @@
 // slot max (llama.cpp soft_max), then weights the keys by exp(score - max) / sum(exp). The pool's result depends only
 // on its own slots, so a window of pools is fully parallel.
 #include "models/glm5next/kernels/kpool.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -87,12 +88,12 @@ void kpool_stage(const float* key, const float* gate, float* pend, size_t pend_r
     if (n_new > 0) {
         const long long total = (long long) n_new * kpool * head_dim;
         kpool_stage_kernel<<<(unsigned) ((total + block - 1) / block), block, 0, stream>>>(
-            key, gate, pend, pend_rows, stage_k, stage_g, first, pos, n_new, kpool, head_dim);
+            key, gate, pend, pend_rows, stage_k, stage_g, first, pos, n_new, kpool, head_dim); BASALT_GPU_CHECK_LAUNCH();
     }
     if (kpool > 1) {
         const int total = (kpool - 1) * head_dim;
         kpool_pend_kernel<<<(total + block - 1) / block, block, 0, stream>>>(key, gate, pend, pend_rows, pos, T, kpool,
-                                                                            head_dim);
+                                                                            head_dim); BASALT_GPU_CHECK_LAUNCH();
     }
 }
 
@@ -102,7 +103,7 @@ void kpool_compress(const float* key, const float* gate, const float* ape, float
     const int total = n_pools * head_dim;
     const int block = 256;
     kpool_compress_kernel<<<(total + block - 1) / block, block, 0, stream>>>(key, gate, ape, out, n_pools, kpool,
-                                                                              head_dim);
+                                                                              head_dim); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

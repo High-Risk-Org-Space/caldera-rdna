@@ -4,6 +4,7 @@
 #pragma once
 
 #include "kernel_test.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -117,8 +118,8 @@ inline void run_decode_grouped_bench() {
         if (cudaEventSynchronize(e1) != cudaSuccess) throw std::runtime_error("cudaEventSynchronize failed");
         float ms = 0.f;
         if (cudaEventElapsedTime(&ms, e0, e1) != cudaSuccess) throw std::runtime_error("cudaEventElapsedTime failed");
-        cudaEventDestroy(e0);
-        cudaEventDestroy(e1);
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+        BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
         return (double) ms * 1000.0 / iters;
     };
 
@@ -156,8 +157,8 @@ inline void run_decode_grouped_bench() {
                     M, groups, pairs, us, bw, 100.0 * bw / 448.0, total_bytes, weight_bytes, act_bytes, M);
     }
 
-    for (void* p : trash) cudaFree(p);
-    cudaStreamDestroy(st);
+    for (void* p : trash) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     ck("decode grouped bench");
 }
 

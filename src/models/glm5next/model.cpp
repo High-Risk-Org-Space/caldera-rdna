@@ -1,6 +1,7 @@
 // src/models/glm5next/model.cpp - loads a glm5-next pack onto the GPU, then sizes the caches and one session from
 // the pack geometry (§5.1).
 #include "basalt/models/vram_reserve.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/artifact/gguf_reader.hpp"   // ggml_type_name, for the expert types a pack carries
@@ -48,9 +49,9 @@ GlmModel::~GlmModel() {
     tier_.reset();
     draft_tier_.reset();
     for (auto& [name, t] : dev_)
-        if (t.ptr) cudaFree(t.ptr);
-    if (h_rows_) cudaFreeHost(h_rows_);
-    if (h_act_) cudaFreeHost(h_act_);
+        if (t.ptr) BASALT_GPU_CHECK_QUIET(cudaFree(t.ptr));
+    if (h_rows_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows_));
+    if (h_act_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_act_));
     if (read_fd_ >= 0) platform::close_fd(read_fd_);
 }
 
@@ -388,7 +389,7 @@ bool GlmModel::ensure_tier(core::LoadPlan& reads, std::string& err) {
     // experts wrote, and one launch over both is what keeps the pool off the token path.
     if (cudaHostGetDevicePointer(reinterpret_cast<void**>(&h_rows_dev_), h_rows_, 0) != cudaSuccess) {
         err = "cannot map the pinned expert rows for the card";
-        cudaFreeHost(h_rows_);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows_));
         h_rows_ = nullptr;
         return false;
     }

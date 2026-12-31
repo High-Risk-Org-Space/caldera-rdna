@@ -5,6 +5,7 @@
 // warp-reduces each head's dot before the relu-weighted sum over heads. fp32 pooled keys, no rotary (the architecture
 // is nope), and no candidate levels - every visible pool is scored.
 #include "models/glm5next/kernels/idx_score.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/mqa_chunk.cuh"
 
@@ -107,7 +108,7 @@ void idx_score(const float* iq, const float* w, const float* pooled, const int32
     const size_t smem = (size_t) (n_head * head_dim + n_head + kWarps * 32) * sizeof(float);
     const dim3 grid(n_tokens, gy);
     idx_score_kernel<<<grid, kThreads, smem, stream>>>(iq, w, pooled, pos, scores, n_pool, n_head, head_dim, pool,
-                                                       w_scale);
+                                                       w_scale); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

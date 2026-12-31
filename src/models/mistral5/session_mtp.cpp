@@ -1,6 +1,7 @@
 // src/models/mistral5/session_mtp.cpp - the MTP block: its caches over the conversation's rows (each position's entry
 // reads the next token's embedding and the model's final state there) and its chain of drafts after an anchor.
 #include "models/mistral5/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/mx_screen.hpp"
@@ -110,7 +111,7 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         const int i = at[r];
         for (int j = 0; j < kMaxDrafts; ++j) b.dr.io_h[(size_t) j * S + r] = (int32_t) (pos[i] - 1 + j);
         b.dr.io_h[(size_t) kMaxDrafts * S + r] = anchors[i];
-        cudaMemcpyAsync(b.dr.hin + r * (size_t) g_.n_embd, on[r]->h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(b.dr.hin + r * (size_t) g_.n_embd, on[r]->h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_));
         const int64_t sg_keys = on[r]->keys_of(pos[i] + most - 2);
         most_keys = std::max(most_keys, sg_keys);
         segs_.push_back({on[r], (int) r, 1, pos[i], sg_keys});
@@ -123,11 +124,11 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         for (Session* s : on) s->ds_.pending = 0;
         return model::Result{model::Status::Error, "mistral5: the drafter: " + e};
     };
-    cudaMemcpyAsync(b.dr.io, b.dr.io_h, (size_t) (kMaxDrafts + 1) * S * 4, cudaMemcpyHostToDevice, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(b.dr.io, b.dr.io_h, (size_t) (kMaxDrafts + 1) * S * 4, cudaMemcpyHostToDevice, stream_));
     const int slot = (int) (b.stage_n++ % kStage);   // the MTP caches' row table, staged as a window's
     core::window_sync::host_sync(b.stage_ev[slot]);
     stage_row_kv(slot, true);
-    cudaEventRecord(b.stage_ev[slot], stream_);
+    BASALT_GPU_CHECK(cudaEventRecord(b.stage_ev[slot], stream_));
     if (!m_.experts()->begin_window(stream_, err)) return fail(err);
     try {
         const bk::PdlScope pdl(true, true);
@@ -138,11 +139,11 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
     segs_.clear();
     for (int r = 0; r < rows; ++r) {   // each slot's picks and their log probabilities, read by its draft_end
         Drafts& d = on[(size_t) r]->ds_;
-        cudaMemcpy2DAsync(d.io_h + kMaxDrafts + 1, 4, b.dr.io + (size_t) (kMaxDrafts + 1) * S + r, (size_t) S * 4, 4,
-                          (size_t) d.pending, cudaMemcpyDeviceToHost, stream_);
-        cudaMemcpy2DAsync(d.lp_h, bk::kLogprobStride * 4, b.dr.lp + (size_t) r * (m_.draft_map() ? 1 : bk::kLogprobStride),
+        BASALT_GPU_CHECK(cudaMemcpy2DAsync(d.io_h + kMaxDrafts + 1, 4, b.dr.io + (size_t) (kMaxDrafts + 1) * S + r, (size_t) S * 4, 4,
+                          (size_t) d.pending, cudaMemcpyDeviceToHost, stream_));
+        BASALT_GPU_CHECK(cudaMemcpy2DAsync(d.lp_h, bk::kLogprobStride * 4, b.dr.lp + (size_t) r * (m_.draft_map() ? 1 : bk::kLogprobStride),
                           (size_t) S * bk::kLogprobStride * 4, bk::kLogprobStride * 4, (size_t) d.pending, cudaMemcpyDeviceToHost,
-                          stream_);
+                          stream_));
     }
     return {};
 }
@@ -164,18 +165,18 @@ void Session::draft_chain(int n, int64_t keys) {
         bk::rms_norm_rows(ds_.x, mt.moe.norm, 1, E, eps, w.xr, stream_);
         // the routed experts read the block's input before its mixer: they run on the side stream beside the attention and
         // the shared expert (as a window's blocks)
-        cudaEventRecord(fork_ev_, stream_);
-        cudaStreamWaitEvent(side_, fork_ev_, 0);
+        BASALT_GPU_CHECK(cudaEventRecord(fork_ev_, stream_));
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(side_, fork_ev_, 0));
         std::swap(stream_, side_);
         moe_start(w, mt.moe, w.xr, 1, false);   // the experts on the card: no wait on the host's
         std::swap(stream_, side_);
-        cudaEventRecord(join_ev_, side_);
+        BASALT_GPU_CHECK(cudaEventRecord(join_ev_, side_));
         bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);
         sdsa(w, mt.sdsa, mtp_cache_, w.xa, 1, pos, keys, w.upd);
         add(ds_.x, w.upd, ds_.res, E, stream_);
         bk::rms_norm_rows(ds_.res, mt.ffn_norm, 1, E, eps, w.xf, stream_);
         shared_expert(w, mt.moe, w.xf, 1, w.upd);
-        cudaStreamWaitEvent(stream_, join_ev_, 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, join_ev_, 0));
         moe_finish(w, mt.moe, 1, false, w.routed);
         add(w.routed, w.upd, w.upd, E, stream_);
         add(w.upd, ds_.res, w.upd, E, stream_);
@@ -210,8 +211,8 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     for (int j = 0; j < kMaxDrafts; ++j) ds_.io_h[j] = (int32_t) (pos - 1 + j);
     ds_.io_h[kMaxDrafts] = anchor;
     m_.draft_ctx(nullptr, 0, anchor, stream_);
-    cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_);
-    cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_));
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     const int64_t keys = keys_of(pos + n - 2);
     const uint64_t key = ((uint64_t) keys << 8) | (uint64_t) n;
@@ -232,8 +233,8 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("mistral5: the drafter: ") + e.what()};
     }
-    cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
-    cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_));
+    BASALT_GPU_CHECK(cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_));
     ds_.pending = n;
     return {};
 }

@@ -1,6 +1,7 @@
 // src/models/museglimmer/split_forward.cpp - a split's run over the cards (split_run.hpp): the later cards' scratch and the
 // hand-off, a window's graphs (one a card), a prompt chunk's or a picture's rows card by card.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/prefill/fp4_dense.hpp"
@@ -16,10 +17,10 @@ SplitShared::~SplitShared() {
     for (Card& c : cards) {
         const core::OnDevice on(c.dev);
         c.sh.reset();
-        if (c.done) cudaEventDestroy(c.done);
-        if (c.stream) cudaStreamDestroy(c.stream);
+        if (c.done) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(c.done));
+        if (c.stream) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(c.stream));
     }
-    for (void* p : host) cudaFreeHost(p);
+    for (void* p : host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(p));
 }
 
 bool SplitShared::sync() const {
@@ -189,7 +190,7 @@ bool Session::split_window(int rows, int head, int64_t full_keys, float* logits,
     for (int c = 1; c < n; ++c) {   // the rows' tokens and positions, as the main card staged them
         SplitShared::Card& cd = sp.cards[(size_t) c];
         const core::OnDevice on(cd.dev);
-        cudaMemcpyAsync(cd.sh->io, staged_h_, (size_t) 2 * x_->R * 4, cudaMemcpyHostToDevice, cd.stream);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(cd.sh->io, staged_h_, (size_t) 2 * x_->R * 4, cudaMemcpyHostToDevice, cd.stream));
     }
     std::vector<core::CapturedGraph>* gs = nullptr;
     std::vector<uint64_t> key;
@@ -234,19 +235,19 @@ void Session::split_prompt(const int32_t* tokens, const float* pic, int n, int64
         SplitShared::Card& cd = sp.cards[(size_t) c];
         {
             const core::OnDevice on(before.dev);
-            cudaEventRecord(before.done, prev_st);
+            BASALT_GPU_CHECK(cudaEventRecord(before.done, prev_st));
         }
         const core::OnDevice on(cd.dev);
         PromptPath& p = cd.sh->prompt;
         p.taps_to(&sh_->prompt, stream_);
-        cudaStreamWaitEvent(cd.stream, before.done, 0);
+        BASALT_GPU_CHECK(cudaStreamWaitEvent(cd.stream, before.done, 0));
         const int32_t* pos = p.positions(n, pos0, cd.stream);
-        cudaMemcpyPeerAsync(p.x_rows(), cd.dev, prev->x_rows(), before.dev, (size_t) n * E * 4, cd.stream);
+        BASALT_GPU_CHECK(cudaMemcpyPeerAsync(p.x_rows(), cd.dev, prev->x_rows(), before.dev, (size_t) n * E * 4, cd.stream));
         if (m_.layer(m_.cut().begin(c)).stq_qgkv.blob) {
-            cudaMemcpyPeerAsync(p.xn_rows(), cd.dev, prev->xn_rows(), before.dev, (size_t) n * E * 4, cd.stream);
+            BASALT_GPU_CHECK(cudaMemcpyPeerAsync(p.xn_rows(), cd.dev, prev->xn_rows(), before.dev, (size_t) n * E * 4, cd.stream));
         } else {
-            cudaMemcpyPeerAsync(p.a4_rows(), cd.dev, prev->a4_rows(), before.dev, basalt::prefill::fp4_dense::act_bytes(n, E), cd.stream);
-            cudaMemcpyPeerAsync(p.gs_rows(), cd.dev, prev->gs_rows(), before.dev, (size_t) n * 4, cd.stream);
+            BASALT_GPU_CHECK(cudaMemcpyPeerAsync(p.a4_rows(), cd.dev, prev->a4_rows(), before.dev, basalt::prefill::fp4_dense::act_bytes(n, E), cd.stream));
+            BASALT_GPU_CHECK(cudaMemcpyPeerAsync(p.gs_rows(), cd.dev, prev->gs_rows(), before.dev, (size_t) n * 4, cd.stream));
         }
         p.forward(m_.cut().begin(c), m_.cut().end(c), n, pos0, pos, caches_, cd.stream, false);
         prev = &p;
@@ -255,9 +256,9 @@ void Session::split_prompt(const int32_t* tokens, const float* pic, int n, int64
     const SplitShared::Card& last = sp.cards.back();
     {
         const core::OnDevice on(last.dev);
-        cudaEventRecord(last.done, prev_st);
+        BASALT_GPU_CHECK(cudaEventRecord(last.done, prev_st));
     }
-    cudaStreamWaitEvent(stream_, last.done, 0);
+    BASALT_GPU_CHECK(cudaStreamWaitEvent(stream_, last.done, 0));
 }
 
 }  // namespace basalt::models::museglimmer

@@ -2,6 +2,7 @@
 // indexer's scores and top-k, and the attention over the chosen keys. A row's work is split by its own key count only, so
 // its bits do not depend on the rows beside it.
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "sdsa_attend.cuh"
 #include "sdsa_topk.cuh"
@@ -718,15 +719,15 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
     switch (c.fmt) {
         case KvFmt::Fp8:
             attend_rows_kernel<KvFmt::Fp8><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                        c.kv, cs, out, 0);
+                                                                        c.kv, cs, out, 0); BASALT_GPU_CHECK_LAUNCH();
             break;
         case KvFmt::Int8:
             attend_rows_kernel<KvFmt::Int8><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                         c.kv, cs, out, 0);
+                                                                         c.kv, cs, out, 0); BASALT_GPU_CHECK_LAUNCH();
             break;
         case KvFmt::Bf16:
             attend_rows_kernel<KvFmt::Bf16><<<grid, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads, top_k, scale,
-                                                                         c.kv, cs, out, 0);
+                                                                         c.kv, cs, out, 0); BASALT_GPU_CHECK_LAUNCH();
             break;
     }
     check("sdsa_attend_rows");

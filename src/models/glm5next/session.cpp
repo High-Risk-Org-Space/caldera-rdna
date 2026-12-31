@@ -4,6 +4,7 @@
 // The session owns the caches and the logits; the per-window scratch belongs to the forward pass it builds on first
 // use, so a pack the pass cannot run still loads and says so when a request arrives.
 #include "models/glm5next/kernels/cell_expand.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/glm5next/kernels/mla_sparse.hpp"
 #include "models/glm5next/session.hpp"
 
@@ -55,12 +56,12 @@ GlmSession::GlmSession(GlmModel& model, const CacheDims& dims, uint64_t context,
 
 GlmSession::~GlmSession() {
     forward_.reset();   // the pass queues on this session's stream, so it goes before the stream does
-    if (logits_) cudaFree(logits_);
-    if (pick_) cudaFree(pick_);
-    if (d_bias_) cudaFree(d_bias_);
-    if (d_resample_bias_) cudaFree(d_resample_bias_);
-    if (d_mask_) cudaFree(d_mask_);
-    if (stream_) cudaStreamDestroy(stream_);
+    if (logits_) BASALT_GPU_CHECK_QUIET(cudaFree(logits_));
+    if (pick_) BASALT_GPU_CHECK_QUIET(cudaFree(pick_));
+    if (d_bias_) BASALT_GPU_CHECK_QUIET(cudaFree(d_bias_));
+    if (d_resample_bias_) BASALT_GPU_CHECK_QUIET(cudaFree(d_resample_bias_));
+    if (d_mask_) BASALT_GPU_CHECK_QUIET(cudaFree(d_mask_));
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
     caches_.free();
 }
 

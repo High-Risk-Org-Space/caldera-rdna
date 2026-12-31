@@ -8,6 +8,7 @@
 // ldmatrix) follows FlashAttention-2 as llama.cpp's fattn-mma-f16 lays it out (MIT). The softmax is online, in fp32,
 // base 2 (the hardware's ex2); a row's output is multiplied by sigmoid of its gate as it is stored.
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
 #include "kv_fp4.cuh"
 
@@ -490,8 +491,8 @@ __global__ void __launch_bounds__(kHipThreads, 2) attn_prompt_hip_kernel(const P
 
 int shape_hip(PromptArgsHip& a, int rows, int G) {
     int dev = 0, sms = 1;
-    (void) cudaGetDevice(&dev);
-    (void) cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK_QUIET(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK_QUIET(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     const int n_kv = a.sh.n_kv, per = 16 * kHipWarps / G, full = n_kv * ((rows + per - 1) / per);
     const int big = full / sms * sms / n_kv * n_kv;
     const int covered = std::min(rows, big / n_kv * per);
@@ -513,7 +514,7 @@ void launch_hip(PromptArgsHip a, int rows, int G, cudaStream_t st) {
     a.cells = (int) std::min<int64_t>(kv.cap, a.pos0 + rows);
     const dim3 grid((unsigned) shape_hip(a, rows, G));
     const auto kernel = attn_prompt_hip_kernel<KF>;
-    (void) cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kHipSmemBytes);
+    BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kHipSmemBytes));
     bk::launch_pdl(kernel, grid, dim3(kHipThreads), kHipSmemBytes, st, a, rows);
 }
 #else
@@ -961,8 +962,8 @@ MapArg encode(CUtensorMapDataType type, int rank, const void* base, const cuuint
 // its scheduler runs faster than two sharing one).  Every row's arithmetic is the same in any block.
 int shape(PromptArgs& a, int rows, int G) {
     int dev = 0, sms = 1;   // the card it runs on (a split's cards differ)
-    cudaGetDevice(&dev);
-    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+    BASALT_GPU_CHECK(cudaGetDevice(&dev));
+    BASALT_GPU_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     const int n_kv = a.sh.n_kv, per = 16 * kConsumers / G, full = n_kv * ((rows + per - 1) / per);
     const int big = full / sms * sms / n_kv * n_kv;   // whole waves, whole kv heads
     const int covered = std::min(rows, big / n_kv * per);
@@ -1015,7 +1016,7 @@ void launch(PromptArgs a, int rows, int G, cudaStream_t st) {
 #endif
     const dim3 grid((unsigned) shape(a, rows, G));
     const auto kernel = attn_prompt_kernel<KF, kKeys, kStages, kRawStages>;
-    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::smem());
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::smem()));
     bk::launch_pdl(kernel, grid, dim3(C::kThreads), C::smem(), st, a, rows);
 }
 #endif

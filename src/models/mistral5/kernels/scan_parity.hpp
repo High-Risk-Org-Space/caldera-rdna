@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/models/mistral5/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 #include "kernel_test.hpp"
 
 namespace basalt::models::mistral5::kernel_test {
@@ -26,7 +27,7 @@ inline bool test_scan_bits() {
         float* ab = data((size_t) R * lab, 1.f);
         float* state = data(count, 0.0625f);
         float* split = zeros<float>(count);
-        cudaMemcpy(split, state, count * sizeof(float), cudaMemcpyDeviceToDevice);
+        BASALT_GPU_CHECK(cudaMemcpy(split, state, count * sizeof(float), cudaMemcpyDeviceToDevice));
         float* out = zeros<float>((size_t) R * cols);
         gdp_gram(conv, g.conv_cols(), ab, lab, R, g, nullptr);
         gdp_scan_prompt(conv, g.conv_cols(), ab, lab, state, state, R, g, out, nullptr);
@@ -40,8 +41,8 @@ inline bool test_scan_bits() {
         gdp_scan_prompt(conv + cut * g.conv_cols(), g.conv_cols(), ab + cut * lab, lab, split, split, R - cut, g,
                         out + cut * cols, nullptr);
         ok &= host(out, y.size()) == y && host(split, count) == s;
-        cudaFree(split);
-        cudaFree(conv), cudaFree(ab), cudaFree(state), cudaFree(out);
+        BASALT_GPU_CHECK_QUIET(cudaFree(split));
+        BASALT_GPU_CHECK_QUIET(cudaFree(conv)), BASALT_GPU_CHECK_QUIET(cudaFree(ab)), BASALT_GPU_CHECK_QUIET(cudaFree(state)), BASALT_GPU_CHECK_QUIET(cudaFree(out));
     }
     return ok;
 }

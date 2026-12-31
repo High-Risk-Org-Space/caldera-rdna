@@ -1,5 +1,6 @@
 // src/models/llama_qwen3/adapter.cpp - generic dense GQA transformer adapter (Llama-3, Qwen3, Qwen2.5, Mistral, Phi-4).
 #include "models/llama_qwen3/adapter.hpp"
+#include "basalt/gpu/check.hpp"
 #include "models/llama_qwen3/meta.hpp"
 
 #include "basalt/core/gpu_mem_info.hpp"
@@ -64,12 +65,12 @@ class Loaded final : public model::LoadedModel {
         model_.reset();
         for (auto& [dev, b] : blocks_) {
             const core::OnDevice on(dev);
-            cudaFree(b.base);
+            BASALT_GPU_CHECK_QUIET(cudaFree(b.base));
         }
-        if (embd_) cudaFreeHost(embd_);
+        if (embd_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_));
         if (embd_dev_) {
             const core::OnDevice on(embd_dev_id_);
-            cudaFree(embd_dev_);
+            BASALT_GPU_CHECK_QUIET(cudaFree(embd_dev_));
         }
     }
 
@@ -149,7 +150,7 @@ class Loaded final : public model::LoadedModel {
         {
             int main_dev = 0;
             if (!req.gpus.cards.empty()) main_dev = req.gpus.cards[0].device;
-            else (void) cudaGetDevice(&main_dev);
+            else BASALT_GPU_CHECK_QUIET(cudaGetDevice(&main_dev));
             const core::OnDevice on(main_dev);
             auto alloc_embd = [&](uint64_t b) -> void* {
                 void* p = nullptr;
@@ -261,7 +262,7 @@ class Loaded final : public model::LoadedModel {
         for (const TensorInfo& t : gg.tensors())
             if (on_card(t.name, lo, hi)) bytes += weight_bytes(t);
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         Block& b = blocks_[dev];
         if (cudaMalloc((void**) &b.base, bytes) != cudaSuccess) {
             (void) cudaGetLastError();
@@ -276,7 +277,7 @@ class Loaded final : public model::LoadedModel {
 
     void* take(uint64_t bytes, const std::string& name, std::string& err) {
         int dev = 0;
-        cudaGetDevice(&dev);
+        BASALT_GPU_CHECK(cudaGetDevice(&dev));
         const auto it = blocks_.find(dev);
         const uint64_t need_b = (bytes + 255) & ~(uint64_t) 255;
         if (it == blocks_.end() || it->second.used + need_b > it->second.size) {
@@ -296,7 +297,7 @@ class Loaded final : public model::LoadedModel {
         it.off = gg.data_start() + t.offset;
         it.bytes = tensor_payload_bytes(t);
         it.dev = d;
-        cudaGetDevice(&it.device);
+        BASALT_GPU_CHECK(cudaGetDevice(&it.device));
         plan_.add(it);
         return d;
     }

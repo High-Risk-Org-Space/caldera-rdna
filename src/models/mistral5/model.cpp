@@ -2,6 +2,7 @@
 // memory, the context sized from what they leave, then the routed experts to core::ExpertTier, which keeps on the card as
 // many as the rest of it holds and the others in RAM.
 #include "models/mistral5/model.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -65,19 +66,19 @@ uint64_t mx8_bytes(int64_t rows, int64_t K) { return (uint64_t) rows * (uint64_t
 Mistral5Model::Mistral5Model() = default;
 
 Mistral5Model::~Mistral5Model() {
-    if (stream_) cudaStreamSynchronize(stream_);
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
     batch_.reset();
     prompt_.reset();
     for (cudaEvent_t e : {fork_ev_, join_ev_})
-        if (e) cudaEventDestroy(e);
-    if (side_) cudaStreamDestroy(side_);
-    if (stream_) cudaStreamDestroy(stream_);
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (side_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(side_));
+    if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
-    if (tier_rows_) cudaFreeHost(tier_rows_);
-    if (dctx_host_) cudaFreeHost(dctx_host_);
-    for (void* p : dev_) cudaFree(p);
-    if (embd_host_) cudaFreeHost(embd_host_);
+    if (tier_rows_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(tier_rows_));
+    if (dctx_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(dctx_host_));
+    for (void* p : dev_) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    if (embd_host_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(embd_host_));
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
@@ -148,10 +149,10 @@ void Mistral5Model::draft_ctx(const int32_t* prompt, int64_t n, int32_t pick, vo
     // the rows first, then the map: a draft read in between scores a token's row as its old token, some token's own row
     // staged in page-locked memory at the rows' own offset, so the copy never holds the host back
     std::copy(ids.begin(), ids.end(), dctx_host_ + (at - dbase_));
-    cudaMemcpyAsync(dctx_ids_ + (at - dbase_), dctx_host_ + (at - dbase_), (size_t) k * 4, cudaMemcpyHostToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dctx_ids_ + (at - dbase_), dctx_host_ + (at - dbase_), (size_t) k * 4, cudaMemcpyHostToDevice, s));
     kernels::gather_rows(head_.w, rb, dctx_ids_ + (at - dbase_), k, const_cast<uint8_t*>(dhead_.w) + at * rb, s);
     basalt::kernels::mx_screen_pack_rows(dhead_.w, (int) head_.K, dhead_.rows, at, k, head_screen_, s);
-    cudaMemcpyAsync(dmap_ + at, dctx_ids_ + (at - dbase_), (size_t) k * 4, cudaMemcpyDeviceToDevice, s);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(dmap_ + at, dctx_ids_ + (at - dbase_), (size_t) k * 4, cudaMemcpyDeviceToDevice, s));
 }
 
 void* Mistral5Model::device_buf(uint64_t bytes) {
@@ -276,7 +277,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // the MTP block's experts are the pack's last layer: without the drafter nothing reads them, so the tier leaves them out
     // (idea from #3131 by Amekn)
     if (pack_.geo.mtp_layers == 0 || req.spec < 2) pack_.experts.resize((size_t) pack_.geo.n_moe);
-    cudaGetDevice(&device_);
+    BASALT_GPU_CHECK(cudaGetDevice(&device_));
     kv_ = req.kv == "int8" ? KvFmt::Int8 : KvFmt::Fp8;
     const Geometry& g = pack_.geo;
     auto fail = [&](const std::string& e) { return model::Result{model::Status::Error, "mistral5: " + e}; };

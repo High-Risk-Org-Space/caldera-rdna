@@ -1,6 +1,7 @@
 // src/models/museglimmer/session_forward.cpp - a Muse Glimmer session's forward: a call's staging, the window's graph, the
 // layers' body and the draw.
 #include "models/museglimmer/session_internal.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/device_take.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -29,8 +30,8 @@ int64_t Session::stage(const int32_t* tokens, int rows, int64_t pos0, const int3
         io[R + i] = positions ? positions[i] : (int32_t) (pos0 + i);
         last = std::max<int64_t>(last, io[R + i]);
     }
-    cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_);
-    cudaEventRecord(stage_ev_[slot], stream_);
+    BASALT_GPU_CHECK(cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_));
+    BASALT_GPU_CHECK(cudaEventRecord(stage_ev_[slot], stream_));
     staged_h_ = io;
     return full_keys_of(last);
 }
@@ -39,7 +40,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, s
                       bool tree) {
     const int64_t keys = stage(tokens, rows, pos0, positions);
     if (tree)
-        cudaMemcpyAsync(x_->tree, tree_h_, (size_t) kRows * (kTreeSlots + 1) * 4, cudaMemcpyHostToDevice, stream_);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(x_->tree, tree_h_, (size_t) kRows * (kTreeSlots + 1) * 4, cudaMemcpyHostToDevice, stream_));
     const uint64_t key = ((uint64_t) tree << 62) | ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows;
     if (m_.cut().split()) return split_window(rows, head, keys, logits_, key, err) && check(err);
     auto it = graphs_.find(key);
@@ -233,7 +234,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
             }
             d_hist_len_ = n;
         }
-        cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice, st);
+        BASALT_GPU_CHECK(cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice, st));
     }
     sampling_ = sp;
     sp.row_offsets = offsets;

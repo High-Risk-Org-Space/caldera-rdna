@@ -4,6 +4,7 @@
 // K-block partition, mma.m16n8k16 order, FP16 block accumulation, FP32 fold order, and warp reduction order as
 // stq_dense.cu (T = 1..8), guaranteeing 32-bit row identity across T = 1..64.
 #include "stq_dense_internal.cuh"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/pdl.hpp"
 
@@ -304,7 +305,7 @@ void launch_ws_grid(Kernel kernel, dim3 grd, dim3 blk, int blk_per_sm, cudaStrea
     const unsigned wave = (unsigned) current_device_sm_count() * (unsigned) blk_per_sm;
     if (grd.x * grd.y < wave) {
         (void) bk::pdl_consume_plain();
-        kernel<<<grd, blk, 0, st>>>(a);
+        kernel<<<grd, blk, 0, st>>>(a); BASALT_GPU_CHECK_LAUNCH();
     } else {
         bk::launch_pdl(kernel, grd, blk, 0, st, a);
     }

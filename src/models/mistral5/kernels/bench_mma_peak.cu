@@ -1,6 +1,7 @@
 // src/models/mistral5/kernels/bench_mma_peak.cu - register-resident throughput probe of the block-scaled W4A8 MMA
 // (mma.sync.aligned.kind::mxf8f6f4.block_scale.scale_vec::1X.m16n8k32 ... e4m3.e2m1 ... ue8m0).
 #include "bench_mma_peak.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 #if defined(__HIPCC__)
@@ -69,10 +70,10 @@ void run_mma_peak_bench() {
         throw std::runtime_error("cudaEventCreate failed");
     for (int per_sm : {1, 2, 4, 8}) {
         const int blocks = prop.multiProcessorCount * per_sm;
-        for (int i = 0; i < 3; ++i) mma_peak_kernel<<<blocks, kThreads>>>(d_out, iters);
+        for (int i = 0; i < 3; ++i) mma_peak_kernel<<<blocks, kThreads>>>(d_out, iters); BASALT_GPU_CHECK_LAUNCH();
         if (cudaDeviceSynchronize() != cudaSuccess) throw std::runtime_error("mma peak warmup failed");
         if (cudaEventRecord(e0) != cudaSuccess) throw std::runtime_error("cudaEventRecord failed");
-        for (int i = 0; i < reps; ++i) mma_peak_kernel<<<blocks, kThreads>>>(d_out, iters);
+        for (int i = 0; i < reps; ++i) mma_peak_kernel<<<blocks, kThreads>>>(d_out, iters); BASALT_GPU_CHECK_LAUNCH();
         if (cudaEventRecord(e1) != cudaSuccess) throw std::runtime_error("cudaEventRecord failed");
         if (cudaEventSynchronize(e1) != cudaSuccess) throw std::runtime_error("mma peak synchronize failed");
         float ms = 0.f;
@@ -83,9 +84,9 @@ void run_mma_peak_bench() {
                     "%d warps, %d chains, %.2f G-mma)\n",
                     per_sm, tflops, (double) ms, prop.multiProcessorCount, blocks, kWarps, kChains, mma_ops / 1e9);
     }
-    cudaEventDestroy(e0);
-    cudaEventDestroy(e1);
-    cudaFree(d_out);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e1));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_out));
 }
 
 }  // namespace basalt::models::mistral5::mma_peak_detail

@@ -1,5 +1,6 @@
 // src/models/glm5next/cache_buf.cpp - allocating and addressing the three caches.
 #include "models/glm5next/cache_buf.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/log.hpp"
 
@@ -54,8 +55,8 @@ bool GlmCaches::alloc(const CacheDims& d, uint64_t context, int n_seq, std::stri
     bytes_ = (uint64_t)(f_state + f_conv + f_latent + f_dlat + f_pooled + f_pend) * sizeof(float);
 
     // a fresh sequence: the recurrent state and conv history start empty
-    cudaMemset(state_, 0, f_state * sizeof(float));
-    if (conv_stride_) cudaMemset(conv_, 0, f_conv * sizeof(float));
+    BASALT_GPU_CHECK(cudaMemset(state_, 0, f_state * sizeof(float)));
+    if (conv_stride_) BASALT_GPU_CHECK(cudaMemset(conv_, 0, f_conv * sizeof(float)));
     return true;
 
 fail:
@@ -64,12 +65,12 @@ fail:
 }
 
 void GlmCaches::free() {
-    cudaFree(state_);
-    cudaFree(conv_);
-    cudaFree(latent_);
-    cudaFree(dlat_);
-    cudaFree(pooled_);
-    cudaFree(pend_);
+    BASALT_GPU_CHECK_QUIET(cudaFree(state_));
+    BASALT_GPU_CHECK_QUIET(cudaFree(conv_));
+    BASALT_GPU_CHECK_QUIET(cudaFree(latent_));
+    BASALT_GPU_CHECK_QUIET(cudaFree(dlat_));
+    BASALT_GPU_CHECK_QUIET(cudaFree(pooled_));
+    BASALT_GPU_CHECK_QUIET(cudaFree(pend_));
     state_ = conv_ = latent_ = dlat_ = pooled_ = pend_ = nullptr;
     context_ = 0;
     n_seq_ = 0;

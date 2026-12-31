@@ -1,5 +1,6 @@
 // src/models/mistral5/peer_direct.cpp - see peer_direct.hpp.
 #include "models/mistral5/peer_direct.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -85,19 +86,19 @@ struct PeerDirect::Impl {
         for (Side& s : sides) {
             if (s.dev < 0) continue;
             core::OnDevice on(s.dev);
-            if (s.stream) cudaStreamSynchronize(s.stream);
+            if (s.stream) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(s.stream));
             for (auto& [n, e] : s.graphs) {
-                if (e.exec) cudaGraphExecDestroy(e.exec);
-                if (e.graph) cudaGraphDestroy(e.graph);
+                if (e.exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e.exec));
+                if (e.graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(e.graph));
             }
             s.graphs.clear();
-            for (void* b : s.bufs) cudaFree(b);
-            if (s.stream) cudaStreamDestroy(s.stream);
+            for (void* b : s.bufs) BASALT_GPU_CHECK_QUIET(cudaFree(b));
+            if (s.stream) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s.stream));
         }
-        for (void* b : bufs) cudaFree(b);
-        if (h_has) cudaFreeHost(h_has);
-        if (h_ptab) cudaFreeHost(h_ptab);
-        if (lost_h) cudaFreeHost(lost_h);
+        for (void* b : bufs) BASALT_GPU_CHECK_QUIET(cudaFree(b));
+        if (h_has) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_has));
+        if (h_ptab) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_ptab));
+        if (lost_h) BASALT_GPU_CHECK_QUIET(cudaFreeHost(lost_h));
         (void) cudaGetLastError();
     }
 
@@ -190,7 +191,7 @@ struct PeerDirect::Impl {
     bool build(Side& s, int n, std::string& err) {
         core::OnDevice on(s.dev);
         size_t free0 = 0, free1 = 0, total = 0;
-        cudaMemGetInfo(&free0, &total);
+        BASALT_GPU_CHECK(cudaMemGetInfo(&free0, &total));
         if (const cudaError_t ce = cudaStreamBeginCapture(s.stream, cudaStreamCaptureModeThreadLocal); ce != cudaSuccess) {
             err = std::string("mistral5 peer exchange: capture: ") + cudaGetErrorString(ce);
             return false;
@@ -204,11 +205,11 @@ struct PeerDirect::Impl {
         if (ce == cudaSuccess && ok) ce = cudaStreamSynchronize(s.stream);
         if (!ok || ce != cudaSuccess) {
             if (ok) err = std::string("mistral5 peer exchange: graph: ") + cudaGetErrorString(ce);
-            if (e.exec) cudaGraphExecDestroy(e.exec);
-            if (e.graph) cudaGraphDestroy(e.graph);
+            if (e.exec) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(e.exec));
+            if (e.graph) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(e.graph));
             return false;
         }
-        cudaMemGetInfo(&free1, &total);
+        BASALT_GPU_CHECK(cudaMemGetInfo(&free1, &total));
         if (s.graphs.empty() && !graph_logged) {
             graph_logged = true;
             basalt::log::info("basalt mistral5", "peer exchange: a chain's graph takes %.1f MiB of card %d (at most %zu kept)",
@@ -228,8 +229,8 @@ struct PeerDirect::Impl {
                     for (auto j = s.graphs.begin(); j != s.graphs.end(); ++j)
                         if (j->second.used < old->second.used) old = j;
                     core::OnDevice on(s.dev);
-                    cudaGraphExecDestroy(old->second.exec);
-                    cudaGraphDestroy(old->second.graph);
+                    BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(old->second.exec));
+                    BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(old->second.graph));
                     s.graphs.erase(old);
                 }
                 if (!build(s, rows, err)) return false;

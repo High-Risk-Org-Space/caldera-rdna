@@ -5,6 +5,7 @@
 // mirrors exactly. o and z are staged in registers (hd <= 1024, the model's is 128), everything in fp32 like the
 // reference.
 #include "models/glm5next/kernels/kda_norm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -48,7 +49,7 @@ void kda_norm(const float* o, const float* z, const float* w, float* out, int n_
               cudaStream_t stream) {
     if (n_rows <= 0 || hd <= 0 || hd > kMaxQ * 32) return;  // the widths this kernel's quarters can hold
     const int warps = 8;
-    kda_norm_kernel<<<(n_rows + warps - 1) / warps, warps * 32, 0, stream>>>(o, z, w, out, n_rows, hd, eps);
+    kda_norm_kernel<<<(n_rows + warps - 1) / warps, warps * 32, 0, stream>>>(o, z, w, out, n_rows, hd, eps); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

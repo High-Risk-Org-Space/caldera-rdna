@@ -4,6 +4,7 @@
 // (pool-major), mapping the cache's pad sentinel and a dead (past-visible) pool slot to -1; tail slots gather tail_idxs.
 // Pure index arithmetic, so a CPU oracle reproduces it exactly.
 #include "models/glm5next/kernels/cell_expand.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -59,7 +60,7 @@ void cell_expand(const int32_t* top_pools, const int32_t* pool_idxs, const int32
     const int n_sel = cell_expand_n_sel(kpool, n_top_pool, use_tail);
     const int threads = 128;
     cell_expand_kernel<<<n_tokens, threads, 0, stream>>>(top_pools, pool_idxs, tail_idxs, sentinel, ids_out, n_pool,
-                                                         kpool, n_top_pool, use_tail, n_sel);
+                                                         kpool, n_top_pool, use_tail, n_sel); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

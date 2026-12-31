@@ -5,6 +5,7 @@
 // against. The rows arrive as pointers because they are made in three different places; every load is issued before
 // any of them is used, which is what keeps the mapped host rows off the critical path.
 #include "models/glm5next/kernels/expert_sum.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -60,20 +61,20 @@ __global__ void k_put_words(const PutWords s, int* __restrict__ dst, int n) {
 void weighted_sum_block(const RowPtrs& rows, const float* w, int n_tokens, int K, int n, float* out,
                         cudaStream_t stream) {
     k_weighted_sum_block<<<dim3((unsigned) ((n + 255) / 256), (unsigned) n_tokens), 256, 0, stream>>>(
-        rows, w, n_tokens, K, n, out);
+        rows, w, n_tokens, K, n, out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void weighted_sum_map(const float* rows, const int32_t* map, const float* w, int n_tokens, int K, int n, float* out,
                       cudaStream_t stream) {
     if (n_tokens <= 0) return;
     k_weighted_sum_map<<<dim3((unsigned) ((n + 255) / 256), (unsigned) n_tokens), 256, 0, stream>>>(rows, map, w, K, n,
-                                                                                                    out);
+                                                                                                    out); BASALT_GPU_CHECK_LAUNCH();
 }
 
 void put_words(const void* src, void* dst, int n_words, cudaStream_t stream) {
     PutWords s;
     std::memcpy(s.w, src, (size_t) n_words * 4);
-    k_put_words<<<1, kPutThreads, 0, stream>>>(s, (int*) dst, n_words);
+    k_put_words<<<1, kPutThreads, 0, stream>>>(s, (int*) dst, n_words); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

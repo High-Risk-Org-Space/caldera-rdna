@@ -8,6 +8,7 @@
 // on a fixed grid of positions, the cache rows of the next tile loading while the current one is computed. The softmax
 // is online, in fp32, base 2. (The prompt attention is attn_prompt.cu.)
 #include "attn_split.cuh"
+#include "basalt/gpu/check.hpp"
 #include "kv_fp4.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/museglimmer/kernels.hpp"
@@ -483,7 +484,7 @@ template <int RG, int KF>
 void launch_kf(const MmaArgs& a, int rows, dim3 grid, cudaStream_t st) {
     static_assert(kHipSmemBytes <= 64 * 1024, "fits in 64 KiB LDS");
     const auto kernel = attn_mma_hip_kernel<RG, KF>;
-    (void) cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kHipSmemBytes);
+    BASALT_GPU_CHECK_QUIET(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kHipSmemBytes));
     bk::launch_pdl(kernel, grid, dim3(RG * 32), kHipSmemBytes, st, a, rows);
 }
 #else
@@ -829,7 +830,7 @@ void launch_kf(const MmaArgs& a, int rows, dim3 grid, cudaStream_t st) {
     using C = Cfg<RG, kDecKeys>;
     const auto kernel = attn_mma_kernel<RG, KF>;
     const size_t smem = C::smem(KF == (int) KvType::F16, RawLayout<RG, KF, kDecKeys>::kFrag);
-    cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
     bk::launch_pdl(kernel, grid, dim3(C::kThreads), smem, st, a, rows);
 }
 #endif

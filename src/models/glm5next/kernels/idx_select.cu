@@ -8,6 +8,7 @@
 // contract - the set of K highest scores, ties to the lower index, ids ascending, -1 padded - which is independent of
 // how the block got there.
 #include "models/glm5next/kernels/idx_select.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_runtime.h>
 
@@ -162,7 +163,7 @@ __global__ void __launch_bounds__(kThreads) idx_select_kernel(const float* __res
 void idx_select(const float* scores, int32_t* ids, int32_t* out_n, int n_tokens, int n_pool, int K,
                 cudaStream_t stream) {
     if (n_tokens <= 0 || n_pool <= 0 || K <= 0 || K > kIdxTopkMax) return;
-    idx_select_kernel<<<n_tokens, kThreads, 0, stream>>>(scores, n_pool, K, ids, out_n);
+    idx_select_kernel<<<n_tokens, kThreads, 0, stream>>>(scores, n_pool, K, ids, out_n); BASALT_GPU_CHECK_LAUNCH();
 }
 
 }  // namespace basalt::models::glm5next

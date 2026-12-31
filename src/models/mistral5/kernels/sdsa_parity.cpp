@@ -2,6 +2,7 @@
 // attention (chunked decode, whole-row prompt, fused Q8_1 merge, row_kv tables), decode indexer scores, and 3-pass
 // radix top-k.
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -190,7 +191,7 @@ void test_idx_scores_parity(cudaStream_t st) {
 
     for (void* p : {(void*) cache.idx, (void*) strided.idx, (void*) d_kw, (void*) d_kn, (void*) d_kb, (void*) d_kpos,
                     (void*) d_q, (void*) d_qf, (void*) d_qw, (void*) d_qpos, (void*) d_sc_wide, (void*) d_sc_dec})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 uint64_t fnv64(const float* v, size_t n) {
@@ -324,11 +325,11 @@ void test_idx_scores_depth(cudaStream_t st, bool bench) {
             }
             std::printf("IDXHASH depth=%lld top_k=%d rows=%d %016llx\n", (long long) depth, cs_case.top_k, rows,
                         (unsigned long long) total);
-            cudaFree(d_pos);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
         }
     }
-    cudaEventDestroy(ev0);
-    cudaEventDestroy(ev1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev1));
     for (void* p : {(void*) c_packed.idx, (void*) c_pooled.idx, (void*) d_qf, (void*) d_qw, (void*) d_sc, d_flush}) cudaFree(p);
 }
 
@@ -421,10 +422,10 @@ void test_idx_topk_parity(cudaStream_t st) {
         std::printf("TOPKHASH %-26s %016llx\n", c.label,
                     (unsigned long long) fnv64(reinterpret_cast<const float*>(got.data()), got.size()));
 
-        cudaFree(d_sc);
-        cudaFree(d_pos);
-        cudaFree(d_sel);
-        if (d_scr) cudaFree(d_scr);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_sc));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_sel));
+        if (d_scr) BASALT_GPU_CHECK_QUIET(cudaFree(d_scr));
     }
 }
 
@@ -487,11 +488,11 @@ void bench_idx_topk_depth(cudaStream_t st) {
             std::sort(t_us.begin(), t_us.end());
             std::printf("BENCH idx_topk depth=%-6lld rows=%d  %8.2f us median of 30\n", (long long) depth, rows,
                         t_us[t_us.size() / 2]);
-            cudaFree(d_pos);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_pos));
         }
     }
-    cudaEventDestroy(ev0);
-    cudaEventDestroy(ev1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev1));
     for (void* p : {(void*) d_sc, (void*) d_sel, d_scr}) cudaFree(p);
 }
 
@@ -631,10 +632,10 @@ void test_attend_and_q8_parity(cudaStream_t st) {
             std::snprintf(rmsg, sizeof(rmsg), "sdsa_attend 4B-strided fallback bit-exact (fmt=%d)", (int) fmt);
             expect(host(d_out1, (size_t) kHeads * kSdsaHeadDim) == h1, rmsg);
 
-            cudaFree(d_tab);
-            cudaFree(c_a.kv);
-            cudaFree(c_b.kv);
-            cudaFree(c_u4.kv);
+            BASALT_GPU_CHECK_QUIET(cudaFree(d_tab));
+            BASALT_GPU_CHECK_QUIET(cudaFree(c_a.kv));
+            BASALT_GPU_CHECK_QUIET(cudaFree(c_b.kv));
+            BASALT_GPU_CHECK_QUIET(cudaFree(c_u4.kv));
         }
 
         // FP64 CPU reference on row 3 (sparse top_k=2048) against stored cache rows.
@@ -691,12 +692,12 @@ void test_attend_and_q8_parity(cudaStream_t st) {
         std::printf("sdsa_attend fp64 parity (fmt=%d, nk=2048): max_abs=%.3e max_rel=%.3e rows_max_abs=%.3e\n", (int) fmt,
                     max_abs, max_rel, max_abs_rows);
         expect(max_abs < 5e-3 && max_rel < 1e-2 && max_abs_rows < 5e-3, "sdsa_attend vs fp64 reference");
-        cudaFree(cache.kv);
+        BASALT_GPU_CHECK_QUIET(cudaFree(cache.kv));
     }
 
     for (void* p : {(void*) d_k, (void*) d_v, (void*) d_k2, (void*) d_v2, (void*) d_q, (void*) d_all_pos, (void*) d_qpos,
                     (void*) d_sel, d_scr, (void*) d_out, (void*) d_out_rows, (void*) d_out1, d_q8_fused, d_q8_ref})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 void run_microbenches(cudaStream_t st) {
@@ -761,11 +762,11 @@ void run_microbenches(cudaStream_t st) {
     bench("sdsa_attend_rows rows=128 nk=2048 fp8", 50, 128.0 * 2048.0 * kv_row_bytes(KvFmt::Fp8),
           [&] { sdsa_attend_rows(d_q, ld_q, d_pos, d_sel, 128, kHeads, kTop, scale, cache, d_out, st); });
 
-    cudaEventDestroy(ev0);
-    cudaEventDestroy(ev1);
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev0));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(ev1));
     for (void* p : {(void*) cache.kv, (void*) cache.idx, (void*) d_q, (void*) d_qf, (void*) d_qw, (void*) d_sc,
                     (void*) d_pos, (void*) d_pos8k, (void*) d_sel, d_top_scr, d_att_scr, (void*) d_out, d_q8})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 }  // namespace

@@ -1,6 +1,7 @@
 // src/models/gemma4/kernels/glue.cu - the glue between the products (basalt/models/gemma4/kernels.hpp): a block per row,
 // its sums in a fixed order, so a row's bits do not depend on the rows beside it.
 #include "basalt/models/gemma4/kernels.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/doorbell.cuh"
@@ -287,7 +288,7 @@ void gelu_mul(const float* g, const float* u, int rows, int n, int64_t ld_gu, in
 void ffn_end(const FfnEnd& f, int rows, int width, void* stream) {
     if (rows <= 0) return;
     const size_t smem = (size_t) 2 * width * sizeof(float);
-    cudaFuncSetAttribute(ffn_end_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+    BASALT_GPU_CHECK(cudaFuncSetAttribute(ffn_end_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem));
     bk::launch_pdl(ffn_end_kernel, dim3((unsigned) rows), dim3(kEndThreads), smem, (cudaStream_t) stream, f, width);
     check("ffn_end");
 }
