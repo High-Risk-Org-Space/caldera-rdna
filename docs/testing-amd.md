@@ -297,3 +297,26 @@ surfacing, or a site that was relying on ignoring a benign error (stream
 capture, teardown, peer access). Triage it as a real bug, or convert that
 one site to BASALT_GPU_IGNORE with the reason recorded at the call site;
 do not raise the lint baseline to silence it.
+
+## Phase 4 theme 1 (silent fallbacks): runtime-unproven parts
+
+The 13 theme-1 Highs (docs/review/HIGHS-LEDGER.md) are cpu/compile-proven:
+`silent_fallback_test` executes in HIP CI, but CI has no AMD GPU, so the
+device paths (dense batch biases/GDN dispatch, FP8 schedule routing,
+moe_tile opt-in, moe_fp4 contracts, PeerShare, OnDevice on a real second
+card, ZImage sample on a real pack) are not AMD-runtime-proven. On the
+RX 9060 XT, after the configure/build above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^silent_fallback_test$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then, with real packs: serve a biased-attention dense model and a hybrid
+GDN+attention model in batch mode and compare first-token logits against
+solo decode (must match; before the fix batch dropped q/k/v biases and ran
+GDN layers as attention on the std path); a tree-verify window on a layer
+split must now refuse with "tree-verify windows are not supported on a
+layer split" instead of diverging; load a ZImage pack and generate (a pack
+missing a tensor must fail at load naming it); plan a nemotron_h pack (must
+refuse NotImplemented at plan, not after reserving VRAM).

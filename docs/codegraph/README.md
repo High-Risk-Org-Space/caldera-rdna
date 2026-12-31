@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1381 | 12545 |
-| cuda | 283 | 5504 |
+| cpp | 1382 | 12563 |
+| cuda | 283 | 5505 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
 | python | 358 | 6829 |
 | shell | 7 | 11 |
 
-Total: 2073 source files, 25445 function
-definitions. Call edges: 37144 resolved to one definition,
-52074 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56714 external/unresolved
+Total: 2074 source files, 25464 function
+definitions. Call edges: 37203 resolved to one definition,
+52100 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56727 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -62,15 +62,15 @@ in `ANALYSIS.md`.
 |---|---|---|---|
 | `serve/tests` | 3293 | 133 | 0 |
 | `engine/models/qwen4exp` | 3241 | 285 | 545 |
-| `engine/kernels` | 2267 | 127 | 356 |
+| `engine/kernels` | 2274 | 127 | 356 |
 | `tools/convert` | 1492 | 78 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1148 | 150 | 15 |
-| `engine/core` | 1114 | 81 | 4 |
+| `engine/core` | 1115 | 81 | 4 |
 | `engine/program` | 961 | 73 | 0 |
 | `engine/models/deepseek41` | 957 | 66 | 139 |
 | `tests/kernels` | 668 | 78 | 11 |
-| `engine/prefill` | 631 | 26 | 182 |
+| `engine/prefill` | 633 | 26 | 182 |
 | `engine/models/hy4flash` | 617 | 28 | 65 |
 | `serve` | 545 | 15 | 0 |
 | `engine/models/mistral5` | 543 | 45 | 71 |
@@ -78,8 +78,8 @@ in `ANALYSIS.md`.
 | `tools` | 503 | 39 | 1 |
 | `engine/models/ernie55` | 493 | 22 | 111 |
 | `serve/web` | 446 | 11 | 0 |
+| `tests/core` | 430 | 55 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
-| `tests/core` | 421 | 54 | 0 |
 | `engine/platform` | 370 | 17 | 0 |
 | `tests/program` | 342 | 58 | 0 |
 | `serve/engine` | 318 | 12 | 0 |

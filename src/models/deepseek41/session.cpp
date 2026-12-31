@@ -921,6 +921,8 @@ public:
     }
 
     model::Result copy_logits(int row, float* out) override {
+        if (!out || !logits_ || row < 0 || row >= kMaxWindow)
+            return {model::Status::Error, "copy_logits: row out of range"};
         ToCard hc(*this, head_);
         const cudaStream_t st = stream_;
         BASALT_GPU_CHECK(cudaStreamSynchronize(st));

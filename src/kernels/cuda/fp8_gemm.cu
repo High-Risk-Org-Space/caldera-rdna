@@ -1415,7 +1415,7 @@ void gemm(const Fp8A8Gemm& g, Output out, cudaStream_t s) {
 
 void check(const Fp8A8Gemm& g) {
     if (g.x == nullptr || g.x_scales == nullptr || g.w == nullptr || g.w_scales == nullptr || g.tokens <= 0 ||
-        g.k % 128 != 0 || g.rows % 64 != 0) {
+        g.k <= 0 || g.k % 128 != 0 || g.rows <= 0 || g.rows % 64 != 0) {
         basalt::log::error("basalt", "fp8 gemm: invalid operands (rows %d, k %d, tokens %d)", g.rows, g.k, g.tokens);
         std::abort();
     }
@@ -1459,7 +1459,7 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
     };
     if (g.tokens <= 256)
         launch.template operator()<Fp8A8TmaMmaSchedule<32, 64, 128, 2, 2, 2, 2>>();
-    else if (g.tokens <= 512)
+    else if (g.tokens <= 512 || g.rows % 128 != 0)
         launch.template operator()<Fp8A8TmaMmaSchedule<64, 64, 128, 2, 4, 2, 2>>();
     else if (g.tokens < 2048)
         launch.template operator()<Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>();
@@ -1475,7 +1475,7 @@ void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* 
     if (g.tokens <= 64) {
         using S = Fp8A8T16R64K128;
         launch_fp8_a8_mma<S>(p, out, SharedA8Epilogue{}, stream);
-    } else if (g.tokens <= 256) {
+    } else if (g.tokens <= 256 || g.rows % 128 != 0) {
         using S = Fp8A8TmaMmaSchedule<32, 64, 128, 1, 4, 2, 2>;
         launch_fp8_a8_tma_mma<S>(p, out, SharedA8Epilogue{}, stream, nullptr);
     } else {

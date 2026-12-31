@@ -11,6 +11,8 @@
 
 #include "basalt/kernels/fp8_tma/common.cuh"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <type_traits>
 
@@ -597,9 +599,30 @@ __global__ void fp8_a8_tma_split_k_reduce(Fp8A8Operands p, const float* partials
     }
 }
 
+// The launchers tile rows by kBlockRows and K by kBlockK with integer
+// division: a shape that is not a whole number of tiles used to drop the
+// remainder silently, and a non-positive token count launched nothing
+// (review kernels-a F2). Refuse loudly; dispatchers route odd shapes to a
+// schedule whose tiles divide them.
+template <class Schedule>
+void fp8_launch_shape_check(const Fp8A8Operands& p, const char* what) {
+    const bool ok = p.tokens > 0 && p.rows > 0 && p.rows % Schedule::kBlockRows == 0 && p.k > 0 &&
+                    p.k % Schedule::kBlockK == 0 &&
+                    (Schedule::kStaticK == 0 || Schedule::kStaticK == p.k) &&
+                    (int64_t) (p.rows / Schedule::kBlockRows) * ((p.tokens + Schedule::kBlockTokens - 1) /
+                                                                 Schedule::kBlockTokens) <=
+                        0x7fffffffLL;
+    if (!ok) {
+        std::fprintf(stderr, "%s: rows %d, k %d, tokens %d do not fit block rows %d / block k %d\n", what, p.rows, p.k,
+                     p.tokens, Schedule::kBlockRows, Schedule::kBlockK);
+        std::abort();
+    }
+}
+
 template <class Schedule, class Output, class Epilogue, class RowPolicy = Fp8IdentityRows>
 void launch_fp8_a8_tma_mma(const Fp8A8Operands& p, Output output, Epilogue epilogue, cudaStream_t stream,
                            float* partials = nullptr, RowPolicy row_policy = {}) {
+    fp8_launch_shape_check<Schedule>(p, "launch_fp8_a8_tma_mma");
     constexpr int weight_span = RowPolicy::kPaired ? Schedule::kWarpRows / 2 : Schedule::kBlockRows;
     // Descriptors are launch-owned values, copied into kernel parameters during Graph capture.
     const Fp8TmaDescriptors descriptors{fp8_tma_map(p.x, p.tokens, p.k, Schedule::kBlockTokens, Schedule::kBlockK),
@@ -622,6 +645,10 @@ void launch_fp8_a8_tma_mma(const Fp8A8Operands& p, Output output, Epilogue epilo
             }
         };
         if constexpr (Schedule::kSplitWaveCtas > 0) {
+            if (plan.split_ctas && partials == nullptr) {
+                std::fprintf(stderr, "launch_fp8_a8_tma_mma: split-K plan needs a partials buffer\n");
+                std::abort();
+            }
             if (plan.split_ctas) {
                 if (count % Schedule::kBlockTokens == 0)
                     launch.template operator()<true, true>();
@@ -739,6 +766,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
 
 template <class Schedule, class Output, class Epilogue, class Rows = Fp8IdentityRows>
 void launch_fp8_a8_mma(const Fp8A8Operands& p, Output output, Epilogue epilogue, cudaStream_t stream, Rows rows = {}) {
+    fp8_launch_shape_check<Schedule>(p, "launch_fp8_a8_mma");
     for_each_token_slice(p.tokens, Schedule::kBlockTokens, [&](int offset, int count) {
         const int blocks = p.rows / Schedule::kBlockRows * div_up(count, Schedule::kBlockTokens);
         const auto launch = [&]<bool Full>() {

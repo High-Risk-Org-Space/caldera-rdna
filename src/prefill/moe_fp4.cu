@@ -5,6 +5,7 @@
 // Adapted from Infernix (Ian Ranson and contributors), Apache-2.0: see THIRD_PARTY_LICENSES.
 #include "basalt/prefill/moe_fp4.hpp"
 #include "basalt/gpu/check.hpp"
+#include "basalt/log.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -4158,6 +4159,11 @@ void gather_tails(const Product& p, size_t tail_off, float* dst, void* stream) {
     BASALT_GPU_CHECK_LAUNCH();
 }
 void run_experts(const Group& g, int i0, int n, void* stream) {
+    if (!group_run_ok(g, i0, n)) {
+        basalt::log::error("basalt", "moe_fp4 run_experts: experts [%d, %d) of %d violate the group contract", i0,
+                           i0 + n, g.n);
+        std::abort();
+    }
     const int64_t row0 = g.bounds_host[i0];
     const int64_t rows = g.bounds_host[i0 + n] - row0;
     if (rows <= 0) return;
@@ -4235,6 +4241,11 @@ int run_group(const Group& g, int64_t row_cap, void* stream) {
 }
 bool tma_fits(int n_embd, int ff) { return is_wmma_device() && (n_embd % 64 == 0) && (ff % 64 == 0); }
 void run_batch(const Batch& b, void* stream) {
+    if (!batch_ok(b)) {
+        basalt::log::error("basalt", "moe_fp4 run_batch: %d experts, %lld rows violate the batch contract", b.n,
+                           (long long) b.total_rows);
+        std::abort();
+    }
     if (b.n <= 0 || b.total_rows <= 0) return;
     if (is_wmma_device()) {
         const unsigned max_tiles = (unsigned)((b.total_rows + kTileTokens - 1) / kTileTokens + b.n);
@@ -6014,6 +6025,11 @@ int run_length(const Group& g, int i0, int64_t row_cap) {
 }
 
 void run_experts(const Group& g, int i0, int n, void* stream) {
+    if (!group_run_ok(g, i0, n)) {
+        basalt::log::error("basalt", "moe_fp4 run_experts: experts [%d, %d) of %d violate the group contract", i0,
+                           i0 + n, g.n);
+        std::abort();
+    }
     const int kN = g.n_embd, kFF = g.ff;
     if (kN <= 0 || kFF <= 0) { basalt::log::error("basalt", "prefill fp4: the group names no expert widths"); std::exit(1); }
     const int32_t* bh = g.bounds_host + i0;
@@ -6050,6 +6066,11 @@ int run_group(const Group& g, int64_t row_cap, void* stream) {
 }
 
 void run_batch(const Batch& b, void* stream) {
+    if (!batch_ok(b)) {
+        basalt::log::error("basalt", "moe_fp4 run_batch: %d experts, %lld rows violate the batch contract", b.n,
+                           (long long) b.total_rows);
+        std::abort();
+    }
     if (b.n <= 0 || b.total_rows <= 0) return;
     if (b.n > kMaxBatch) {
         basalt::log::error("basalt", "prefill fp4: batch of %d experts exceeds %d", b.n, kMaxBatch);

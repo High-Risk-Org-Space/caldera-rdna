@@ -3428,6 +3428,13 @@ endif()  # BASALT_BACKEND STREQUAL "CUDA" (native_expert_parity..iq1s_parity)
   add_executable(exl3_cpu_parity tests/kernels/exl3_cpu_parity.cpp)
   target_link_libraries(exl3_cpu_parity PRIVATE kernels_cpu)
   basalt_cpu_test(NAME exl3_cpu_parity COMMAND exl3_cpu_parity)
+  # Phase 4 theme 1 falsifiers (silent fallbacks): CPU only, synthetic pack.
+  add_executable(silent_fallback_test tests/core/silent_fallback_test.cpp)
+  target_include_directories(silent_fallback_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests ${_gpu_include_directories})
+  target_link_libraries(silent_fallback_test PRIVATE basalt_diffusion kernels_cpu peer_share ${_gpu_runtime_target} warnings)
+  basalt_embed_manifest(silent_fallback_test)
+  basalt_cpu_test(NAME silent_fallback_test COMMAND silent_fallback_test)
+  set_tests_properties(silent_fallback_test PROPERTIES TIMEOUT 60)
   # the STQ-Trellis (PAIR1) codec and experts: the shipped fixture tiles, every ISA bit for bit, a double reference
   add_executable(stq_pair1_parity tests/kernels/stq_pair1_parity.cpp)
   target_link_libraries(stq_pair1_parity PRIVATE kernels_cpu)
