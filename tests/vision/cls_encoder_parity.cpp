@@ -11,6 +11,7 @@
 // reference. Then a microbench line for each of the tower's own kernels at the largest picture. Exit status 1 when a gate
 // fails.
 #include <algorithm>
+#include "basalt/gpu/check.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -190,21 +191,21 @@ void check_patch_rows(int w, int h) {
     const int gx = canvas.w / P, n = gx * (canvas.h / P), vals = 3 * P * P;
     uint8_t* d_img = nullptr;
     __nv_bfloat16* d_rows = nullptr;
-    cudaMalloc(&d_img, img.rgb.size());
-    cudaMalloc(&d_rows, (size_t) n * vals * 2);
-    cudaMemcpy(d_img, img.rgb.data(), img.rgb.size(), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_img, img.rgb.size()));
+    BASALT_GPU_CHECK(cudaMalloc(&d_rows, (size_t) n * vals * 2));
+    BASALT_GPU_CHECK(cudaMemcpy(d_img, img.rgb.data(), img.rgb.size(), cudaMemcpyHostToDevice));
     const PixelNorm nm{{kClipMean[0], kClipMean[1], kClipMean[2]}, {kClipStd[0], kClipStd[1], kClipStd[2]}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
     // two launches of parts of the rows, as the encoder's chunks make them
     const int half = n / 2;
     launch_patch_rows(d_img, w, h, gx, P, nm, d_rows, 0, half, nullptr);
     launch_patch_rows(d_img, w, h, gx, P, nm, d_rows + (size_t) half * vals, half, n - half, nullptr);
     std::vector<uint16_t> dev((size_t) n * vals);
-    cudaMemcpy(dev.data(), d_rows, dev.size() * 2, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(dev.data(), d_rows, dev.size() * 2, cudaMemcpyDeviceToHost));
     size_t differ = 0;
     for (size_t i = 0; i < dev.size(); ++i) differ += dev[i] != bf16(host[i]);
     verdict("patch rows " + std::to_string(w) + "x" + std::to_string(h) + " (values unlike the host's)", (double) differ, 0.0);
-    cudaFree(d_img);
-    cudaFree(d_rows);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_img));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_rows));
 }
 
 // torch's bilinear resampling, align_corners false, as vision_utils' helper computes its taps, in double
@@ -222,15 +223,15 @@ void check_positions(int gx, int gy) {
     const std::vector<float>& tab = W["v.position_embd.weight"];
     const int n = gx * gy;
     float *d_x = nullptr, *d_tab = nullptr, *d_cls = nullptr;
-    cudaMalloc(&d_x, (size_t) (n + 1) * E * 4);
-    cudaMalloc(&d_tab, tab.size() * 4);
-    cudaMalloc(&d_cls, E * 4);
-    cudaMemset(d_x, 0, (size_t) (n + 1) * E * 4);
-    cudaMemcpy(d_tab, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_cls, W["v.class_embd"].data(), E * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_x, (size_t) (n + 1) * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_tab, tab.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_cls, E * 4));
+    BASALT_GPU_CHECK(cudaMemset(d_x, 0, (size_t) (n + 1) * E * 4));
+    BASALT_GPU_CHECK(cudaMemcpy(d_tab, tab.data(), tab.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_cls, W["v.class_embd"].data(), E * 4, cudaMemcpyHostToDevice));
     launch_embed_cls(d_x, d_cls, d_tab, gx, gy, EDGE, E, nullptr);
     std::vector<float> x((size_t) (n + 1) * E);
-    cudaMemcpy(x.data(), d_x, x.size() * 4, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(x.data(), d_x, x.size() * 4, cudaMemcpyDeviceToHost));
     double worst = 0;
     for (int c = 0; c < E; ++c) worst = std::max(worst, (double) std::fabs(x[c] - W["v.class_embd"][(size_t) c]));
     std::vector<float> ref((size_t) n * E);
@@ -247,9 +248,9 @@ void check_positions(int gx, int gy) {
     const std::string tag = " " + std::to_string(gy) + "x" + std::to_string(gx) + " patches";
     verdict("class token row" + tag, worst, 0.0);
     verdict("position table against double" + tag, rel_l2(x.data() + E, ref.data(), ref.size()), 2e-6);
-    cudaFree(d_x);
-    cudaFree(d_tab);
-    cudaFree(d_cls);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tab));
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_cls));
 }
 
 // q and k turned on their interleaved pairs (pairs 0..15 by the column + 1, 16..31 by the row + 1, the class token not
@@ -259,21 +260,21 @@ void check_rotation(int gx, int gy) {
     const std::vector<float> g = randn((size_t) n * 3 * E, 1.f), bias = randn(3 * E, 0.1f);
     float *d_g = nullptr, *d_b = nullptr, *d_tab = nullptr;
     __half *d_q = nullptr, *d_k = nullptr, *d_v = nullptr;
-    cudaMalloc(&d_g, g.size() * 4);
-    cudaMalloc(&d_b, bias.size() * 4);
-    cudaMalloc(&d_tab, (size_t) n * 64 * 4);
-    for (__half** p : {&d_q, &d_k, &d_v}) cudaMalloc(p, (size_t) H * n * D * 2);
-    cudaMemcpy(d_g, g.data(), g.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_b, bias.data(), bias.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_g, g.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_b, bias.size() * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&d_tab, (size_t) n * 64 * 4));
+    for (__half** p : {&d_q, &d_k, &d_v}) BASALT_GPU_CHECK(cudaMalloc(p, (size_t) H * n * D * 2));
+    BASALT_GPU_CHECK(cudaMemcpy(d_g, g.data(), g.size() * 4, cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(d_b, bias.data(), bias.size() * 4, cudaMemcpyHostToDevice));
     launch_rope_axial(d_tab, n, gx, nullptr);
     // two chunks of rows, as the encoder runs them
     const int half = n / 2;
     launch_qkv_axial(d_g, d_b, d_tab, d_q, d_k, d_v, n, 0, half, nullptr);
     launch_qkv_axial(d_g + (size_t) half * 3 * E, d_b, d_tab, d_q, d_k, d_v, n, half, n - half, nullptr);
     std::vector<__half> q((size_t) H * n * D), k = q, v = q;
-    cudaMemcpy(q.data(), d_q, q.size() * 2, cudaMemcpyDeviceToHost);
-    cudaMemcpy(k.data(), d_k, k.size() * 2, cudaMemcpyDeviceToHost);
-    cudaMemcpy(v.data(), d_v, v.size() * 2, cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(q.data(), d_q, q.size() * 2, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(k.data(), d_k, k.size() * 2, cudaMemcpyDeviceToHost));
+    BASALT_GPU_CHECK(cudaMemcpy(v.data(), d_v, v.size() * 2, cudaMemcpyDeviceToHost));
     std::vector<float> got, ref;
     for (int t = 0; t < n; ++t) {
         int py = -1, px = -1;
@@ -298,7 +299,7 @@ void check_rotation(int gx, int gy) {
                 }
     }
     verdict("q, k turned, v kept " + std::to_string(gy) + "x" + std::to_string(gx) + " patches", rel_l2(got.data(), ref.data(), got.size()), 1e-3);
-    for (void* p : {(void*) d_g, (void*) d_b, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) cudaFree(p);
+    for (void* p : {(void*) d_g, (void*) d_b, (void*) d_tab, (void*) d_q, (void*) d_k, (void*) d_v}) BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 // The CUDA encoder against the CPU encoder per stage on a w x h picture, and the merge + projection against double.
@@ -360,18 +361,18 @@ void check_encoder(const basalt::core::FileRange& fr, int w, int h) {
 template <class Fn>
 double time_us(Fn fn) {
     fn();
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < 10; ++i) fn();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms = 0;
-    cudaEventElapsedTime(&ms, a, b);
-    cudaEventDestroy(a);
-    cudaEventDestroy(b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(a));
+    BASALT_GPU_CHECK_QUIET(cudaEventDestroy(b));
     return ms * 100.0;
 }
 
@@ -382,19 +383,19 @@ void bench() {
     __nv_bfloat16* d_rows = nullptr;
     float *x = nullptr, *g = nullptr, *tab = nullptr, *vec = nullptr, *pos = nullptr;
     __half *q = nullptr, *k = nullptr, *v = nullptr;
-    cudaMalloc(&d_img, (size_t) w * w * 3);
-    cudaMalloc(&d_rows, (size_t) n * 3 * P * P * 2);
-    cudaMalloc(&x, (size_t) T * E * 4);
-    cudaMalloc(&g, (size_t) T * 3 * E * 4);
-    cudaMalloc(&tab, (size_t) T * 64 * 4);
-    cudaMalloc(&vec, (size_t) 3 * E * 4);
-    cudaMalloc(&pos, (size_t) EDGE * EDGE * E * 4);
-    for (__half** p : {&q, &k, &v}) cudaMalloc(p, (size_t) H * T * D * 2);
-    cudaMemset(d_img, 100, (size_t) w * w * 3);
-    cudaMemset(g, 0, (size_t) T * 3 * E * 4);
-    cudaMemset(x, 0, (size_t) T * E * 4);
-    cudaMemset(vec, 0, (size_t) 3 * E * 4);
-    cudaMemset(pos, 0, (size_t) EDGE * EDGE * E * 4);
+    BASALT_GPU_CHECK(cudaMalloc(&d_img, (size_t) w * w * 3));
+    BASALT_GPU_CHECK(cudaMalloc(&d_rows, (size_t) n * 3 * P * P * 2));
+    BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) T * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&g, (size_t) T * 3 * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&tab, (size_t) T * 64 * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&vec, (size_t) 3 * E * 4));
+    BASALT_GPU_CHECK(cudaMalloc(&pos, (size_t) EDGE * EDGE * E * 4));
+    for (__half** p : {&q, &k, &v}) BASALT_GPU_CHECK(cudaMalloc(p, (size_t) H * T * D * 2));
+    BASALT_GPU_CHECK(cudaMemset(d_img, 100, (size_t) w * w * 3));
+    BASALT_GPU_CHECK(cudaMemset(g, 0, (size_t) T * 3 * E * 4));
+    BASALT_GPU_CHECK(cudaMemset(x, 0, (size_t) T * E * 4));
+    BASALT_GPU_CHECK(cudaMemset(vec, 0, (size_t) 3 * E * 4));
+    BASALT_GPU_CHECK(cudaMemset(pos, 0, (size_t) EDGE * EDGE * E * 4));
     launch_rope_axial(tab, T, gx, nullptr);
     const PixelNorm nm{{kClipMean[0], kClipMean[1], kClipMean[2]}, {kClipStd[0], kClipStd[1], kClipStd[2]}, {0.5f, 0.5f, 0.5f}, {0.5f, 0.5f, 0.5f}};
     auto line = [](const char* what, double us, double bytes) {
@@ -415,7 +416,7 @@ void bench() {
          (double) T * E * 8);
     for (void* p : {(void*) d_img, (void*) d_rows, (void*) x, (void*) g, (void*) tab, (void*) vec, (void*) pos, (void*) q,
                     (void*) k, (void*) v})
-        cudaFree(p);
+        BASALT_GPU_CHECK_QUIET(cudaFree(p));
 }
 
 }  // namespace

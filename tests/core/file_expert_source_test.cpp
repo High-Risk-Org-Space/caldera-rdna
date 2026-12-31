@@ -1,4 +1,5 @@
 #include "basalt/core/expert_source.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -705,7 +706,7 @@ void test_arena_v8_mixed_layout() {
     if constexpr (!basalt::platform::kX86) return;
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices <= 0) {
-        (void) cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         return;
     }
     using namespace basalt::core;
@@ -780,7 +781,7 @@ void test_v8_spare_best_fit() {
     if constexpr (!basalt::platform::kX86) return;
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices <= 0) {
-        (void) cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         return;
     }
     using namespace basalt::core;

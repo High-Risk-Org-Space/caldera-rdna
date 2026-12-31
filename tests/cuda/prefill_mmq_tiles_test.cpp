@@ -20,6 +20,7 @@
 // shape) at 256 rows an expert and at 100, addressed both ways: microseconds a launch, the best of five runs of 20.
 // Exit 77 without a CUDA device.
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/ggml/ggml.h"
 
@@ -58,7 +59,7 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
     template <typename T> T* as() const { return (T*) p; }
@@ -359,14 +360,14 @@ int main(int argc, char** argv) {
         bool ok = true;
         if (do_bench) {
             bench(s);
-            cudaStreamDestroy(s);
+            BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
             return 0;
         }
         {
             Rig rig(sms, s);
             for (ggml_type t : kFormats) ok = format(rig, t, list) && ok;
         }
-        cudaStreamDestroy(s);
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(s));
         std::printf("%s\n", ok ? "PASS" : "FAIL");
         return ok ? 0 : 1;
     } catch (const std::exception& ex) {

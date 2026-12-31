@@ -1,5 +1,6 @@
 // tests/diffusion/zimage_test.cpp - Unit and GPU pipeline tests for Z-Image-Turbo DiT + VAE.
 #include "basalt/diffusion/zimage.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/diffusion/png.hpp"
 
 #include <cmath>
@@ -212,7 +213,7 @@ void test_gpu_dit_and_vae() {
     if (png.size() > 24)
         check(png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "PNG signature");
 
-    (void) cudaFree(d_cap);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_cap));
 }
 
 }  // namespace

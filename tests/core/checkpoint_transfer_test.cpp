@@ -5,6 +5,7 @@
 // its bytes are there only after finish(); page-locked and ordinary host bytes, the bounce buffer, a save that does not
 // fit the spare and one that follows another all end with the same bytes.
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -28,7 +29,7 @@ void cuda_check(cudaError_t e) {
 struct Device {
     std::vector<void*> bufs;
     std::vector<size_t> sizes;
-    ~Device() { for (void* b : bufs) cudaFree(b); }
+    ~Device() { for (void* b : bufs) BASALT_GPU_CHECK_QUIET(cudaFree(b)); }
     void add(size_t n) {
         void* p = nullptr;
         cuda_check(cudaMalloc(&p, n));
@@ -227,7 +228,7 @@ int main() {
         check(std::equal(b.begin(), b.end(), original.begin()), "null-key bytes landed before save returned");
         check(deferral.finish(err), "finish after a null-key save is a no-op");
     }
-    cudaStreamDestroy(work);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(work));
     std::printf("checkpoint_transfer_test: %d checks passed\n", checks);
     return 0;
 }

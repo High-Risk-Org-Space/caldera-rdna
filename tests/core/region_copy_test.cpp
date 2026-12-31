@@ -6,6 +6,7 @@
 // spare gives the regions a direct copy in gives. --bench: GB/s of the gather and the scatter over a model's ~290
 // regions of a checkpoint (window rings and convolution rings).
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/gpu/check.hpp"
 #include "basalt/core/region_copy.hpp"
 
 #include <chrono>
@@ -39,7 +40,7 @@ struct Arena {
         cuda_check(cudaMalloc(&base, bytes));
         for (const auto& [at, n] : at_size) regions.push_back({base + at, n});
     }
-    ~Arena() { cudaFree(base); }
+    ~Arena() { BASALT_GPU_CHECK_QUIET(cudaFree(base)); }
     std::vector<uint8_t> get() const {
         std::vector<uint8_t> h(bytes);
         cuda_check(cudaMemcpy(h.data(), base, bytes, cudaMemcpyDeviceToHost));
@@ -88,7 +89,7 @@ void test_round_trip(int n) {
     std::vector<uint8_t> expect(a.bytes, 0);
     for (const auto& [at, sz] : lay) std::copy(h.begin() + (long) at, h.begin() + (long) (at + sz), expect.begin() + (long) at);
     check(back == expect, "the scatter puts every region back, nothing between them");
-    cudaFree(packed);
+    BASALT_GPU_CHECK_QUIET(cudaFree(packed));
     std::printf("regions_gather / regions_scatter, %d regions: bitwise round trip\n", n);
 }
 
@@ -144,7 +145,7 @@ void bench() {
         std::printf("bench %s: %zu regions, %.1f MiB, %.1f us, %.0f GB/s\n", pass ? "regions_scatter" : "regions_gather",
                     a.regions.size(), (double) total / 1048576.0, us, 2.0 * (double) total / (us * 1e3));
     }
-    cudaFree(packed);
+    BASALT_GPU_CHECK_QUIET(cudaFree(packed));
 }
 }  // namespace
 

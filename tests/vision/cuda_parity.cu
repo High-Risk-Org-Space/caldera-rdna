@@ -13,6 +13,7 @@
 // encoder against the CPU one per group) and a microbench line for the K = 1536 patch product.  Exit status 1 when a
 // gate fails.
 #include <algorithm>
+#include "basalt/gpu/check.hpp"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -88,14 +89,14 @@ double time_ms(F fn, int iters = 20) {
     fn();
     CHECK(cudaDeviceSynchronize());
     cudaEvent_t a, b;
-    cudaEventCreate(&a);
-    cudaEventCreate(&b);
-    cudaEventRecord(a);
+    BASALT_GPU_CHECK(cudaEventCreate(&a));
+    BASALT_GPU_CHECK(cudaEventCreate(&b));
+    BASALT_GPU_CHECK(cudaEventRecord(a));
     for (int i = 0; i < iters; ++i) fn();
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
+    BASALT_GPU_CHECK(cudaEventRecord(b));
+    BASALT_GPU_CHECK(cudaEventSynchronize(b));
     float ms;
-    cudaEventElapsedTime(&ms, a, b);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, a, b));
     return ms / iters;
 }
 
@@ -160,7 +161,7 @@ void test_attention() {
             std::snprintf(name, sizeof name, "n=%d%s", n, same ? "" : " (not repeatable)");
             verdict(name, rel_l2(got, ref), 4e-3);
             if (!same) ++g_fail;
-            cudaFree(dq); cudaFree(dk); cudaFree(dv); cudaFree(dout);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dk)); BASALT_GPU_CHECK_QUIET(cudaFree(dv)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
         }
         for (int n : {1024, 4096, 16384}) {
             std::vector<__half> z((size_t) H * n * DPh, to_half(0.5f));
@@ -170,7 +171,7 @@ void test_attention() {
             const double flops = 4.0 * n * (double) n * Dh * H;
             std::printf("  bench attention n=%-6d %9.1f us/call  %6.1f TFLOP/s (16 heads x %d)\n", n, ms * 1e3,
                         flops / (ms * 1e-3) / 1e12, Dh);
-            cudaFree(dq); cudaFree(dk); cudaFree(dv); cudaFree(dout);
+            BASALT_GPU_CHECK_QUIET(cudaFree(dq)); BASALT_GPU_CHECK_QUIET(cudaFree(dk)); BASALT_GPU_CHECK_QUIET(cudaFree(dv)); BASALT_GPU_CHECK_QUIET(cudaFree(dout));
         }
     }
 }
@@ -212,7 +213,7 @@ void test_layernorm() {
     const double ms = time_ms([&] { launch_layernorm(dxb, dw, db, dyb, big, E, 1e-6f, 0); });
     const double gb = (double) big * E * (4 + 2) / 1e9;
     std::printf("  bench layernorm n=%d %9.1f us/call  %6.0f GB/s\n", big, ms * 1e3, gb / (ms * 1e-3));
-    cudaFree(dxb); cudaFree(dyb); cudaFree(d1); cudaFree(dy); cudaFree(dx); cudaFree(dw); cudaFree(db);
+    BASALT_GPU_CHECK_QUIET(cudaFree(dxb)); BASALT_GPU_CHECK_QUIET(cudaFree(dyb)); BASALT_GPU_CHECK_QUIET(cudaFree(d1)); BASALT_GPU_CHECK_QUIET(cudaFree(dy)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(dw)); BASALT_GPU_CHECK_QUIET(cudaFree(db));
 }
 
 void test_embed_rope_qkv() {
@@ -297,7 +298,7 @@ void test_embed_rope_qkv() {
             const double ms = time_ms([&] { launch_qkv_epilogue(dg, dbq, tab, q, k, v, n, 0); });
             std::printf("  bench qkv epilogue n=%d %9.1f us/call  %6.0f GB/s\n", n, ms * 1e3, (double) n * 3 * E * (4 + 2) / 1e9 / (ms * 1e-3));
         }
-        cudaFree(dp); cudaFree(db); cudaFree(dx); cudaFree(tab); cudaFree(dg); cudaFree(dbq); cudaFree(q); cudaFree(k); cudaFree(v);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dp)); BASALT_GPU_CHECK_QUIET(cudaFree(db)); BASALT_GPU_CHECK_QUIET(cudaFree(dx)); BASALT_GPU_CHECK_QUIET(cudaFree(tab)); BASALT_GPU_CHECK_QUIET(cudaFree(dg)); BASALT_GPU_CHECK_QUIET(cudaFree(dbq)); BASALT_GPU_CHECK_QUIET(cudaFree(q)); BASALT_GPU_CHECK_QUIET(cudaFree(k)); BASALT_GPU_CHECK_QUIET(cudaFree(v));
     }
 }
 
@@ -471,7 +472,7 @@ int run_video(const char* model, const char* clip) {
     std::printf("  encode one group (warm) %.2f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count() / 5);
     // 4. the patch product alone, at the encoder's largest picture: K = 1536 (a video group) against K = 768
     cublasHandle_t blas;
-    cublasCreate(&blas);
+    BASALT_BLAS_CHECK(cublasCreate(&blas));
     for (int K : {768, 1536}) {
         const int M = 16384, N = E1;
         float* X = dev(randn((size_t) M * K, 0.5f));
@@ -479,15 +480,15 @@ int run_video(const char* model, const char* clip) {
         float* Y = dev_empty<float>((size_t) M * N);
         const float one = 1.f, zero = 0.f;
         const double ms = time_ms([&] {
-            cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_32F, K, X, CUDA_R_32F, K, &zero, Y, CUDA_R_32F, N,
-                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+            BASALT_BLAS_CHECK(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, W, CUDA_R_32F, K, X, CUDA_R_32F, K, &zero, Y, CUDA_R_32F, N,
+                         CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
         });
         const double flop = 2.0 * M * N * K, bytes = 4.0 * ((double) M * K + (double) N * K + (double) M * N);
         std::printf("  bench patch product M=%d N=%d K=%d %9.1f us/call  %6.1f TFLOP/s  %6.0f GB/s\n", M, N, K, ms * 1e3,
                     flop / 1e12 / (ms * 1e-3), bytes / 1e9 / (ms * 1e-3));
-        cudaFree(X); cudaFree(W); cudaFree(Y);
+        BASALT_GPU_CHECK_QUIET(cudaFree(X)); BASALT_GPU_CHECK_QUIET(cudaFree(W)); BASALT_GPU_CHECK_QUIET(cudaFree(Y));
     }
-    cublasDestroy(blas);
+    BASALT_BLAS_CHECK_QUIET(cublasDestroy(blas));
     return 0;
 }
 

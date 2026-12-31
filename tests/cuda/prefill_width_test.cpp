@@ -11,6 +11,7 @@
 // attn_k / attn_v 512 x 2560, attn_gate 6144 x 2560 and the shared expert's gate/up 640 x 2560, on random FP16 and
 // BF16 weights and activations.  Exit 77 without a CUDA device.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -66,14 +67,14 @@ void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int6
         if (src >= WIDE) continue;
         std::memcpy(host_x.data() + (size_t) src * K, wide_x.data() + (size_t) r * K, (size_t) K * sizeof(uint16_t));
     }
-    cudaMemcpy(x, host_x.data(), host_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    cudaMemset(y, 0, (size_t) ldy * batch_rows * sizeof(float));
+    BASALT_GPU_CHECK(cudaMemcpy(x, host_x.data(), host_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemset(y, 0, (size_t) ldy * batch_rows * sizeof(float)));
     if (bf16) gemm.bf16(x, w, y, batch_rows, N, K, ldy, 0.0f);   // the weights on the device (a host pointer reads only under HMM)
     else gemm.f16(x, w, y, batch_rows, N, K, ldy, 0.0f);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
 
     std::vector<float> got((size_t) ldy * batch_rows);
-    cudaMemcpy(got.data(), y, got.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(got.data(), y, got.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
     const int64_t rows = batch_rows <= WIDE ? batch_rows : WIDE;
     int64_t differing_rows = 0, differing_values = 0;
@@ -109,18 +110,18 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     uint16_t* w = nullptr;
     uint16_t* x = nullptr;
     float* y = nullptr;
-    cudaMalloc(&w, weights.size() * sizeof(uint16_t));
-    cudaMalloc(&x, (size_t) K * WIDER * sizeof(uint16_t));
-    cudaMalloc(&y, (size_t) ldy * WIDER * sizeof(float));
-    cudaMemcpy(w, weights.data(), weights.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
-    cudaMemcpy(x, wide_x.data(), wide_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&w, weights.size() * sizeof(uint16_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&x, (size_t) K * WIDER * sizeof(uint16_t)));
+    BASALT_GPU_CHECK(cudaMalloc(&y, (size_t) ldy * WIDER * sizeof(float)));
+    BASALT_GPU_CHECK(cudaMemcpy(w, weights.data(), weights.size() * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    BASALT_GPU_CHECK(cudaMemcpy(x, wide_x.data(), wide_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice));
 
-    cudaMemset(y, 0, (size_t) ldy * WIDE * sizeof(float));
+    BASALT_GPU_CHECK(cudaMemset(y, 0, (size_t) ldy * WIDE * sizeof(float)));
     if (bf16) gemm.bf16(x, w, y, WIDE, N, K, ldy, 0.0f);
     else gemm.f16(x, w, y, WIDE, N, K, ldy, 0.0f);
-    cudaDeviceSynchronize();
+    BASALT_GPU_CHECK(cudaDeviceSynchronize());
     std::vector<float> wide_y((size_t) ldy * WIDE);
-    cudaMemcpy(wide_y.data(), y, wide_y.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    BASALT_GPU_CHECK(cudaMemcpy(wide_y.data(), y, wide_y.size() * sizeof(float), cudaMemcpyDeviceToHost));
 
     uint64_t hash = 1469598103934665603ull;   // the wide product's bits, to compare two builds of a kernel
     for (float v : wide_y) { uint32_t u; std::memcpy(&u, &v, sizeof u); hash = (hash ^ u) * 1099511628211ull; }
@@ -128,9 +129,9 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
     for (int64_t rows : NARROW) check_width(gemm, bf16, g, rows, w, wide_x, wide_y, x, y);
     check_width(gemm, bf16, g, WIDER, w, wide_x, wide_y, x, y);
 
-    cudaFree(w);
-    cudaFree(x);
-    cudaFree(y);
+    BASALT_GPU_CHECK_QUIET(cudaFree(w));
+    BASALT_GPU_CHECK_QUIET(cudaFree(x));
+    BASALT_GPU_CHECK_QUIET(cudaFree(y));
 }
 
 }  // namespace

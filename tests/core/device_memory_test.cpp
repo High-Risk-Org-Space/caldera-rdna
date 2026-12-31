@@ -1,6 +1,7 @@
 // core::device_memory and devices_allocate: a card the runtime cannot serve is reported with the call, the error and the
 // card, and leaves no error behind. Needs a CUDA device; skips (77) without one.
 #include "basalt/core/device.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/gpu/runtime.hpp"
 
@@ -20,7 +21,7 @@ void check(bool ok, const char* what) {
 int main() {
     int n = 0;
     if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
-        cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         std::puts("no CUDA device: skipped");
         return 77;
     }

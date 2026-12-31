@@ -2,6 +2,7 @@
 // ran direct, the batch goes on without a graph for that composition, and a composition captured once the card has room
 // again gets its graph.
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include <cstdio>
 #include <vector>
@@ -56,10 +57,10 @@ int main() {
         return 77;
     }
     cudaStream_t st;
-    cudaStreamCreate(&st);
+    BASALT_GPU_CHECK(cudaStreamCreate(&st));
     int* buf = nullptr;
-    cudaMalloc(&buf, 64 * sizeof(int));
-    cudaMemset(buf, 0, 64 * sizeof(int));
+    BASALT_GPU_CHECK(cudaMalloc(&buf, 64 * sizeof(int)));
+    BASALT_GPU_CHECK(cudaMemset(buf, 0, 64 * sizeof(int)));
     BatchShared sh;
     Fake a(&sh, st, buf), b(&sh, st, buf);
     ModelSession* peers[2] = {&a, &b};
@@ -77,24 +78,25 @@ int main() {
     for (size_t chunk = size_t(1) << 30; chunk >= (size_t(1) << 16); chunk >>= 1) {
         void* p = nullptr;
         while (cudaMalloc(&p, chunk) == cudaSuccess) hog.push_back(p);
-        (void) cudaGetLastError();
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
     }
     // A driver that pages device memory (Windows' WDDM) still builds such a graph on a full card: the no-memory path
     // cannot be reached there
     {
         cudaStream_t probe;
-        cudaStreamCreate(&probe);
+        BASALT_GPU_CHECK(cudaStreamCreate(&probe));
         cudaGraph_t g = nullptr;
         cudaGraphExec_t ex = nullptr;
-        cudaStreamBeginCapture(probe, cudaStreamCaptureModeThreadLocal);
+        BASALT_GPU_IGNORE(cudaStreamBeginCapture(probe, cudaStreamCaptureModeThreadLocal),
+                          "probe on a full card: capture/instantiate failure is the path under test, checked via built below");
         for (int i = 0; i < kLaunches; ++i) touch<<<1, 1, 0, probe>>>(buf, i);
         const bool built = cudaStreamEndCapture(probe, &g) == cudaSuccess && cudaGraphInstantiate(&ex, g, 0) == cudaSuccess;
-        if (ex) cudaGraphExecDestroy(ex);
-        if (g) cudaGraphDestroy(g);
-        cudaStreamDestroy(probe);
-        (void) cudaGetLastError();
+        if (ex) BASALT_GPU_CHECK_QUIET(cudaGraphExecDestroy(ex));
+        if (g) BASALT_GPU_CHECK_QUIET(cudaGraphDestroy(g));
+        BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(probe));
+        BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
         if (built) {
-            for (void* p : hog) cudaFree(p);
+            for (void* p : hog) BASALT_GPU_CHECK_QUIET(cudaFree(p));
             std::printf("skip: this driver builds a %d-launch graph on a full card\n", kLaunches);
             return 77;
         }
@@ -106,8 +108,8 @@ int main() {
     check(a.forwards == 1 + 2 + 1 + 1, "its windows ran direct (the second also built the failed capture)");
     check(out0 == 7 && out1 == 7, "the picks came back");
 
-    for (void* p : hog) cudaFree(p);
-    (void) cudaGetLastError();
+    for (void* p : hog) BASALT_GPU_CHECK_QUIET(cudaFree(p));
+    BASALT_GPU_IGNORE(cudaGetLastError(), "clearing the expected error from the probe above so it does not surface at the next checked call");
     // the same composition stays graphless; another one, captured with room, gets its graph
     ok = true;
     int before = a.forwards;
@@ -124,7 +126,7 @@ int main() {
     }
     check(ok && sh.graphs.size() == 1, "a composition captured with room again keeps its graph");
     check(a.forwards == before + 1 + 2, "its windows: direct, direct plus capture, then the graph");
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     std::printf(failures == 0 ? "all ok\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
 }

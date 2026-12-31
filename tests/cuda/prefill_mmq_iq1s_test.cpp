@@ -4,6 +4,7 @@
 // relative RMS bound (2e-2), not equality. Three experts with 200, 0 and 57 rows in one launch. Prints a microbench line
 // (microseconds per product, achieved int8 TOP/s). Exit 77 without a CUDA device.
 #include "basalt/ggml/ggml.h"
+#include "basalt/gpu/check.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
 
@@ -30,7 +31,7 @@ void ck(cudaError_t e, const char* what) {
 struct Dev {
     void* p = nullptr;
     explicit Dev(size_t n) { ck(cudaMalloc(&p, std::max<size_t>(n, 16)), "cudaMalloc"); }
-    ~Dev() { cudaFree(p); }
+    ~Dev() { BASALT_GPU_CHECK_QUIET(cudaFree(p)); }
     Dev(const Dev&) = delete;
     Dev& operator=(const Dev&) = delete;
 };
@@ -104,15 +105,15 @@ Result run_case(ggml_type t, int64_t w_rows, int64_t w_cols, const std::vector<i
     ck(cudaDeviceSynchronize(), "run");
 
     cudaEvent_t e0, e1;
-    cudaEventCreate(&e0);
-    cudaEventCreate(&e1);
+    BASALT_GPU_CHECK(cudaEventCreate(&e0));
+    BASALT_GPU_CHECK(cudaEventCreate(&e1));
     const int reps = 20;
-    cudaEventRecord(e0);
+    BASALT_GPU_CHECK(cudaEventRecord(e0));
     for (int i = 0; i < reps; ++i) ctx.run(pr, nullptr);
-    cudaEventRecord(e1);
-    cudaEventSynchronize(e1);
+    BASALT_GPU_CHECK(cudaEventRecord(e1));
+    BASALT_GPU_CHECK(cudaEventSynchronize(e1));
     float ms = 0;
-    cudaEventElapsedTime(&ms, e0, e1);
+    BASALT_GPU_CHECK(cudaEventElapsedTime(&ms, e0, e1));
 
     std::vector<float> y((size_t) rows * (size_t) w_rows);
     ck(cudaMemcpy(y.data(), dy.p, y.size() * 4, cudaMemcpyDeviceToHost), "y");
@@ -235,7 +236,7 @@ bool mmq_checks(ggml_type t, int64_t w_rows, int64_t w_cols, std::mt19937& rng) 
             den += (double) v[(size_t) o] * (double) v[(size_t) o];
         }
     }
-    cudaStreamDestroy(st);
+    BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
     const double rel = std::sqrt(num / den);
     const bool pass = alone_rel < 1e-5 && rev_rel < 1e-5 && rel < 2e-2;
     std::printf("%s %lld x %lld: launch-independent %s (rel RMS %.2e), row order %s (%.2e), against the dp4a matvec rel RMS %.2e  %s\n", ggml_type_name(t), (long long) w_rows,

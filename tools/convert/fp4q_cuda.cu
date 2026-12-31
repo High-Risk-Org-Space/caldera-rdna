@@ -93,7 +93,12 @@ __declspec(dllexport) int fp4q_rows(const uint16_t* w, int64_t rows, int64_t col
     const int64_t n = rows * cols, groups = n / 16;
     if (cols % 16 || n <= 0) return 2;
     if (n > cap) {
-        cudaFree(d_w); cudaFree(d_codes); cudaFree(d_scales);
+        // Cleanup before realloc, in a C-ABI entry point that reports by return code (no throwing
+        // checked-launch helper here): a failed free only leaks the old buffer, and the checked
+        // mallocs below report the failure that matters.
+        if (cudaFree(d_w) != cudaSuccess || cudaFree(d_codes) != cudaSuccess || cudaFree(d_scales) != cudaSuccess) {
+            // leak only; see above
+        }
         if (cudaMalloc(&d_w, n * 2) || cudaMalloc(&d_codes, n / 2) || cudaMalloc(&d_scales, groups)) return 3;
         cap = n;
     }

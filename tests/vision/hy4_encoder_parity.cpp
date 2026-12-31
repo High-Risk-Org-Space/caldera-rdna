@@ -9,6 +9,7 @@
 // merged rows, the newline equal to the file's); and the encoder as a whole against an independent double-precision
 // reference of the merge and projection. Exit status 1 when a gate fails.
 #include <algorithm>
+#include "basalt/gpu/check.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -173,18 +174,18 @@ void check_interp() {
         {2, 2, {3.53853154f,5.27940416f,2.35916686f,6.34249926f}},
     };
     float* d_tab = nullptr;
-    cudaMalloc(&d_tab, table.size() * 4);
-    cudaMemcpy(d_tab, table.data(), table.size() * 4, cudaMemcpyHostToDevice);
+    BASALT_GPU_CHECK(cudaMalloc(&d_tab, table.size() * 4));
+    BASALT_GPU_CHECK(cudaMemcpy(d_tab, table.data(), table.size() * 4, cudaMemcpyHostToDevice));
     for (const Ref& r : refs) {
         const int n = r.gx * r.gy;
         float *d_x = nullptr, *d_b = nullptr;
-        cudaMalloc(&d_x, (size_t) n * E * 4);
-        cudaMalloc(&d_b, E * 4);
-        cudaMemset(d_x, 0, (size_t) n * E * 4);
-        cudaMemset(d_b, 0, E * 4);
+        BASALT_GPU_CHECK(cudaMalloc(&d_x, (size_t) n * E * 4));
+        BASALT_GPU_CHECK(cudaMalloc(&d_b, E * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_x, 0, (size_t) n * E * 4));
+        BASALT_GPU_CHECK(cudaMemset(d_b, 0, E * 4));
         launch_embed_finish_interp(d_x, d_b, d_tab, n, r.gx, r.gy, T, nullptr);
         std::vector<float> x((size_t) n * E);
-        cudaMemcpy(x.data(), d_x, x.size() * 4, cudaMemcpyDeviceToHost);
+        BASALT_GPU_CHECK(cudaMemcpy(x.data(), d_x, x.size() * 4, cudaMemcpyDeviceToHost));
         // row t is merge order; channel 0 and channel 7 (an offset of 3.5 added by the table)
         double worst = 0;
         for (int t = 0; t < n; ++t) {
@@ -194,10 +195,10 @@ void check_interp() {
                               (double) std::fabs(x[(size_t) t * E + 7] - 3.5f - r.v[(size_t) py * r.gx + px])});
         }
         verdict("position table " + std::to_string(r.gy) + "x" + std::to_string(r.gx) + " against torch", worst, 2e-5);
-        cudaFree(d_x);
-        cudaFree(d_b);
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_x));
+        BASALT_GPU_CHECK_QUIET(cudaFree(d_b));
     }
-    cudaFree(d_tab);
+    BASALT_GPU_CHECK_QUIET(cudaFree(d_tab));
 }
 
 // double precision merge, projection and newline of post-encoder rows, to check the end of the pipeline independently

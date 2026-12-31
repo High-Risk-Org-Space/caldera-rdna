@@ -1,6 +1,7 @@
 // tests/core/expert_tier_test.cpp - the shared expert tier on a synthetic pack: its per-layer LRU slots follow a routing
 // stream with an admission threshold exactly as a host model of the rule does, and every resident slot holds the pack's bytes.
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/gpu/check.hpp"
 
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
@@ -209,7 +210,7 @@ int main() {
                 ++checked;
             }
         CHECK(checked == kLayers * kSlots);
-        cudaFreeHost(h_rows);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows));
     }
     // a bounded lend (ExpertTierSpec::lend_segment) with copies weighted by layer: half the arena goes, every layer keeps a
     // prefix of its slots in proportion to its share and its most recently used experts, every slot it says it holds has
@@ -354,7 +355,7 @@ int main() {
             run(200);   // and the restored tier keeps working
             CHECK(bytes_right());
         }
-        cudaFreeHost(h_rows);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows));
     }
     // a second card holding homes of its own: a lookup of one of them is a second card hit, and its slots hold the pack's bytes
     if (n_dev >= 2) {
@@ -380,9 +381,9 @@ int main() {
         spec.gpus.cards[1].device = 1;
         // the card is left room for only some of the homes
         size_t free1 = 0, total1 = 0;
-        cudaSetDevice(1);
+        BASALT_GPU_CHECK(cudaSetDevice(1));
         core::gpu_mem_info(&free1, &total1);
-        cudaSetDevice(0);
+        BASALT_GPU_CHECK(cudaSetDevice(0));
         const uint64_t keep = (uint64_t) 20 << 20;   // what the card leaves for homes above its own buffers: a few of the 48
         spec.peer_reserve_mib = (int) ((free1 - keep) >> 20);
         core::ExpertTier tier(spec);
@@ -437,7 +438,7 @@ int main() {
             std::printf("expert_tier_test: two cards, %lld second-card or bus-fetched lookups, %d experts held by the second card\n",
                         (long long) tier.offloaded(), peer_seen);
         }
-        cudaFreeHost(h_rows);
+        BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows));
     }
     // v8 per-expert compact RAM packing beside GPU homes (homes_.main > 0, homes_.file == 0: e.g. 128 GiB workstation + 64 GiB VRAM)
     {
@@ -826,7 +827,7 @@ int main() {
                     platform::close_fd(v3_fd);
                 }
             }
-            cudaFreeHost(h_rows);
+            BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_rows));
             platform::close_fd(v8_fd);
         }
     }
