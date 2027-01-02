@@ -480,3 +480,25 @@ Proof: `serve/tests/test_phase6_l01.py` (17 tests) in the serve CI suite.
 No AMD GPU here or in CI: cpu tests execute, gpu tests compile/skip only,
 nothing here is AMD-runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L01: 238 open of 261 (13 already-fixed, 10 fixed).
+
+Lane L02 (serve-engine-models, 14/14 fixed; ledger rows
+serve-engine-models F01-F14): ENCV video options allowlisted/typed and
+protocol paths refused with whitespace; `_send` refuses a second line and
+GENT/GEN/STOP/QUIT write under `wlock`; vision encode moved off the cache
+lock onto `encode_lock`; repeated image sources counted per occurrence;
+malformed INFO/READY and out-of-range `batch_slots` are failed starts that
+kill/wait the child and close pumps/log instead of leaking; pump queues
+bounded (4096) and engine/vision lines capped at 1 MiB; VRAM/ENC replies
+routed by the pump to `reply_q` so control commands no longer eat request
+lines; post-SLEEP failure attempts WAKE and wake retires on EngineDied;
+image reads bounded by a 32-place semaphore held by timed-out threads;
+tool/parameter names validated centrally against call-markup structural
+characters (dotted/namespaced names still pass) with structural close tags
+escaped in text; Gemma4 argument values depth-capped with non-finite
+numbers refused; `parse_xslot`/`parse_l3`/`parse_cards` validate arity,
+ranges and expansion; start-log hint/error reads bounded to a 1 MiB tail
+and the narrator is chunk-capped and truncation-safe.
+Proof: `serve/tests/test_phase6_l02.py` (23 tests) in the serve CI suite.
+No AMD GPU here or in CI: cpu tests execute, gpu tests compile/skip only,
+nothing here is AMD-runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L02: 224 open of 261 (13 already-fixed, 24 fixed).

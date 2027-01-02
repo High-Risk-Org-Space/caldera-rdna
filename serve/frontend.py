@@ -262,7 +262,8 @@ VISION_TAGS = {"<|vision_start|>": "\U000F0E03", "<|image_pad|>": "\U000F0E04", 
 # The tool-call tags are special tokens the tokenizer matches in any text; a quoted one would hand the model the real
 # marker. An assistant message keeps its own, since a client replaying raw call text sends the tokens the model wrote.
 TOOL_LITERAL_TAGS = {"</tool_call>": "\U000F0E07", "<tool_call>": "\U000F0E08", "<tool_response>": "\U000F0E09",
-                     "</tool_response>": "\U000F0E0A"}
+                     "</tool_response>": "\U000F0E0A", "</parameter>": "\U000F0E0B", "</invoke>": "\U000F0E0C",
+                     "</function>": "\U000F0E0D"}
 LITERAL_TAGS = {**THINK_TAGS, **VISION_TAGS, **TOOL_LITERAL_TAGS}
 THINK_MARKS = {v: k for k, v in LITERAL_TAGS.items()}
 CONTROL_MARK0 = 0xF0E10      # control-token marks start here
@@ -613,6 +614,37 @@ def stable_tool_order(tools: list[dict], name_of) -> list[dict]:
     return sorted(tools, key=lambda t: pos[name_of(t)])
 
 
+_STRUCTURAL = frozenset('<>"\'=\\')     # characters that break out of call markup in some dialect
+
+
+def check_tool_name(name, what: str = "a tool name") -> str:
+    """A tool or parameter name that can go into every dialect's call markup verbatim: no whitespace,
+    quotes, angle brackets or other structural characters. Namespaces with '.', '-' and ':' pass."""
+    if not isinstance(name, str) or not name or len(name) > 256 \
+            or any(c.isspace() or ord(c) < 32 or c in _STRUCTURAL for c in name):
+        raise ValueError(f"{what} {name!r} cannot be written in a tool call: no whitespace, quotes or "
+                         "angle brackets")
+    return name
+
+
+def _check_param_keys(schema, what: str) -> None:
+    """Every property name in a parameter schema, nested included, is a writable parameter name."""
+    stack, seen = [schema], 0
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > 10000 or not isinstance(node, dict):
+            continue
+        props = node.get("properties")
+        if isinstance(props, dict):
+            for key in props:
+                check_tool_name(key, f"{what} parameter name")
+        stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        for v in node.values():
+            if isinstance(v, list):
+                stack.extend(x for x in v if isinstance(x, dict))
+
+
 def _tool_list(value, wrapper: str | None) -> list[dict]:
     """A request's tools as named objects, in the OpenAI shape (`wrapper` "function") or Anthropic's (None);
     anything else is a ValueError, no value is no tools. A tool's schema ("parameters" / "input_schema") is an object
@@ -630,10 +662,13 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
         fn = t.get(wrapper, t) if wrapper and t.get("type") == wrapper else t
         if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or not fn["name"]:
             raise ValueError(f"tools[{i}] has no name: each tool must be {shape}")
+        check_tool_name(fn["name"], f"tools[{i}] name")
         schema = fn.get(key)
         if schema is not None and not isinstance(schema, dict):
             raise ValueError(f'tools[{i}] ({fn["name"]}): "{key}" must be an object (the JSON schema of its '
                              f"parameters), not {type(schema).__name__}")
+        if isinstance(schema, dict):
+            _check_param_keys(schema, f'tools[{i}] ({fn["name"]})')
     return stable_tool_order(tools, lambda t: (t.get(wrapper, t) if wrapper and t.get("type") == wrapper else t)["name"])
 
 
@@ -667,11 +702,14 @@ def _checked_tool_call(call: dict, label: str = "each tool call") -> dict:
     name = fn.get("name")
     if not isinstance(name, str) or not name:
         raise ValueError(f"{label} must have a string name")
+    check_tool_name(name, f"{label} name")
     args = fn.get("arguments")
     if args is None:
         args = {}
     elif not isinstance(args, dict):
         args = {"arguments": args}
+    for key in args:
+        check_tool_name(key, f"{label} parameter name")
     return {**call, "function": {"name": name, "arguments": args}}
 
 

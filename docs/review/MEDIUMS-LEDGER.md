@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 10 |
-| Open now | 238 |
+| Fixed in phase 6 so far | 24 |
+| Open now | 224 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 238 open + 13 already-fixed + 10 fixed | 261 |
+| Check: 224 open + 13 already-fixed + 24 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/14; convert-a 7/3; convert-b 10/9; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/3; convert-b 10/9; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -63,7 +63,7 @@ already fixed), then fixes what remains item by item.
 | Lane | Open | Scope |
 |---|---:|---|
 | L01 | 0 | serve-core (serve/api, router, monitor) — done, 10 fixed |
-| L02 | 14 | serve-engine-models (serve/engine, serve/models) |
+| L02 | 0 | serve-engine-models (serve/engine, serve/models) — done, 14 fixed |
 | L03 | 12 | convert-a + convert-b remaining (tools/convert) |
 | L04 | 8 | native-parsing: GGUF/pack_json/tokenizer/grammar arena |
 | L05 | 8 | native-parsing: schema/planner/bench/serve contracts |
@@ -86,7 +86,7 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **238** | |
+| **Total open** | **224** | |
 
 ## serve-core (10 deduped, 0 open)
 
@@ -103,24 +103,24 @@ already fixed), then fixes what remains item by item.
 | serve-core 10 | correctness-robustness | [memory-safety] Request images are fully read into RAM before the waiting-bytes budget is checked | batch1/serve-core-findings.md:271 | fixed | fixed L01: media waiting-bytes reserved per item as read (refuse before reading the rest), repeated source held once, 128 items/request cap |
 | serve-core 11 | concurrency-lifetime | [concurrency] run() accounting runs under status_lock, including a disk write; an accounting error wedges status | batch1/serve-core-findings.md:305 | fixed | fixed L01: run/run_raw accounting guarded, busy/live cleanup in finally, totals snapshot under lock with disk write + done lines after it |
 
-## serve-engine-models (14 deduped, 14 open)
+## serve-engine-models (14 deduped, 0 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
-| serve-engine-models F01 | security | [security] Video options interpolated unsanitised into the ENCV protocol line | batch1/serve-engine-models-findings.md:8 | open | L02 |
-| serve-engine-models F02 | concurrency-lifetime | [security] _send and direct stdin writes have no newline-injection guard and inconsistent locking | batch1/serve-engine-models-findings.md:27 | open | L02 |
-| serve-engine-models F03 | concurrency-lifetime | [concurrency] Vision lock held across the whole encode (up to 300 s) | batch1/serve-engine-models-findings.md:50 | open | L02 |
-| serve-engine-models F04 | correctness-robustness | [correctness] Vision.read counts a repeated source once toward the request byte cap | batch1/serve-engine-models-findings.md:71 | open | L02 |
-| serve-engine-models F05 | correctness-robustness | [error-handling] Malformed READY/INFO during start leaks a running engine and the narrator | batch1/serve-engine-models-findings.md:119 | open | L02 |
-| serve-engine-models F06 | concurrency-lifetime | [memory-safety] Engine-reported batch_slots is trusted for unbounded allocation; pump queues and lines are unbounded | batch1/serve-engine-models-findings.md:140 | open | L02 |
-| serve-engine-models F07 | concurrency-lifetime | [concurrency] _vram_command/_encode consume and discard unrelated reply lines | batch1/serve-engine-models-findings.md:163 | open | L02 |
-| serve-engine-models F08 | correctness-robustness | [error-handling] sleep() leaves the engine cache down if ram_check raises; wake() state on EngineDied | batch1/serve-engine-models-findings.md:211 | open | L02 |
-| serve-engine-models F09 | concurrency-lifetime | [concurrency] _bounded spawns an unbounded daemon thread per read; timeouts leak threads and buffers | batch1/serve-engine-models-findings.md:244 | open | L02 |
-| serve-engine-models F10 | security | [security] Tool names and parameter keys interpolated into call markup without escaping (all dialects) | batch1/serve-engine-models-findings.md:286 | open | L02 |
-| serve-engine-models F11 | bounds-overflow | [memory-safety] Gemma4 _value recurses on nested arrays/objects with no depth cap; float overflow emits Infinity | batch1/serve-engine-models-findings.md:316 | open | L02 |
-| serve-engine-models F12 | bounds-overflow | [correctness] parse_xslot accepts malformed accept tuples that crash _slot; counts/slots unvalidated | batch1/serve-engine-models-findings.md:346 | open | L02 |
-| serve-engine-models F13 | correctness-robustness | [memory-safety] parse_l3 expands ranges without bound | batch1/serve-engine-models-findings.md:371 | open | L02 |
-| serve-engine-models F14 | correctness-robustness | [performance] Start-failure log reads are unbounded; narrator re-reads a newline-less log every 50 ms | batch1/serve-engine-models-findings.md:397 | open | L02 |
+| serve-engine-models F01 | security | [security] Video options interpolated unsanitised into the ENCV protocol line | batch1/serve-engine-models-findings.md:8 | fixed | fixed L02: video_words allowlist {fps,max_frames,max_tokens} typed/range-checked; protocol paths with whitespace/control refused in vision and engine encode paths; serve/tests/test_phase6_l02.py |
+| serve-engine-models F02 | concurrency-lifetime | [security] _send and direct stdin writes have no newline-injection guard and inconsistent locking | batch1/serve-engine-models-findings.md:27 | fixed | fixed L02: _send refuses newline/CR; GENT/GEN, STOP and QUIT writes under wlock; embeddings path validated as one protocol word; serve/tests/test_phase6_l02.py |
+| serve-engine-models F03 | concurrency-lifetime | [concurrency] Vision lock held across the whole encode (up to 300 s) | batch1/serve-engine-models-findings.md:50 | fixed | fixed L02: separate encode_lock; cache lock only for pin/check/publish, encode outside it (Vision and EngineVision); serve/tests/test_phase6_l02.py |
+| serve-engine-models F04 | correctness-robustness | [correctness] Vision.read counts a repeated source once toward the request byte cap | batch1/serve-engine-models-findings.md:71 | fixed | fixed L02: Vision.read counts each occurrence toward IMAGE_REQUEST_BYTES before appending; serve/tests/test_phase6_l02.py |
+| serve-engine-models F05 | correctness-robustness | [error-handling] Malformed READY/INFO during start leaks a running engine and the narrator | batch1/serve-engine-models-findings.md:119 | fixed | fixed L02: malformed INFO/READY is a failed start with child kill/wait, pump join, stream/log close (no leaked engine/narrator); serve/tests/test_phase6_l02.py |
+| serve-engine-models F06 | concurrency-lifetime | [memory-safety] Engine-reported batch_slots is trusted for unbounded allocation; pump queues and lines are unbounded | batch1/serve-engine-models-findings.md:140 | fixed | fixed L02: batch_slots validated 0..1024 else failed start; pump queues bounded 4096; engine/vision lines capped 1MiB with tail dropped; serve/tests/test_phase6_l02.py |
+| serve-engine-models F07 | concurrency-lifetime | [concurrency] _vram_command/_encode consume and discard unrelated reply lines | batch1/serve-engine-models-findings.md:163 | fixed | fixed L02: pump routes VRAM/ENC replies (and ERR while a VRAM command is outstanding) to reply_q; a timeout retires the engine so no stale reply survives; serve/tests/test_phase6_l02.py |
+| serve-engine-models F08 | correctness-robustness | [error-handling] sleep() leaves the engine cache down if ram_check raises; wake() state on EngineDied | batch1/serve-engine-models-findings.md:211 | fixed | fixed L02: post-SLEEP failure attempts WAKE before re-raising; wake treats EngineDied like ValueError and retires the engine; serve/tests/test_phase6_l02.py |
+| serve-engine-models F09 | concurrency-lifetime | [concurrency] _bounded spawns an unbounded daemon thread per read; timeouts leak threads and buffers | batch1/serve-engine-models-findings.md:244 | fixed | fixed L02: bounded-read semaphore (32); a timed-out read thread keeps its place until it ends, saturation refuses; serve/tests/test_phase6_l02.py |
+| serve-engine-models F10 | security | [security] Tool names and parameter keys interpolated into call markup without escaping (all dialects) | batch1/serve-engine-models-findings.md:286 | fixed | fixed L02: tool/parameter names validated centrally (no whitespace/quotes/angle/structural chars) in tool lists, schemas and call history; structural close tags added to literal-tag escaping; serve/tests/test_phase6_l02.py |
+| serve-engine-models F11 | bounds-overflow | [memory-safety] Gemma4 _value recurses on nested arrays/objects with no depth cap; float overflow emits Infinity | batch1/serve-engine-models-findings.md:316 | fixed | fixed L02: Gemma4 _value depth cap 64 (ValueError, not RecursionError); non-finite numbers refused, allow_nan=False on emission; serve/tests/test_phase6_l02.py |
+| serve-engine-models F12 | bounds-overflow | [correctness] parse_xslot accepts malformed accept tuples that crash _slot; counts/slots unvalidated | batch1/serve-engine-models-findings.md:346 | fixed | fixed L02: parse_xslot requires exactly accepted/offered pairs, slot in range, counts non-negative, bounded accept list; serve/tests/test_phase6_l02.py |
+| serve-engine-models F13 | correctness-robustness | [memory-safety] parse_l3 expands ranges without bound | batch1/serve-engine-models-findings.md:371 | fixed | fixed L02: parse_l3 range/total expansion capped (8192), lo<=hi; parse_cards rejects negative/non-finite/empty-bus entries; serve/tests/test_phase6_l02.py |
+| serve-engine-models F14 | correctness-robustness | [performance] Start-failure log reads are unbounded; narrator re-reads a newline-less log every 50 ms | batch1/serve-engine-models-findings.md:397 | fixed | fixed L02: start hint/error log reads bounded to 1MiB tail; narrator chunk-capped, truncation resets position, huge newline-less line skipped; serve/tests/test_phase6_l02.py |
 
 ## convert-a (7 deduped, 3 open)
 

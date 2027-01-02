@@ -542,10 +542,18 @@ def _read_allowed_url(source: str, allowed: ImageSources, watch: _Watch, kind: K
 
 
 # ------------------------------------------------------------------------------------------------ the one entry
+BOUNDED_READS_MAX = 32
+_BOUNDED_READS = threading.BoundedSemaphore(BOUNDED_READS_MAX)   # read threads at once; a timed-out read keeps its place
+                                                  # until its thread ends, so repeats cannot pile up threads
+
+
 def _bounded(read, allowed: ImageSources, source: str, kind: Kind = IMAGE) -> bytes:
     """`read(watch)` with a deadline, whatever blocks it. A slow host's connection is ended at the deadline, so its
     thread ends too. A name lookup or a dead network mount cannot be ended: that thread stays until the system gives
     up, as a daemon, and the request goes on."""
+    if not _BOUNDED_READS.acquire(timeout=IMAGE_READ_S):
+        raise ImageRefused(f"too many {kind.noun} sources are being read at once; try again shortly",
+                           f"too many reads: peer={shown(allowed.peer)}")
     done: queue.Queue = queue.Queue(1)
     watch = _Watch()
 
@@ -556,6 +564,7 @@ def _bounded(read, allowed: ImageSources, source: str, kind: Kind = IMAGE) -> by
             done.put((None, e))
         finally:
             watch.close()
+            _BOUNDED_READS.release()
 
     threading.Thread(target=run, daemon=True, name="image-read").start()
     try:

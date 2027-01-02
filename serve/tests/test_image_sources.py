@@ -1389,8 +1389,11 @@ class LocalBounds(unittest.TestCase):
         f.write_bytes(PNG)
         g.write_bytes(PNG + b"2")
         from serve.engine import vision
+        with mock.patch.object(vision, "IMAGE_REQUEST_BYTES", len(PNG) * 3):
+            self.assertEqual(v.read([str(f), str(f), str(f)], LOCAL), [PNG] * 3)   # read once, counted per copy
         with mock.patch.object(vision, "IMAGE_REQUEST_BYTES", len(PNG) + 1):
-            self.assertEqual(v.read([str(f), str(f), str(f)], LOCAL), [PNG] * 3)   # one source, read once
+            with self.assertRaisesRegex(ValueError, "request's images are larger"):
+                v.read([str(f), str(f)], LOCAL)          # a repeat is encoded per copy, so it counts per copy
             with self.assertRaisesRegex(ValueError, "request's images are larger"):
                 v.read([str(f), str(g)], LOCAL)
 

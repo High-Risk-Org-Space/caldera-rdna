@@ -13,19 +13,28 @@ from serve.util.loglevel import ERR, WARN, engine_line, unstamp
 
 
 DRAFT_HEAD_FAIL = "the draft head does not fit"
+LOG_TAIL_BYTES = 1 << 20        # a start's log is read at most this far back for hints/errors
+LOG_CHUNK_BYTES = 256 << 10     # one narrator read; a newline-less line is not re-read whole
+
+
+def _log_tail(log: str | None, offset: int) -> str:
+    """The last LOG_TAIL_BYTES of `log` from `offset`, as text ("" when unreadable)."""
+    if not log:
+        return ""
+    try:
+        with open(log, "rb") as f:
+            f.seek(0, 2)
+            start = max(offset, f.tell() - LOG_TAIL_BYTES)
+            f.seek(start)
+            return f.read(LOG_TAIL_BYTES).decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return ""
 DRAFT_HEAD_HINT = "free VRAM, or run without the drafter (--spec 0)"
 
 
 def start_failure_hint(log: str | None, offset: int) -> str:
     """Advice when the start failed because the MTP draft head did not fit the free VRAM; "" for other failures."""
-    if not log:
-        return ""
-    try:
-        with open(log, "rb") as f:
-            f.seek(offset)
-            text = f.read().decode("utf-8", "replace")
-    except (OSError, ValueError):
-        return ""
+    text = _log_tail(log, offset)
     if DRAFT_HEAD_FAIL not in text:
         return ""
     said = [e.text for x in text.splitlines()
@@ -515,14 +524,7 @@ def engine_error(line: str):
 
 def start_errors(log: str | None, offset: int) -> list[str]:
     """The engine's error lines this start wrote to its log."""
-    if not log:
-        return []
-    try:
-        with open(log, "rb") as f:
-            f.seek(offset)
-            lines = f.read().decode("utf-8", "replace").splitlines()
-    except (OSError, ValueError):
-        return []
+    lines = _log_tail(log, offset).splitlines()
     return [e for x in lines if (e := engine_error(unstamp(x.strip()))) is not None]
 
 
@@ -540,9 +542,15 @@ def narrate_start(log_path: str, offset: int, done: threading.Event, heartbeat=2
         stop = done.wait(0.05)               # often: a row's rate is timed by when its lines are read
         try:
             with open(log_path, "rb") as f:
+                f.seek(0, 2)
+                if f.tell() < pos:                  # truncated/rotated: narration starts over
+                    pos = 0
                 f.seek(pos)
-                chunk = f.read()
+                chunk = f.read(LOG_CHUNK_BYTES)
         except OSError:
+            chunk = b""
+        if chunk and b"\n" not in chunk and len(chunk) >= LOG_CHUNK_BYTES:
+            pos += len(chunk)                       # one huge newline-less line: skip past it, do not re-read
             chunk = b""
         if chunk.count(b"\n"):
             cut = chunk.rfind(b"\n") + 1

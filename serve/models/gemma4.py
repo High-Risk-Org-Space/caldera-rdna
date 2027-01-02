@@ -12,6 +12,7 @@ The call grammar follows the Gemma 4 tool parsers of vLLM (Apache-2.0) and llama
 from __future__ import annotations
 
 import json
+import math
 import re
 
 from serve import frontend
@@ -49,11 +50,16 @@ def _colon(s: str, i: int):
     return None
 
 
-def _value(s: str, i: int):
+VALUE_DEPTH_MAX = 64            # nested arrays/objects in one call argument
+
+
+def _value(s: str, i: int, depth: int = 0):
     """(value, end) of the value written at `s[i:]`, or None while the text may still grow into one. A bare value ends
     before the `,`, `}` or `]` that follows it. Text that cannot be a value is a ValueError."""
     if i >= len(s):
         return None
+    if depth > VALUE_DEPTH_MAX:
+        raise ValueError("a call argument is nested too deeply")
     if s.startswith(QUOTE, i):
         j = s.find(QUOTE, i + len(QUOTE))
         return None if j < 0 else (s[i + len(QUOTE):j], j + len(QUOTE))
@@ -64,7 +70,7 @@ def _value(s: str, i: int):
                 return None
             if s[pos] == "]":
                 return items, pos + 1
-            r = _value(s, pos)
+            r = _value(s, pos, depth + 1)
             if r is None:
                 return None
             items.append(r[0])
@@ -96,7 +102,7 @@ def _value(s: str, i: int):
                 return None
             if s[pos] != ":":
                 raise ValueError("an object key is not followed by :")
-            r = _value(s, pos + 1)
+            r = _value(s, pos + 1, depth + 1)
             if r is None:
                 return None
             obj[key], pos = r
@@ -113,7 +119,12 @@ def _value(s: str, i: int):
     if raw in _WORDS:
         return _WORDS[raw], min(ends)
     if _NUMBER.fullmatch(raw):
-        return (float(raw) if any(c in raw for c in ".eE") else int(raw)), min(ends)
+        if any(c in raw for c in ".eE"):
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError(f"{raw!r} is not a finite number")
+            return value, min(ends)
+        return int(raw), min(ends)
     raise ValueError(f"{raw!r} is no value")
 
 
@@ -144,7 +155,7 @@ class Gemma4Parser:
         """Writes the pending key and `value` into the arguments."""
         self.args[self.key] = value
         self._args(out, ("" if self.first else ",") + json.dumps(self.key, ensure_ascii=False) + ":" +
-                   json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+                   json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
         self.first = False
 
     def _close(self, out: list) -> None:

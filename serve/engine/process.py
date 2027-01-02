@@ -71,6 +71,38 @@ from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_ke
 
 
 _WAKE = object()
+QUEUE_LINES_MAX = 4096          # engine lines buffered per queue; the pump blocks past it (backpressure)
+LINE_BYTES_MAX = 1 << 20        # one engine stdout line; the rest of an over-long line is dropped
+BATCH_SLOTS_MAX = 1024          # engine-reported batch_slots beyond this is a malformed start
+
+
+def bounded_lines(stream):
+    """`stream`'s lines, each at most LINE_BYTES_MAX characters: an over-long line's tail is read and
+    dropped, so a flooding engine cannot grow one line without bound."""
+    readline = getattr(stream, "readline", None)
+    if readline is None:                                # an iterable of lines: cap each as it comes
+        for line in stream:
+            yield line if len(line) <= LINE_BYTES_MAX else line[:LINE_BYTES_MAX] + "\n"
+        return
+    while True:
+        line = readline(LINE_BYTES_MAX + 1)
+        if not line:
+            return
+        if len(line) > LINE_BYTES_MAX and not line.endswith("\n"):
+            while True:
+                chunk = readline(LINE_BYTES_MAX + 1)
+                if not chunk or chunk.endswith("\n"):
+                    break
+            line = line[:LINE_BYTES_MAX] + "\n"
+        yield line
+
+
+def protocol_word(value, what: str) -> str:
+    """`value` as one protocol word; whitespace or control characters would split/inject a line."""
+    text = str(value)
+    if not text or any(c.isspace() or ord(c) < 32 for c in text):
+        raise ValueError(f"{what} {text!r} cannot go on the engine protocol line")
+    return text
 
 
 class WakeEvent(threading.Event):
@@ -293,6 +325,13 @@ class ProcessEngine:
     silent_note = None                   # why the server ended a silent engine
     last_err = None                      # an ERR that was the last stdout line
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
+
+    wlock = threading.Lock()             # class fallback; __new__ gives each engine its own
+
+    def __new__(cls, *args, **kwargs):
+        obj = super().__new__(cls)
+        obj.wlock = threading.Lock()                    # exists before any __init__ path runs
+        return obj
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
@@ -454,12 +493,12 @@ class ProcessEngine:
             self.err_pump = threading.Thread(target=pump_lines, args=(proc.stderr, stamped_writer(self.log)), daemon=True)
             self.err_pump.start()
         # the lines come from a thread up to READY, so the read can time out and the rest of the stream stays for _pump
-        ready_q: queue.Queue = queue.Queue()
+        ready_q: queue.Queue = queue.Queue(QUEUE_LINES_MAX)
         ready_pump = threading.Thread(target=self._ready_pump, args=(self.proc, ready_q, self.log), daemon=True)
         self.pump = ready_pump
         ready_pump.start()
         ready_deadline = time.monotonic() + ENGINE_READY_S
-        timed_out = False
+        timed_out = malformed = False
         while True:
             left = ready_deadline - time.monotonic()
             if left <= 0:
@@ -473,15 +512,22 @@ class ProcessEngine:
                 break
             if relay_auto_flags(line):
                 continue
-            if line.startswith("INFO "):
-                self.info.update(info_facts(line))
-                kv_rooms.extend(info_kv_rooms(line))
-            if line.startswith("VIDEO "):                # whether the in-engine encoder reads video
-                self.video = line[6:].strip()
-            if line.startswith("READY"):
-                f = line.split()
-                self.max_context = int(f[1])
-                self.can_stop = "stop" in f[2:]
+            try:
+                if line.startswith("INFO "):
+                    self.info.update(info_facts(line))
+                    kv_rooms.extend(info_kv_rooms(line))
+                if line.startswith("VIDEO "):            # whether the in-engine encoder reads video
+                    self.video = line[6:].strip()
+                if line.startswith("READY"):
+                    f = line.split()
+                    self.max_context = int(f[1])
+                    self.can_stop = "stop" in f[2:]
+                    break
+            except (ValueError, IndexError, OverflowError):
+                # a malformed INFO/READY is a failed start, not a leaked running engine: the
+                # max_context <= 0 cleanup below ends the child, narrator and log
+                self.max_context = 0
+                malformed = True
                 break
         loading.set()
         if log:
@@ -491,7 +537,7 @@ class ProcessEngine:
             except OSError:
                 self.log_ready_pos = 0
         if self.max_context <= 0:
-            if timed_out:                               # still loading, or hung: end it so the turn is not held
+            if timed_out or malformed:                  # hung, or malformed READY/INFO: end it, do not leak it
                 try:
                     self.proc.kill()
                 except OSError:
@@ -519,7 +565,9 @@ class ProcessEngine:
                     except (OSError, ValueError):
                         pass
             self.log = None
-            if timed_out:
+            if malformed:
+                reason = "the engine sent a malformed INFO/READY line"
+            elif timed_out:
                 reason = f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
             elif errors := start_errors(log, log_start):   # the engine's own reason
                 reason = "; ".join(dict.fromkeys(errors))
@@ -532,16 +580,41 @@ class ProcessEngine:
             self.info["version"] = str(self.info["engine"])
         self.ended = False                              # READY: alive from here
         # stdout is pumped on a thread so requests can wait with a timeout
-        self.lines: queue.Queue = queue.Queue()
-        self.prompt_q: queue.Queue = queue.Queue()      # the engine's answers to held prompts
-        self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
+        self.lines: queue.Queue = queue.Queue(QUEUE_LINES_MAX)
+        self.prompt_q: queue.Queue = queue.Queue(QUEUE_LINES_MAX)   # answers to held prompts
+        self.trace_q: queue.Queue = queue.Queue(QUEUE_LINES_MAX)    # TRACE answers, never a reply line
+        self.reply_q: queue.Queue = queue.Queue(QUEUE_LINES_MAX)    # VRAM/ENC answers, routed by the pump
+        self._awaiting_vram = False                     # a plain ERR is the VRAM command's while this is set
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
-        asked = int(flag_value(args, "--max-running") or 0)
-        self.batch = int(self.info.get("batch_slots") or 0)
+        try:
+            asked = int(flag_value(args, "--max-running") or 0)
+            self.batch = int(self.info.get("batch_slots") or 0)
+        except (ValueError, OverflowError):
+            asked, self.batch = 0, -1
+        if not 0 <= self.batch <= BATCH_SLOTS_MAX:
+            # a bogus slot count sizes every per-slot list: refuse the start, ending the child
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.ended = True
+            ready_pump.join(timeout=2)
+            if self.err_pump is not None:
+                self.err_pump.join(timeout=2)
+            for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr, self.log):
+                if stream is not None and stream is not subprocess.DEVNULL:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+            self.log = None
+            raise EngineStartError(f"the engine reported batch_slots={self.info.get('batch_slots')!r}, "
+                                   f"outside 0..{BATCH_SLOTS_MAX}", log)
         if asked and self.batch != asked:
             print(f"[server] warning: {asked} running requests asked, the engine runs {self.batch or 'one'}", flush=True)
         self.slot_order = list(range(self.batch))
-        self.slot_q = [queue.Queue() for _ in range(self.batch)]
+        self.slot_q = [queue.Queue(QUEUE_LINES_MAX) for _ in range(self.batch)]
         self.slot_busy = [False] * self.batch
         # tokens each slot holds (the engine's count, kept up to date as requests end), when it was last used, and a
         # count of its changes: what a prompt's held prefix said of the slot is stale once the slot changed
@@ -591,7 +664,7 @@ class ProcessEngine:
         """The engine's first lines up to READY, for a read that can time out; None when its output closed first."""
         done = False
         try:
-            for line in proc.stdout:
+            for line in bounded_lines(proc.stdout):
                 line = engine_line(line)
                 log_unparsed(line, log)
                 out.put(line)
@@ -607,9 +680,11 @@ class ProcessEngine:
     def _pump(self):
         proc, lines, log = self.proc, self.lines, self.log   # a restart replaces all three
         slot_q, prompt_q, trace_q = self.slot_q, self.prompt_q, self.trace_q
+        reply_q = getattr(self, "reply_q", None)
+        reply_q = getattr(self, "reply_q", None)
         line = None
         try:
-            for line in proc.stdout:
+            for line in bounded_lines(proc.stdout):
                 line = engine_line(line)
                 log_unparsed(line, log)
                 if line.startswith(AUTO_FLAGS):             # printed once, before READY; never a reply line
@@ -649,6 +724,14 @@ class ProcessEngine:
                 if line.startswith("PROMPT "):              # the answer to a held prompt, for whoever sent it
                     prompt_q.put(line)
                     continue
+                if reply_q is not None and (line.startswith(("VRAM ", "ENC OK", "ENC ERR"))
+                                            or (line.startswith("ERR") and getattr(self, "_awaiting_vram", False))):
+                    reply_q.put(line)                       # a control command's answer, not a request's
+                    continue
+                if reply_q is not None and (line.startswith(("VRAM ", "ENC OK", "ENC ERR"))
+                                            or (line.startswith("ERR") and getattr(self, "_awaiting_vram", False))):
+                    reply_q.put(line)                       # a control command's answer, not a request's
+                    continue
                 if slot_q and self.proc is proc:
                     self.batch_progress = time.monotonic()
                 if line.startswith(("BT ", "BP ", "BDONE ")) and slot_q:   # a batch slot's own lines (BT <slot> <id> [<id> ..])
@@ -673,6 +756,10 @@ class ProcessEngine:
             lines.put(None)
             prompt_q.put(None)
             trace_q.put(None)
+            if reply_q is not None:
+                reply_q.put(None)
+            if reply_q is not None:
+                reply_q.put(None)
             for q in slot_q:
                 q.put(None)
 
@@ -887,11 +974,18 @@ class ProcessEngine:
         ValueError: not asleep (the engine is as it was)."""
         with self.sleep_lock:
             out = self._vram_command("SLEEP", timeout)
-            why = ram_check() if ram_check is not None else None
-            held = None
-            if why is None:
-                held = vram.process_by_gpu(self.proc.pid)   # what the driver is about to move out of VRAM, per card
-                why = suspend.suspend(self.proc.pid)
+            try:
+                why = ram_check() if ram_check is not None else None
+                held = None
+                if why is None:
+                    held = vram.process_by_gpu(self.proc.pid)   # what the driver moves out of VRAM, per card
+                    why = suspend.suspend(self.proc.pid)
+            except BaseException:
+                try:
+                    self._vram_command("WAKE", timeout)     # the cache is down: bring it back before failing
+                except Exception:
+                    pass
+                raise
             if why is not None:
                 self._vram_command("WAKE", timeout)
                 raise why if isinstance(why, ValueError) else ValueError(why)    # a RamShort keeps its numbers
@@ -915,7 +1009,7 @@ class ProcessEngine:
                 self.asleep = False
                 try:
                     return self._vram_command("WAKE", timeout)
-                except ValueError as e:                 # its caches could not come back: start it again
+                except (ValueError, EngineDied) as e:   # its caches could not come back: start it again
                     why = str(e)
             self.asleep = False
             self.silent_note = f"waking the model failed ({why})"
@@ -932,15 +1026,24 @@ class ProcessEngine:
         if not self.alive():
             raise EngineDied("the engine is not running")
         what = command.split()[0]
+        q = getattr(self, "reply_q", None) or self.lines
+        self._awaiting_vram = True
         try:
             self._send(command)
         except EngineDied:
+            self._awaiting_vram = False
             self._retire(f"the {what} command failed")
             raise
         deadline = time.monotonic() + timeout
+        try:
+            return self._vram_reply(q, what, deadline)
+        finally:
+            self._awaiting_vram = False
+
+    def _vram_reply(self, q, what: str, deadline: float) -> dict:
         while True:
             try:
-                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                line = q.get(timeout=max(0.1, deadline - time.monotonic()))
             except queue.Empty:
                 self._retire(f"the {what} command timed out")
                 raise EngineDied(f"the engine did not answer the {what} command") from None
@@ -1003,12 +1106,23 @@ class ProcessEngine:
         """ENC: the engine's in-process image encoder reads each (image file, output file) of `jobs` and answers one
         `OK <n> <nx> <ny> <ms>` line per image. Caller holds the service FIFO; with batch slots the control lines are
         taken here too (a decoding slot pauses for the encode). ValueError carries the engine's refusal."""
-        return self._encode(("ENCM " if register else "ENC ") + " ".join(f"{img} {out}" for img, out in jobs), len(jobs), "image", timeout)
+        pairs = " ".join(f"{protocol_word(img, 'an image path')} {protocol_word(out, 'an output path')}"
+                         for img, out in jobs)
+        return self._encode(("ENCM " if register else "ENC ") + pairs, len(jobs), "image", timeout)
 
     def encode_video(self, video, out, words: str = "", timeout: float | None = None) -> str:
         """ENCV: the engine's in-process encoder reads the video file and writes one record per group to `out`; its
         `OK <groups> <nx> <ny> <ms> <time,...>` line. As encode_images otherwise."""
-        return self._encode(f"ENCV {video} {out} {words}".rstrip(), 1, "video", timeout)[0]
+        for word in words.split():
+            k, sep, v = word.partition("=")
+            if not sep or not k.isidentifier():
+                raise ValueError(f"video option {word!r} is not a name=value word")
+            try:
+                float(v)
+            except ValueError:
+                raise ValueError(f"video option {word!r} is not numeric") from None
+        return self._encode(f"ENCV {protocol_word(video, 'a video path')} {protocol_word(out, 'an output path')} "
+                            f"{words}".rstrip(), 1, "video", timeout)[0]
 
     def _retire(self, why: str) -> None:
         """End the engine after an encode timeout: a late reply leaves the command stream unsafe to
@@ -1036,13 +1150,14 @@ class ProcessEngine:
                     next(turn)
             except StopIteration:
                 have_ctl = True
+        q = getattr(self, "reply_q", None) or self.lines
         try:
             self._send(command)
             deadline = time.monotonic() + timeout
             got: list[str] = []
             while len(got) < replies:
                 try:
-                    line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                    line = q.get(timeout=max(0.1, deadline - time.monotonic()))
                 except queue.Empty:
                     self._retire(f"the {what} command timed out")
                     raise EngineDied(f"the engine did not answer the {what} command") from None
@@ -1149,6 +1264,8 @@ class ProcessEngine:
         return f" cvec={int(on)}" if isinstance(on, bool) else ""
 
     def _send(self, text: str, *, target=None):
+        if "\n" in text or "\r" in text:
+            raise ValueError(f"an engine command must be one line, not {text!r}")
         try:
             proc, lock = (self.proc, self.wlock) if target is None else target
             with lock:
@@ -2166,17 +2283,19 @@ class ProcessEngine:
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
+        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} " \
+               f"{protocol_word(embeddings, 'an embeddings path')}" if embeddings else \
             f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
         try:
-            if text is not None:
-                body = text.text
-                clip = " clip=1" if text.clip else ""
-                self.proc.stdin.write(f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
-                                      f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
-            else:
-                self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")
-            self.proc.stdin.flush()
+            with self.wlock:                            # one writer at a time, like _send
+                if text is not None:
+                    body = text.text
+                    clip = " clip=1" if text.clip else ""
+                    self.proc.stdin.write(f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
+                                          f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
+                else:
+                    self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")
+                self.proc.stdin.flush()
         except OSError:                                  # the pipe is gone: the engine died
             raise self._died() from None
         done = False
@@ -2195,9 +2314,8 @@ class ProcessEngine:
                     if not self.can_stop:
                         return                            # an engine that cannot stop early: STOP and drain below
                     try:
-                        self.proc.stdin.write("STOP\n")
-                        self.proc.stdin.flush()
-                    except OSError:
+                        self._send("STOP")
+                    except Exception:
                         pass
                     soft_sent = True
                 if cancel.is_set():
@@ -2279,9 +2397,8 @@ class ProcessEngine:
             if not done:                                  # consumer left early: STOP and drain to DONE
                 if self.can_stop:
                     try:
-                        self.proc.stdin.write("STOP\n")
-                        self.proc.stdin.flush()
-                    except OSError:
+                        self._send("STOP")
+                    except Exception:
                         pass
                 # never wait untimed: this holds the request FIFO. With STOP the whole drain gets the current
                 # allowance; without it the engine runs to max_new, so each line only has to come in time.
@@ -2349,8 +2466,9 @@ class ProcessEngine:
         try:
             if not exited:
                 try:
-                    self.proc.stdin.write("QUIT\n")
-                    self.proc.stdin.flush()
+                    with self.wlock:
+                        self.proc.stdin.write("QUIT\n")
+                        self.proc.stdin.flush()
                     self.proc.stdin.close()  # the engine must see EOF before shutdown
                     self.proc.wait(timeout=self.quit_s)
                 except (OSError, ValueError, subprocess.TimeoutExpired):

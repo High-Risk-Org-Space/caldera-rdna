@@ -34,15 +34,31 @@ COUNTS = ("windows", "tokens", "hits", "lookups", "offloaded", "files")
 GAP_COUNTS = ("window_gpu", "cpu_offload", "kv", "emit", "idle", "command", "other")
 
 
+SLOT_MAX = 1024                 # a slot id past this is not a slot this server runs
+ACCEPT_MAX = 1024               # accept entries on one XSLOT line
+
+
 def parse_xslot(line: str) -> tuple[int, dict] | None:
-    """An XSLOT line as (slot, counts); None when it is not one."""
+    """An XSLOT line as (slot, counts); None when it is not one. Every count is non-negative, the slot
+    is in range, and each accept entry is exactly accepted/offered, so _slot can unpack safely."""
     f = line.split()
     if len(f) < 9 or f[0] != "XSLOT":
         return None
     try:
+        slot = int(f[1])
         counts = dict(zip(COUNTS, (int(x) for x in f[2:8])))
-        accept = [] if f[8] == "-" else [tuple(int(v) for v in p.split("/")) for p in f[8].split(",")]
-        return int(f[1]), {**counts, "accept": accept}
+        accept = []
+        if f[8] != "-":
+            for p in f[8].split(","):
+                a, sep, o = p.partition("/")
+                if not sep or "/" in o:
+                    return None
+                accept.append((int(a), int(o)))
+        if not 0 <= slot < SLOT_MAX or len(accept) > ACCEPT_MAX \
+                or any(v < 0 for v in counts.values()) \
+                or any(a < 0 or o < 0 for a, o in accept):
+            return None
+        return slot, {**counts, "accept": accept}
     except ValueError:
         return None
 
@@ -306,13 +322,19 @@ def parse_cards(words) -> dict[str, dict]:
     out = {}
     for part in str(words or "").split(";"):
         f = part.split("/")
-        if len(f) != 5:
+        if len(f) != 5 or not norm_bus(f[0]):
             continue
         try:
-            out[norm_bus(f[0])] = {"expert_slots": int(f[1]), "h2d_gbps": None if f[2] == "-" else float(f[2]),
-                                   "experts": int(f[3]) << 20, "kv": None if f[4] == "-" else int(f[4]) << 20}
+            slots, experts = int(f[1]), int(f[3])
+            gbps = None if f[2] == "-" else float(f[2])
+            kv = None if f[4] == "-" else int(f[4])
         except ValueError:
             continue
+        if slots < 0 or experts < 0 or (kv is not None and kv < 0) \
+                or (gbps is not None and not (gbps >= 0 and gbps != float("inf"))):
+            continue
+        out[norm_bus(f[0])] = {"expert_slots": slots, "h2d_gbps": gbps,
+                               "experts": experts << 20, "kv": None if kv is None else kv << 20}
     return out
 
 
@@ -332,15 +354,24 @@ def parse_peer_slots(words) -> dict[str, dict]:
     return out
 
 
+L3_CPUS_MAX = 8192              # logical processors named across all L3 groups
+L3_GROUPS_MAX = 1024
+
+
 def parse_l3(words) -> list[list[int]]:
-    """INFO cpu_l3=0-7,16-23;8-15,24-31 as the logical processors of each L3 cache."""
-    groups = []
-    for part in str(words or "").split(";"):
+    """INFO cpu_l3=0-7,16-23;8-15,24-31 as the logical processors of each L3 cache. Ranges are
+    validated and the total expansion is capped: one INFO line cannot allocate a billion ints."""
+    groups, total = [], 0
+    for part in str(words or "").split(";")[:L3_GROUPS_MAX]:
         g = []
         for r in part.split(","):
             lo, _, hi = r.partition("-")
             if lo.isdigit() and (not hi or hi.isdigit()):
-                g.extend(range(int(lo), int(hi or lo) + 1))
+                lo_i, hi_i = int(lo), int(hi or lo)
+                if hi_i < lo_i or hi_i >= L3_CPUS_MAX or total + (hi_i - lo_i + 1) > L3_CPUS_MAX:
+                    continue
+                total += hi_i - lo_i + 1
+                g.extend(range(lo_i, hi_i + 1))
         if g:
             groups.append(g)
     return groups
