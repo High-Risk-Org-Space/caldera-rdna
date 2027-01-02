@@ -17,12 +17,14 @@ Coverage: 946/946 functions reviewed, static only. Severity: High = memory-safet
 - Impact: only rank and in-file bytes are checked. A tensor with huge kernel dim but small total elems (or ne[1]/ne[2] inconsistent with in_ch/out_ch/groups) makes conv1d/conv_transpose1d read weights out of bounds during decode. `snac.rates`/`snac.dilations` values are likewise unvalidated (`cfg_.rates.push_back(static_cast<int>(d));` :440), so zero/negative/huge rates reach decode sizing.
 - Fix: check ne[0]*ne[1]*ne[2] == kernel*in_per_group*out_ch (transpose variant accordingly), kernel>0; range-check rates/dilations and decoder_dim multiples.
 - Test: GGUF with in_conv weight ne=[100000,1,1] but 8 elems in file; rates=[0], rates=[-1], dilations=[2^40]; expect load rejection, ASan-clean decode attempt.
+- Status: closed (phase 5 group 2, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6d).
 
 ### F-AUDIO-4 — Qwen3-TTS upsample decode: no weight-size validation
 - Category: OOB read. `src/audio/qwen3_tts.cpp` (qwen3_tts_upsample_decode and synthetic init)
 - Impact: in/up/res/out weights, biases, alphas and in_ch mismatches are trusted; conv ops read past short vectors. RVQ overload with num_codebooks>16 silently zero-fills extra codebooks (wrong latents, no error); negative config dims become huge size_t allocations before validation.
 - Fix: validate every weight vector size against config at entry; reject num_codebooks>16 or handle explicitly.
 - Test: call decode with each weight vector truncated by one element under ASan; num_codebooks=17 expecting error.
+- Status: closed (phase 5 group 2, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6d).
 
 ### F-AUDIO-1 — encode_wav_f32 heap OOB write past ~1G samples
 - Category: overflow/OOB write. `include/basalt/audio/wav.hpp:98-110`
@@ -30,6 +32,7 @@ Coverage: 946/946 functions reviewed, static only. Severity: High = memory-safet
 - Impact: count > 2^30 truncates data_bytes, allocation shrinks, loop writes the full count — heap buffer overflow write. Reachable if a caller encodes >1G float samples (long TTS output concatenated).
 - Fix: reject count > (UINT32_MAX-44)/4 (and same audit for pcm16 header truncation).
 - Test: unit call with count=2^30+1 under ASan (allocation will fail first on small machines — use a counting allocator or check the guard returns error before allocating).
+- Status: closed (phase 5 group 2, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6d).
 
 ### F-SPEC-1 — Controller::observe / mtp_accept OOB on k or position > K_MAX
 - Category: OOB write/read, public API. `src/spec/controller.cpp:57-70`, `include/basalt/spec/controller.hpp:58`
@@ -37,6 +40,7 @@ Coverage: 946/946 functions reviewed, static only. Severity: High = memory-safet
 - Impact: choose() caps k at K_MAX=8, but observe() is public and trusts Choice.k; k>8 writes past `std::array<double, K_MAX> mtp_p_`. mtp_accept(position) is unchecked entirely.
 - Fix: clamp/reject k>K_MAX in observe; bounds-check mtp_accept.
 - Test: observe({Mtp, 64}, 64, 0) and mtp_accept(64) under ASan/UBSan.
+- Status: closed (phase 5 group 2, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6d).
 
 ### F-SPEC-3 — dflash2 block_layers: segment count unchecked vs fixed stack arrays
 - Category: OOB write. `include/basalt/spec/dflash2_block.hpp:95-131`
@@ -44,6 +48,7 @@ Coverage: 946/946 functions reviewed, static only. Severity: High = memory-safet
 - Impact: S > kWindowSegsMax (64) overflows gs[] (and wsegs.row0[]); AQ=n_head*head_dim int overflow; negative r0 cast to size_t; draft_path B<=0 passes negative rows to kernels; context_layers dereferences dk[l]/dv[l] unchecked.
 - Fix: reject S>kWindowSegsMax, validate shape products in int64, check segment pointers.
 - Test: block_layers with S=65 dummy segments under ASan.
+- Status: closed (phase 5 group 2, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6d).
 
 ### F-DENSE-3 — batch_attn drops q/k/v biases; std batch path runs GDN layers as attention
 - Category: silent wrong output. `src/dense/forward.cpp:1025-1048` vs `:1191-1193`; `:1244-1248`

@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1388 | 12621 |
+| cpp | 1389 | 12632 |
 | cuda | 283 | 5505 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
 | python | 359 | 6842 |
 | shell | 7 | 11 |
 
-Total: 2081 source files, 25535 function
-definitions. Call edges: 37370 resolved to one definition,
-52277 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56938 external/unresolved
+Total: 2082 source files, 25546 function
+definitions. Call edges: 37396 resolved to one definition,
+52294 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56960 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -92,13 +92,13 @@ in `ANALYSIS.md`.
 | `tests/vision` | 136 | 12 | 0 |
 | `serve/api` | 124 | 12 | 0 |
 | `serve/util` | 111 | 11 | 0 |
+| `engine/spec` | 89 | 10 | 0 |
 | `tests/platform` | 88 | 13 | 0 |
 | `engine/diffusion` | 87 | 8 | 16 |
-| `engine/spec` | 83 | 9 | 0 |
 | `tests/cuda` | 69 | 6 | 0 |
 | `engine/artifact` | 68 | 5 | 0 |
+| `engine/audio` | 68 | 8 | 0 |
 | `engine/models/qwen35` | 66 | 2 | 0 |
-| `engine/audio` | 65 | 8 | 0 |
 | `tests/model` | 64 | 10 | 3 |
 | `tools/quality_suite` | 58 | 6 | 0 |
 | `engine/models/qwen3_moe` | 48 | 2 | 0 |
@@ -107,8 +107,8 @@ in `ANALYSIS.md`.
 | `engine/ngram` | 36 | 1 | 0 |
 | `scripts` | 34 | 6 | 6 |
 | `tests/diffusion` | 30 | 3 | 0 |
+| `tests/audio` | 29 | 4 | 0 |
 | `tools/migrations` | 28 | 4 | 0 |
-| `tests/audio` | 27 | 4 | 0 |
 | `tests/ngram` | 27 | 3 | 0 |
 | `tools/codegraph` | 22 | 1 | 3 |
 | `tests/spec` | 14 | 4 | 0 |

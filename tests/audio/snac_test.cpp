@@ -182,6 +182,20 @@ void test_wav_round_trip() {
     const auto s4 = static_cast<int16_t>(read_u16_le(wav.data() + 52));
     check(s0 == -32767 && std::abs(s1 + 16384) <= 1 && s2 == 0 && std::abs(s3 - 16384) <= 1 && s4 == 0,
           "PCM16 clamps [-1.5, NaN] and scales normalized samples");
+
+    // F-AUDIO-1: a count past the 32-bit RIFF limit must be refused before
+    // allocating or reading samples (nullptr proves no read happens); the
+    // truncated data_bytes used to shrink the allocation under the loop.
+    const size_t f32_limit = (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(float);
+    check(encode_wav_f32(nullptr, f32_limit + 1).empty(),
+          "encode_wav_f32 rejects count past RIFF limit without reading samples");
+    check(encode_wav_f32(nullptr, 1).empty(), "encode_wav_f32 rejects null samples");
+    const size_t pcm_limit = (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(int16_t);
+    check(encode_wav_pcm16(nullptr, pcm_limit + 1).empty(),
+          "encode_wav_pcm16 rejects count past RIFF limit without reading samples");
+    const std::vector<uint8_t> wav32 = encode_wav_f32(samples, 5, 24000, 1);
+    check(wav32.size() == 44 + 20 && read_u32_le(wav32.data() + 40) == 20,
+          "encode_wav_f32 legitimate count still encodes");
 }
 
 void test_synthetic_snac_forward() {
@@ -213,8 +227,12 @@ void test_synthetic_snac_forward() {
     check(bounded && energy > 0.0f, "SNAC output samples are finite, in [-1, 1], and non-zero");
 }
 
-void test_gguf_audio_codec_loader() {
-    // Build a minimal GGUF v3 file with small SNAC weights in the temp directory and load via FileRange.
+// Builds a minimal GGUF v3 SNAC codec (codebook 8, latent 4, decoder 8,
+// rates/dilations as given, one tensor's shape optionally replaced) and
+// reports whether SnacDecoder::open accepts it.
+bool gguf_open_accepts(const std::vector<int32_t>& rates, const std::vector<int32_t>& dilations,
+                       int32_t decoder_dim = 8, const std::string& mutate_name = "",
+                       const std::vector<int64_t>& mutate_ne = {}) {
     const std::string path = (std::filesystem::temp_directory_path() / "snac_test_codec.gguf").string();
     std::vector<uint8_t> buf;
     auto push_bytes = [&](const void* p, size_t n) {
@@ -253,6 +271,7 @@ void test_gguf_audio_codec_loader() {
     };
     std::vector<TDesc> tensors;
     auto add_t = [&](const std::string& name, std::vector<int64_t> ne, float val) {
+        if (name == mutate_name) ne = mutate_ne;
         int64_t n = 1;
         for (int64_t d : ne) n *= d;
         tensors.push_back({name, std::move(ne), 0, std::vector<float>(static_cast<size_t>(n), val)});
@@ -283,9 +302,9 @@ void test_gguf_audio_codec_loader() {
     push_kv_i32("snac.sample_rate", 24000);
     push_kv_i32("snac.codebook_size", 8);
     push_kv_i32("snac.latent_dim", 4);
-    push_kv_i32("snac.decoder_dim", 8);
-    push_kv_arr_i32("snac.rates", {2});
-    push_kv_arr_i32("snac.dilations", {1});
+    push_kv_i32("snac.decoder_dim", decoder_dim);
+    push_kv_arr_i32("snac.rates", rates);
+    push_kv_arr_i32("snac.dilations", dilations);
 
     uint64_t cur_off = 0;
     for (auto& t : tensors) {
@@ -311,12 +330,35 @@ void test_gguf_audio_codec_loader() {
     std::string err;
     const bool opened = dec.open(basalt::core::FileRange(path), err);
     std::remove(path.c_str());
-    check(opened, "SnacDecoder::open loads GGUF audio/codec from FileRange");
-
+    if (!opened) return false;
     std::vector<float> pcm;
     const std::vector<OrpheusFrame> frames = {{1, {2, 3}, {4, 5, 6, 7}}};
-    check(dec.decode_frames(frames, pcm, err) && pcm.size() == 8,
-          "loaded GGUF SnacDecoder decodes 1 frame to 4*2=8 samples");
+    return dec.decode_frames(frames, pcm, err) && pcm.size() == 8;
+}
+
+void test_gguf_audio_codec_loader() {
+    check(gguf_open_accepts({2}, {1}), "SnacDecoder::open loads GGUF audio/codec and decodes 1 frame to 8 samples");
+    // F-AUDIO-3 falsifiers: shape/rate/dilation lies the old loader accepted.
+    check(!gguf_open_accepts({2}, {1}, 8, "snac.in_conv.weight", {100000, 1, 1}),
+          "GGUF in_conv huge kernel / wrong channels rejected");
+    check(!gguf_open_accepts({2}, {1}, 8, "snac.in_conv.weight", {7, 8, 4}),
+          "GGUF in_conv swapped in/out channels rejected");
+    check(!gguf_open_accepts({2}, {1}, 8, "snac.block.0.up.weight", {4, 8, 4}),
+          "GGUF up_conv swapped in/out channels rejected");
+    check(!gguf_open_accepts({2}, {1}, 8, "snac.block.0.up.weight", {8, 4, 8}),
+          "GGUF up_conv kernel inconsistent with rate rejected");
+    check(!gguf_open_accepts({0}, {1}), "GGUF rates=[0] rejected");
+    check(!gguf_open_accepts({-1}, {1}), "GGUF rates=[-1] rejected");
+    check(!gguf_open_accepts({65}, {1}), "GGUF rates=[65] rejected");
+    check(!gguf_open_accepts({2}, {0}), "GGUF dilations=[0] rejected");
+    check(!gguf_open_accepts({2}, {1 << 30}), "GGUF dilations=[2^30] rejected");
+    check(!gguf_open_accepts({2}, {1}, 9), "GGUF odd decoder_dim for halving stages rejected");
+
+    SnacDecoder dec;
+    SnacConfig bad;
+    bad.rates = {0};
+    dec.init_synthetic(bad);
+    check(!dec.loaded(), "init_synthetic with rates=[0] stays unloaded");
 }
 
 }  // namespace

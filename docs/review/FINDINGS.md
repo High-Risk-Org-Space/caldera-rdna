@@ -231,6 +231,25 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    halves of 25/27 (no Windows runner) and a live shared-arena engine pair
    plus HeadDraws draws on AMD hardware; 9060 XT commands in
    docs/testing-amd.md.
+6d. **Theme 6, group 2: audio/spec (5).** Status 2027-01-02 (phase 5
+   group 2): engine-misc F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3
+   closed (ledger: 16 distinct open after group 1, 11 distinct after this
+   group). F-AUDIO-3: SNAC GGUF conv tensors must match in/out/groups
+   exactly (transpose variant likewise, up-kernel tied to its rate), and
+   rates/dilations/decoder_dim pass one range validator shared with
+   synthetic init. F-AUDIO-4: Qwen3-TTS decode validates every
+   weight/bias/alpha size against the channel walk before the first conv;
+   num_codebooks > 16 is rejected instead of zero-filled. F-AUDIO-1: the
+   WAV f32/pcm16 encoders refuse counts past the 32-bit RIFF limit before
+   allocating. F-SPEC-1: Controller::observe clamps k to K_MAX and
+   mtp_accept reads 0 outside [0,K_MAX). F-SPEC-3: a GPU-header-free
+   validator checks segment count, shape products, row partition and
+   caches at block_layers/context_layers/draft_path entry (abort on a
+   reason). Proof: cpu-labelled snac_test, qwen3_tts_test and spec_tests
+   executing in HIP CI, each crafted input beside its legitimate
+   counterpart. Runtime-unproven: dflash2 launches on AMD hardware (the
+   validator is cpu-proven, the kernels compile/skip only); 9060 XT
+   commands in docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias

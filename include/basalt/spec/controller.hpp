@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace basalt::spec {
@@ -55,7 +56,11 @@ public:
     /// After verification: `accepted` of the `k` drafted tokens matched (a prefix).
     void observe(const Choice& c, int accepted, int lookup_match);
 
-    double mtp_accept(int position) const { return mtp_p_[position]; }     // position 0 = first draft token
+    /// Position 0 = first draft token; positions outside [0, K_MAX) read 0
+    /// (no such draft position exists) instead of indexing past the array.
+    double mtp_accept(int position) const {
+        return position >= 0 && position < K_MAX ? mtp_p_[static_cast<size_t>(position)] : 0.0;
+    }
     double lookup_accept(int match) const { return lookup_q_[bucket(match)]; }
     const CostModel& cost() const { return cost_; }
 

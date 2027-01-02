@@ -1,5 +1,6 @@
 // tests/spec/controller_test.cpp - the speculation controller's decisions (no model, no GPU).
 #include "basalt/spec/controller.hpp"
+#include "basalt/spec/dflash2_validate.hpp"
 
 #include <cstdio>
 
@@ -68,6 +69,59 @@ int run_controller_test() {
             ch = c.choose(0, 0, true);
         }
         std::printf("  p=%.2f: %s k=%d, %.1f tok/s\n", p, name(ch.source), ch.k, 1000 * ch.tokens_per_ms);
+    }
+    {   // F-SPEC-1: a hand-built Choice past K_MAX / position past the array
+        Controller c;
+        c.observe(Choice{Source::Mtp, 64, 1.0, 0.0}, 64, 0);
+        c.observe(Choice{Source::Mtp, 64, 1.0, 0.0}, 0, 0);
+        c.observe(Choice{Source::Lookup, 64, 1.0, 0.0}, 64, 20);
+        check(c.mtp_accept(64) == 0.0 && c.mtp_accept(-1) == 0.0 && c.mtp_accept(K_MAX) == 0.0,
+              "mtp_accept outside [0,K_MAX) reads 0, not past the array");
+        check(c.mtp_accept(0) > 0.0 && c.mtp_accept(K_MAX - 1) > 0.0,
+              "mtp_accept inside range still reads learned values after oversized observe");
+        const Choice ch = c.choose(0, 0, true);
+        check(ch.k >= 0 && ch.k <= K_MAX, "choose still caps k after oversized observe");
+    }
+    {   // F-SPEC-3: dflash2 entry validation (the launchers abort on a reason)
+        using namespace basalt::spec::dflash2;
+        const ShapeView sh{256, 8, 2, 32, 64, 16, 128};
+        SegView segs[65];
+        int r0[66];
+        for (int k = 0; k < 65; ++k) { segs[k] = {4, 10, 1024, 0, true, true}; r0[k] = 4 * k; }
+        r0[65] = 260;
+        check(validate_block_layers(2, sh, 64, segs, r0, 256, 1024) == nullptr,
+              "block_layers validation accepts S=64");
+        check(validate_block_layers(2, sh, 65, segs, r0, 260, 1024) != nullptr,
+              "block_layers validation rejects S=65 past the fixed arrays");
+        check(validate_block_layers(2, sh, 0, segs, r0, 0, 1024) != nullptr,
+              "block_layers validation rejects S=0");
+        check(validate_block_layers(2, sh, 1, segs, r0, 5, 1024) != nullptr,
+              "block_layers validation rejects rows disagreeing with B");
+        SegView bad = segs[0];
+        bad.B = -1;
+        check(validate_block_layers(2, sh, 1, &bad, r0, 4, 1024) != nullptr,
+              "block_layers validation rejects negative B");
+        bad = segs[0];
+        bad.has_k = false;
+        check(validate_block_layers(2, sh, 1, &bad, r0, 4, 1024) != nullptr,
+              "block_layers validation rejects missing cache");
+        ShapeView wide = sh;
+        wide.n_head = 1 << 20;
+        wide.head_dim = 1 << 20;
+        check(validate_block_layers(2, wide, 1, segs, r0, 4, 1024) != nullptr,
+              "block_layers validation rejects AQ int overflow");
+        check(validate_context_layers(2, sh, 4, true, true, 0, 1024) == nullptr,
+              "context_layers validation accepts sane args");
+        check(validate_context_layers(2, sh, 4, false, true, 0, 1024) != nullptr,
+              "context_layers validation rejects missing cache");
+        check(validate_context_layers(2, sh, -1, true, true, 0, 1024) != nullptr,
+              "context_layers validation rejects negative rows");
+        check(validate_draft_path(1000, 4, 8, 16, true) == nullptr,
+              "draft_path validation accepts sane args");
+        check(validate_draft_path(1000, 0, 8, 16, true) != nullptr,
+              "draft_path validation rejects B=0");
+        check(validate_draft_path(1000, 4, 8, 16, false) != nullptr,
+              "draft_path validation rejects null buffers");
     }
     std::printf("controller tests: %s\n", g_fail ? "FAILED" : "OK");
     return g_fail ? 1 : 0;

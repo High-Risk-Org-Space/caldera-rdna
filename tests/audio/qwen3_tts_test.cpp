@@ -125,12 +125,72 @@ void test_upsample_decode_and_wav() {
           "decoded Qwen3-TTS WAV sample count matches PCM length");
 }
 
+void test_weight_size_validation() {
+    // F-AUDIO-4 falsifiers: every truncated weight/bias/alpha rejected,
+    // num_codebooks > 16 rejected instead of zero-filled.
+    const Qwen3TtsConfig cfg;
+    Qwen3TtsDecoderWeights good;
+    init_synthetic_qwen3_tts_weights(cfg, good, 64, 0.01f);
+    const std::vector<float> latents(static_cast<size_t>(cfg.latent_dim), 0.0f);
+    std::vector<float> pcm;
+    std::string err;
+    check(qwen3_tts_upsample_decode(latents.data(), 1, good, cfg, pcm, err),
+          "upsample_decode accepts intact synthetic weights");
+    auto rejects = [&](const char* what, auto mutate) {
+        Qwen3TtsDecoderWeights w = good;
+        mutate(w);
+        check(!qwen3_tts_upsample_decode(latents.data(), 1, w, cfg, pcm, err), what);
+    };
+    rejects("upsample_decode rejects truncated in_conv weight",
+            [](Qwen3TtsDecoderWeights& w) { w.in_conv.weight.pop_back(); });
+    rejects("upsample_decode rejects truncated in_conv bias",
+            [](Qwen3TtsDecoderWeights& w) { w.in_conv.bias.pop_back(); });
+    rejects("upsample_decode rejects in_conv in_ch mismatch",
+            [](Qwen3TtsDecoderWeights& w) { w.in_conv.in_ch -= 1; });
+    rejects("upsample_decode rejects truncated block snake alpha",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[0].snake_alpha.pop_back(); });
+    rejects("upsample_decode rejects truncated up_conv weight",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[0].up_conv.weight.pop_back(); });
+    rejects("upsample_decode rejects up_conv channel mismatch",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[1].up_conv.in_ch += 1; });
+    rejects("upsample_decode rejects truncated res conv1 weight",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[0].res_units[0].conv1.weight.pop_back(); });
+    rejects("upsample_decode rejects truncated res snake2 alpha",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[0].res_units[0].snake2_alpha.pop_back(); });
+    rejects("upsample_decode rejects truncated res conv2 bias",
+            [](Qwen3TtsDecoderWeights& w) { w.blocks[0].res_units[0].conv2.bias.pop_back(); });
+    rejects("upsample_decode rejects truncated out_snake alpha",
+            [](Qwen3TtsDecoderWeights& w) { w.out_snake_alpha.pop_back(); });
+    rejects("upsample_decode rejects truncated out_conv weight",
+            [](Qwen3TtsDecoderWeights& w) { w.out_conv.weight.pop_back(); });
+
+    Qwen3TtsConfig bad = cfg;
+    bad.num_codebooks = 17;
+    std::vector<Qwen3TtsFrame> frames(1);
+    std::vector<std::vector<float>> codebooks(17, std::vector<float>(
+        static_cast<size_t>(cfg.codebook_size) * cfg.latent_dim, 0.0f));
+    std::vector<float> lat;
+    check(!qwen3_tts_rvq_sum(frames, codebooks, bad, lat, err),
+          "rvq_sum rejects num_codebooks=17 instead of zero-filling");
+    bad = cfg;
+    bad.latent_dim = -1;
+    check(!qwen3_tts_rvq_sum(frames, codebooks, bad, lat, err),
+          "rvq_sum rejects negative latent_dim");
+    check(!qwen3_tts_upsample_decode(latents.data(), 1, good, bad, pcm, err),
+          "upsample_decode rejects negative latent_dim");
+    Qwen3TtsDecoderWeights w;
+    init_synthetic_qwen3_tts_weights(cfg, w, -1, 0.01f);
+    check(w.blocks.empty() && w.in_conv.weight.empty(),
+          "init_synthetic with negative decoder_dim leaves weights empty");
+}
+
 }  // namespace
 
 int main() {
     test_config_defaults();
     test_rvq_summation();
     test_upsample_decode_and_wav();
+    test_weight_size_validation();
     if (failures) {
         std::printf("qwen3_tts_test: FAILED\n");
         return 1;

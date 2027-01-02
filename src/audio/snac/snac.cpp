@@ -185,6 +185,29 @@ void run_conv1d(const float* x, int len, const Conv1DWeights& w, int dilation, b
                      w.out_ch, w.kernel, 1, pad_left, pad_right, dilation, w.groups, y.data());
 }
 
+// One validation for every SNAC config source (GGUF metadata, synthetic
+// init): dimensions and rate/dilation lists bounded so decode sizing in
+// int cannot overflow and each upsample stage halves an even channel count.
+bool snac_config_valid(const SnacConfig& cfg) {
+    if (cfg.sample_rate <= 0 || cfg.sample_rate > 768000 || cfg.codebook_size <= 0 ||
+        cfg.codebook_size > 65536 || cfg.latent_dim <= 0 || cfg.latent_dim > 16384 ||
+        cfg.decoder_dim <= 0 || cfg.decoder_dim > 16384 || cfg.rates.empty() ||
+        cfg.rates.size() > 16 || cfg.dilations.empty() || cfg.dilations.size() > 16)
+        return false;
+    int64_t product = 4;
+    int ch = cfg.decoder_dim;
+    for (int r : cfg.rates) {
+        if (r <= 0 || r > 64 || ch % 2 != 0) return false;
+        product *= r;
+        if (product > (int64_t{1} << 20)) return false;
+        ch /= 2;
+    }
+    if (ch <= 0) return false;
+    for (int d : cfg.dilations)
+        if (d <= 0 || d > 1024) return false;
+    return true;
+}
+
 }  // namespace
 
 bool parse_orpheus_frame(const int32_t token_ids[7], OrpheusFrame& out) {
@@ -229,6 +252,7 @@ size_t parse_orpheus_tokens(const int32_t* tokens, size_t n_tokens, std::vector<
 namespace snac_ops {
 
 void snake1d(const float* x, const float* alpha, float* y, int channels, int length) {
+    if (!x || !alpha || !y || channels <= 0 || length <= 0) return;
     for (int c = 0; c < channels; ++c) {
         const float a = alpha[c];
         const float* xc = x + static_cast<size_t>(c) * length;
@@ -248,10 +272,17 @@ void snake1d(const float* x, const float* alpha, float* y, int channels, int len
 void conv1d(const float* x, int in_ch, int len, const float* weight, const float* bias,
             int out_ch, int kernel, int stride, int pad_left, int pad_right,
             int dilation, int groups, float* y) {
+    if (!x || !weight || !y || in_ch <= 0 || out_ch <= 0 || len <= 0 || kernel <= 0 ||
+        stride <= 0 || dilation <= 0 || groups <= 0 || in_ch % groups != 0 ||
+        out_ch % groups != 0 || pad_left < 0 || pad_right < 0)
+        return;
     const int in_per_group = in_ch / groups;
     const int out_per_group = out_ch / groups;
-    const int out_len = (len + pad_left + pad_right - dilation * (kernel - 1) - 1) / stride + 1;
-    if (out_len <= 0) return;
+    const int64_t out_len64 =
+        (static_cast<int64_t>(len) + pad_left + pad_right -
+         static_cast<int64_t>(dilation) * (kernel - 1) - 1) / stride + 1;
+    if (out_len64 <= 0 || out_len64 > INT_MAX) return;
+    const int out_len = static_cast<int>(out_len64);
 
     for (int oc = 0; oc < out_ch; ++oc) {
         const int g = oc / out_per_group;
@@ -279,8 +310,13 @@ void conv1d(const float* x, int in_ch, int len, const float* weight, const float
 
 void conv_transpose1d(const float* x, int in_ch, int len, const float* weight, const float* bias,
                       int out_ch, int kernel, int stride, int padding, float* y) {
-    const int out_len = (len - 1) * stride - 2 * padding + kernel;
-    if (out_len <= 0) return;
+    if (!x || !weight || !y || in_ch <= 0 || out_ch <= 0 || len <= 0 || kernel <= 0 ||
+        stride <= 0 || padding < 0)
+        return;
+    const int64_t out_len64 =
+        static_cast<int64_t>(len - 1) * stride - 2 * static_cast<int64_t>(padding) + kernel;
+    if (out_len64 <= 0 || out_len64 > INT_MAX) return;
+    const int out_len = static_cast<int>(out_len64);
 
     for (int oc = 0; oc < out_ch; ++oc) {
         const float b = bias ? bias[oc] : 0.0f;
@@ -293,14 +329,14 @@ void conv_transpose1d(const float* x, int in_ch, int len, const float* weight, c
         const float* w_ic = weight + static_cast<size_t>(ic) * out_ch * kernel;
         for (int t = 0; t < len; ++t) {
             const float xv = x_ic[t];
-            const int t_base = t * stride - padding;
+            const int64_t t_base = static_cast<int64_t>(t) * stride - padding;
             for (int oc = 0; oc < out_ch; ++oc) {
                 const float* w_oc = w_ic + static_cast<size_t>(oc) * kernel;
                 float* y_oc = y + static_cast<size_t>(oc) * out_len;
                 for (int k = 0; k < kernel; ++k) {
-                    const int t_out = t_base + k;
+                    const int64_t t_out = t_base + k;
                     if (t_out >= 0 && t_out < out_len) {
-                        y_oc[t_out] += xv * w_oc[k];
+                        y_oc[static_cast<size_t>(t_out)] += xv * w_oc[k];
                     }
                 }
             }
@@ -422,10 +458,17 @@ bool SnacDecoder::open(const core::FileRange& range, std::string& err) {
         return fail("not a snac audio codec (architecture '" + arch + "')");
     }
 
+    bool kv_bad = false;
     auto int_kv = [&](const char* k, int def) {
         auto it = kv.find(k);
-        if (it == kv.end() || !it->second.num || !std::isfinite(it->second.d)) return def;
-        return static_cast<int>(it->second.d);
+        if (it == kv.end()) return def;
+        const double d = it->second.d;
+        if (!it->second.num || !std::isfinite(d) || std::floor(d) != d ||
+            d < static_cast<double>(INT_MIN) || d > static_cast<double>(INT_MAX)) {
+            kv_bad = true;
+            return def;
+        }
+        return static_cast<int>(d);
     };
 
     cfg_ = SnacConfig{};
@@ -435,17 +478,24 @@ bool SnacDecoder::open(const core::FileRange& range, std::string& err) {
     cfg_.decoder_dim = int_kv("snac.decoder_dim", 1024);
     cfg_.causal = int_kv("snac.causal", 0) != 0;
 
-    if (auto it = kv.find("snac.rates"); it != kv.end() && !it->second.arr.empty()) {
-        cfg_.rates.clear();
-        for (double d : it->second.arr) cfg_.rates.push_back(static_cast<int>(d));
-    }
-    if (auto it = kv.find("snac.dilations"); it != kv.end() && !it->second.arr.empty()) {
-        cfg_.dilations.clear();
-        for (double d : it->second.arr) cfg_.dilations.push_back(static_cast<int>(d));
-    }
+    auto int_list_kv = [&](const char* k, std::vector<int>& dst) {
+        auto it = kv.find(k);
+        if (it == kv.end()) return;
+        if (it->second.arr.empty()) { kv_bad = true; return; }
+        dst.clear();
+        for (double d : it->second.arr) {
+            if (!std::isfinite(d) || std::floor(d) != d ||
+                d < static_cast<double>(INT_MIN) || d > static_cast<double>(INT_MAX)) {
+                kv_bad = true;
+                return;
+            }
+            dst.push_back(static_cast<int>(d));
+        }
+    };
+    int_list_kv("snac.rates", cfg_.rates);
+    int_list_kv("snac.dilations", cfg_.dilations);
 
-    if (cfg_.sample_rate <= 0 || cfg_.codebook_size <= 0 || cfg_.latent_dim <= 0 ||
-        cfg_.decoder_dim <= 0 || cfg_.rates.empty() || cfg_.dilations.empty()) {
+    if (kv_bad || !snac_config_valid(cfg_)) {
         return fail("invalid snac hyper-parameters");
     }
 
@@ -530,25 +580,43 @@ bool SnacDecoder::open(const core::FileRange& range, std::string& err) {
         return tensor_to_f32(it->second, dst, err);
     };
 
+    // GGUF ne is innermost-first: conv weight [out, in/groups, kernel] is
+    // ne=[kernel, in/groups, out]; transpose [in, out, kernel] is
+    // ne=[kernel, out, in]. Every dim must match the declared geometry:
+    // rank+bytes alone let a huge kernel with tiny channel dims through,
+    // and decode then read the weight buffer out of bounds (F-AUDIO-3).
     auto load_conv = [&](const std::string& prefix, int in_ch, int out_ch, Conv1DWeights& cw,
-                         bool is_transpose) -> bool {
+                         bool is_transpose, int expected_kernel = 0) -> bool {
         auto it = tensors.find(prefix + ".weight");
         if (it == tensors.end()) {
             err = "missing tensor " + prefix + ".weight";
             return false;
         }
-        if (it->second.ne.size() != 3) {
-            err = "tensor " + prefix + ".weight must be 3D";
+        const auto& ne = it->second.ne;
+        if (ne.size() != 3 || ne[0] <= 0 || ne[0] > INT_MAX ||
+            (expected_kernel > 0 && ne[0] != expected_kernel)) {
+            err = "tensor " + prefix + ".weight has invalid kernel dimension";
             return false;
         }
         cw.in_ch = in_ch;
         cw.out_ch = out_ch;
-        cw.kernel = static_cast<int>(it->second.ne[0]);
+        cw.kernel = static_cast<int>(ne[0]);
         if (is_transpose) {
+            if (ne[1] != out_ch || ne[2] != in_ch) {
+                err = "tensor " + prefix + ".weight shape does not match in/out channels";
+                return false;
+            }
             cw.groups = 1;
         } else {
-            const int in_per_group = static_cast<int>(it->second.ne[1]);
-            cw.groups = (in_per_group > 0 && in_ch % in_per_group == 0) ? (in_ch / in_per_group) : 1;
+            if (ne[2] != out_ch || ne[1] <= 0 || ne[1] > in_ch || in_ch % ne[1] != 0) {
+                err = "tensor " + prefix + ".weight shape does not match in/out channels";
+                return false;
+            }
+            cw.groups = static_cast<int>(in_ch / ne[1]);
+            if (out_ch % cw.groups != 0) {
+                err = "tensor " + prefix + ".weight groups do not divide out channels";
+                return false;
+            }
         }
         if (!tensor_to_f32(it->second, cw.weight, err)) return false;
         return load_vec(prefix + ".bias", out_ch, cw.bias, false);
@@ -572,7 +640,8 @@ bool SnacDecoder::open(const core::FileRange& range, std::string& err) {
         const std::string bp = "snac.block." + std::to_string(i);
         auto& blk = blocks_[i];
         if (!load_vec(bp + ".snake.alpha", ch, blk.snake_alpha, true)) return fail(err);
-        if (!load_conv(bp + ".up", ch, next_ch, blk.up_conv, true)) return fail(err);
+        if (!load_conv(bp + ".up", ch, next_ch, blk.up_conv, true,
+                       cfg_.rates[i] + 2 * (cfg_.rates[i] / 2))) return fail(err);
         blk.res_units.resize(cfg_.dilations.size());
         for (size_t j = 0; j < cfg_.dilations.size(); ++j) {
             const std::string rp = bp + ".res." + std::to_string(j);
@@ -596,6 +665,7 @@ bool SnacDecoder::open(const core::FileRange& range, std::string& err) {
 void SnacDecoder::init_synthetic(const SnacConfig& cfg, float fill_scale) {
     release();
     cfg_ = cfg;
+    if (!snac_config_valid(cfg_)) return;  // loaded_ stays false
 
     auto fill_weights = [&](std::vector<float>& dst, size_t n, float seed) {
         dst.resize(n);
@@ -685,6 +755,11 @@ bool SnacDecoder::decode_frames(const std::vector<OrpheusFrame>& frames, std::ve
         return true;
     }
 
+    if (frames.size() > static_cast<size_t>(INT_MAX) /
+                            static_cast<size_t>(std::max(1, cfg_.samples_per_frame()))) {
+        err = "SNAC frame count too large";
+        return false;
+    }
     const int n_frames = static_cast<int>(frames.size());
     const int vq_len = n_frames * 4;
     const int d = cfg_.latent_dim;
