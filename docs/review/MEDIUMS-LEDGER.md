@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 36 |
-| Open now | 212 |
+| Fixed in phase 6 so far | 44 |
+| Open now | 204 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 212 open + 13 already-fixed + 36 fixed | 261 |
+| Check: 204 open + 13 already-fixed + 44 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/8; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -65,7 +65,7 @@ already fixed), then fixes what remains item by item.
 | L01 | 0 | serve-core (serve/api, router, monitor) — done, 10 fixed |
 | L02 | 0 | serve-engine-models (serve/engine, serve/models) — done, 14 fixed |
 | L03 | 0 | convert-a + convert-b remaining (tools/convert) — done, 12 fixed |
-| L04 | 8 | native-parsing: GGUF/pack_json/tokenizer/grammar arena |
+| L04 | 0 | native-parsing: GGUF/pack_json/tokenizer/grammar arena — done, 8 fixed |
 | L05 | 8 | native-parsing: schema/planner/bench/serve contracts |
 | L06 | 13 | engine-core 33-45 (HIP shim, conversation store, trace, platform) |
 | L07 | 13 | engine-core 46-58 (KV/draft math, cache/arena/peer, load plan) |
@@ -86,7 +86,7 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **212** | |
+| **Total open** | **204** | |
 
 ## serve-core (10 deduped, 0 open)
 
@@ -149,19 +149,19 @@ already fixed), then fixes what remains item by item.
 | convert-b B-10 | silent-fallback | silent corruption — router matching has no margin; bias_vl check skippable | batch2/convert-b-findings.md:152 | fixed | fixed L03: router match requires best/second-best cosine margin; bias/bias_vl presence mismatch refuses instead of skipping; tools/convert/test_converter_integrity.py |
 | convert-b B-11 | pack-parsing | unchecked offsets — parse_stq_layer aliasing/negative offsets; plan geometry unchecked | batch2/convert-b-findings.md:166 | fixed | fixed L03: parse_stq_layer slice bounds + pairwise non-overlap, missing tensors named, rate/geometry positivity, coda split validated against layer count; tools/convert/test_converter_integrity.py |
 
-## native-parsing (17 deduped, 16 open)
+## native-parsing (17 deduped, 8 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
-| native-parsing F-04 | pack-parsing | Virtual GGUF registry: unsynchronized, path-keyed, stale-view risk | batch2/native-parsing-findings.md:60 | open | L04 |
+| native-parsing F-04 | pack-parsing | Virtual GGUF registry: unsynchronized, path-keyed, stale-view risk | batch2/native-parsing-findings.md:60 | fixed | fixed L04: registry mutex + canonical-path key + size/mtime identity stamped at registration, stale view refused at open; gguf_reader_test (spelling, concurrent register/open, stale) |
 | native-parsing F-06 | bounds-overflow | JSON scanner integer overflow (feeds tokenizer and guard) | batch2/native-parsing-findings.md:65 | already-fixed: phase 4 theme 4: JSON scanner integer overflow refused; verified include/basalt/program/json_scan.hpp:85 overflow guard | — (closed) |
-| native-parsing F-07 | pack-parsing | pack_json: double→int UB and textual array extraction | batch2/native-parsing-findings.md:70 | open | L04 |
-| native-parsing F-08 | pack-parsing | pack_json `tensor_layer` signed overflow from tensor name | batch2/native-parsing-findings.md:75 | open | L04 |
-| native-parsing F-09 | bounds-overflow | Tokenizer `token_bytes(id)` unchecked, contrary to its contract | batch2/native-parsing-findings.md:80 | open | L04 |
-| native-parsing F-10 | correctness-robustness | Tokenizer load state: partial/stale state, duplicate ids, merge-table assumption | batch2/native-parsing-findings.md:85 | open | L04 |
-| native-parsing F-12 | correctness-robustness | Grammar arena growth and vocab-trie 32-bit limits | batch2/native-parsing-findings.md:89 | open | L04 |
-| native-parsing F-13 | correctness-robustness | JSON-schema conversion: $ref recursion and quadratic/exponential blowups | batch2/native-parsing-findings.md:93 | open | L04 |
-| native-parsing F-15 | concurrency-lifetime | GPU trace read allocates from header before proving file length | batch2/native-parsing-findings.md:99 | open | L04 |
+| native-parsing F-07 | pack-parsing | pack_json: double→int UB and textual array extraction | batch2/native-parsing-findings.md:70 | fixed | fixed L04: pack_json int_value/int_saturating checked casts (model copies in ernie55/hy4flash/inkling2 routed through them), int_array anchored to a real member outside strings, errno checked, output cleared on failure; gguf_reader_test |
+| native-parsing F-08 | pack-parsing | pack_json `tensor_layer` signed overflow from tensor name | batch2/native-parsing-findings.md:75 | fixed | fixed L04: tensor_layer accumulates capped in int64 (pack_json + deepseek41/ernie55/hy4flash copies), blk.9999999999.x is no layer; gguf_reader_test |
+| native-parsing F-09 | bounds-overflow | Tokenizer `token_bytes(id)` unchecked, contrary to its contract | batch2/native-parsing-findings.md:80 | fixed | fixed L04: token_bytes bounds-checked, empty for id without a token; tokenizer_test |
+| native-parsing F-10 | correctness-robustness | Tokenizer load state: partial/stale state, duplicate ids, merge-table assumption | batch2/native-parsing-findings.md:85 | fixed | fixed L04: failed load clears all state incl. literals (loaded() false), duplicate vocab keys/ids refused, negative token type refused, find_merge/encode_plain guards (no pre-tokenizer, out-of-range/uncovered pieces, >2^31 text); tokenizer_test |
+| native-parsing F-12 | correctness-robustness | Grammar arena growth and vocab-trie 32-bit limits | batch2/native-parsing-findings.md:89 | fixed | fixed L04: arena budget (262144 nodes/65536 sets/4M set elems/1M overflow entries) disables grammar with one log line, budget_exhausted(); Vocab refuses >1MiB token / >256MiB total; grammar_test right-recursive + vocab caps |
+| native-parsing F-13 | correctness-robustness | JSON-schema conversion: $ref recursion and quadratic/exponential blowups | batch2/native-parsing-findings.md:93 | fixed | fixed L04: schema build depth 256 + 100k nodes, collect_variants capped 256, visit_pattern journaled rollback (no map snapshot), optional-property rest rules iterative, not_strings length caps, generated-rule budget 100k/64MiB; grammar_schema_test ($defs chain, 5000 optional, nested unions) |
+| native-parsing F-15 | concurrency-lifetime | GPU trace read allocates from header before proving file length | batch2/native-parsing-findings.md:99 | fixed | fixed L04: trace read proves exact file length before allocating, failed read leaves caller untouched, trailing bytes refused, compare shape-checked, record shape bounded; gpu_check_test wired into CI |
 | native-parsing F-16 | pack-parsing | Memory/peer planner arithmetic on pack-declared sizes | batch2/native-parsing-findings.md:103 | open | L05 |
 | native-parsing F-17 | correctness-robustness | PPL gate crafted base header | batch2/native-parsing-findings.md:107 | open | L05 |
 | native-parsing F-18 | correctness-robustness | Bench KLD base allocation and temp-path handling | batch2/native-parsing-findings.md:111 | open | L05 |

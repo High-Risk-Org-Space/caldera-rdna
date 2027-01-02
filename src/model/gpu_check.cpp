@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace basalt::model {
 
@@ -24,6 +25,9 @@ int argmax(const float* p, int64_t n) {
 Result record_gpu_trace(ModelSession& s, const std::vector<int32_t>& prompt, int steps, int64_t n_vocab, GpuTrace& out,
                         const std::vector<int32_t>* forced) {
     if (prompt.size() < 2) return {Status::Error, "the GPU check needs a prompt of two tokens or more (--tokens-file)"};
+    if (steps < 0 || n_vocab <= 0 || (uint64_t) steps > (uint64_t) (1 << 20) ||
+        (uint64_t) n_vocab > (uint64_t) 1 << 24)
+        return {Status::Error, "the GPU check trace shape is out of range"};
     if (Result r = s.prepare(); !r.ok()) return r;
     out = GpuTrace{};
     out.n_vocab = n_vocab;
@@ -79,11 +83,25 @@ bool read_gpu_trace(const std::string& path, GpuTrace& t, std::string& err) {
     bool ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, kMagic, 8) == 0 && std::fread(head, sizeof head[0], 2, f) == 2 &&
               head[0] > 0 && head[1] >= 0 && head[1] < (1 << 20);
     if (ok) {
-        t.n_vocab = head[0];
-        t.tokens.resize((size_t) head[1]);
-        t.logits.resize((size_t) head[1] * (size_t) head[0]);
-        ok = std::fread(t.tokens.data(), sizeof(int32_t), t.tokens.size(), f) == t.tokens.size() &&
-             std::fread(t.logits.data(), sizeof(float), t.logits.size(), f) == t.logits.size();
+        // Prove the file holds the payload before allocating from its header: a crafted n_vocab
+        // in a tiny file must not size a multi-GB resize. Exact length, no trailing bytes.
+        const uint64_t steps = (uint64_t) head[1], vocab = (uint64_t) head[0];
+        uint64_t payload = 0;
+        ok = vocab <= (std::numeric_limits<uint64_t>::max)() / 4 / (steps ? steps : 1);
+        if (ok) payload = steps * 4 + steps * vocab * 4;
+        long cur = std::ftell(f);
+        ok = ok && cur >= 0 && std::fseek(f, 0, SEEK_END) == 0;
+        long end = ok ? std::ftell(f) : -1;
+        ok = ok && end >= cur && (uint64_t) (end - cur) == payload && std::fseek(f, cur, SEEK_SET) == 0;
+    }
+    if (ok) {
+        GpuTrace tmp;
+        tmp.n_vocab = head[0];
+        tmp.tokens.resize((size_t) head[1]);
+        tmp.logits.resize((size_t) head[1] * (size_t) head[0]);
+        ok = std::fread(tmp.tokens.data(), sizeof(int32_t), tmp.tokens.size(), f) == tmp.tokens.size() &&
+             std::fread(tmp.logits.data(), sizeof(float), tmp.logits.size(), f) == tmp.logits.size();
+        if (ok) t = std::move(tmp);   // a failed read leaves the caller's trace untouched
     }
     std::fclose(f);
     if (!ok) err = path + ": not a GPU check trace";
@@ -93,6 +111,12 @@ bool read_gpu_trace(const std::string& path, GpuTrace& t, std::string& err) {
 GpuCompare compare_gpu_traces(const GpuTrace& ref, const GpuTrace& run) {
     GpuCompare c;
     if (ref.n_vocab != run.n_vocab || ref.n_vocab <= 0) return c;
+    // Each logits vector must hold exactly steps x vocab; a hand-built trace that lies about
+    // its shape is refused rather than read past.
+    auto shape_ok = [](const GpuTrace& t) {
+        return t.n_vocab > 0 && t.logits.size() == t.tokens.size() * (size_t) t.n_vocab;
+    };
+    if (!shape_ok(ref) || !shape_ok(run)) return c;
     const int64_t V = ref.n_vocab;
     c.steps = std::min(ref.steps(), run.steps());
     int agree = 0;

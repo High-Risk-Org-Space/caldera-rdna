@@ -156,7 +156,23 @@ void synthetic() {
     CHECK(whole.encode("x<|ctl|>y", true, {}, {}, ids, err));
     CHECK((ids == std::vector<int32_t>{'x', 261, 'y'}));
     std::string bad;
+    // token_bytes honours its contract for ids without a token (F-09)
+    CHECK(t.token_bytes(-1).empty() && t.token_bytes(99999).empty() && t.token_bytes('a') == "a");
     CHECK(!t.load("{\"a\":1", "", "[]", bad));
+    // a failed reload leaves no partial/stale state: not loaded, no stale literals (F-10)
+    CHECK(!t.loaded() && t.vocab_size() == 0);
+    CHECK(!t.encode("x<usr>y", true, {}, {}, ids, bad));
+    CHECK(t.load(vocab, merges, types, err) && t.loaded());
+    // duplicate ids and duplicate token text are refused, not last-wins
+    CHECK(!t.load("{\"a\":0,\"b\":0}", "", "[1,1]", bad) && !t.loaded());
+    CHECK(!t.load("{\"a\":0,\"a\":1}", "", "[1,1]", bad) && !t.loaded());
+    CHECK(t.load(vocab, merges, types, err));
+    // no pre-tokenizer set: encode fails cleanly instead of dereferencing null
+    {
+        Tokenizer nopre;
+        CHECK(nopre.load(vocab, merges, types, err));
+        CHECK(!nopre.encode("abc", false, {}, {}, ids, bad) && !bad.empty());
+    }
     // Crafted vocabularies are refused before the per-id tables are allocated (phase 4 theme 4): a huge id, a
     // sparse id space, an id that overflows the JSON scanner, and a token type that would wrap to control.
     // The legitimate vocabulary above (263 dense entries, types 1/3/4) loads, as does a holed one within the

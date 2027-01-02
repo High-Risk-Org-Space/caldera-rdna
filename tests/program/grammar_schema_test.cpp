@@ -1286,6 +1286,45 @@ static void test_mixed_union_and_param_close_exclusion() {
     set_tool_form(saved);
 }
 
+static void test_schema_blowup_caps() {
+    std::string err;
+    // Flat $defs chain A->B->C... (shallow JSON, deep build recursion): refused, not a crash.
+    {
+        std::string schema = "{\"$ref\":\"#/$defs/a0\",\"$defs\":{";
+        for (int i = 0; i < 5000; ++i) {
+            if (i) schema += ",";
+            schema += "\"a" + std::to_string(i) + "\":{\"$ref\":\"#/$defs/a" + std::to_string(i + 1) + "\"}";
+        }
+        schema += ",\"a5000\":{\"type\":\"string\"} }}";
+        CHECK(json_schema_to_gbnf(schema, err).empty() && !err.empty());
+    }
+    // A short ref chain still converts and enforces.
+    {
+        auto g = build(R"({"$ref":"#/$defs/a","$defs":{"a":{"$ref":"#/$defs/b"},"b":{"type":"boolean"}}})");
+        CHECK(g && ok(g, "true") && !pre(g, "x"));
+    }
+    // 5000 optional properties: converts (iterative rest rules) and enforces.
+    {
+        std::string schema = "{\"type\":\"object\",\"properties\":{";
+        for (int i = 0; i < 5000; ++i) {
+            if (i) schema += ",";
+            schema += "\"p" + std::to_string(i) + "\":{\"type\":\"integer\"}";
+        }
+        schema += "}}";
+        auto g = build(schema);
+        CHECK(g && ok(g, "{}") && ok(g, R"({"p4999":3})") && !pre(g, R"({"p0":"x)"));
+    }
+    // Nested unions: variant collection is capped, conversion still returns a grammar or an error.
+    {
+        std::string inner = "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"integer\"}}}";
+        std::string schema = inner;
+        for (int i = 0; i < 8; ++i)
+            schema = "{\"anyOf\":[" + schema + "," + schema + "]}";
+        std::string gbnf = json_schema_to_gbnf(schema, err);
+        CHECK(!gbnf.empty() || !err.empty());
+    }
+}
+
 int run_grammar_schema_test() {
     set_test_tool_form();
     test_json_args();
@@ -1307,6 +1346,7 @@ int run_grammar_schema_test() {
     test_schema_regressions();
     test_unordered_nested_objects();
     test_mixed_union_and_param_close_exclusion();
+    test_schema_blowup_caps();
     if (g_fail) { std::printf("grammar_schema_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_schema_test: ok\n");
     return 0;

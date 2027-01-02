@@ -3,6 +3,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -589,15 +590,34 @@ struct SchemaConverter::Impl {
         return excl_value_rule;
     }
 
+    size_t rule_bytes_ = 0;
+    // When set, add_rule journals (key, previous value or empty+flag) so visit_pattern can
+    // roll back exactly what a failed pattern added, in O(added) not O(all rules).
+    std::vector<std::pair<std::string, std::optional<std::string>>>* rule_journal_ = nullptr;
+    std::unordered_set<std::string> journaled_;
+    void journal(const std::string& key) {
+        if (!rule_journal_ || !journaled_.insert(key).second) return;
+        auto it = rules.find(key);
+        rule_journal_->emplace_back(key, it == rules.end() ? std::nullopt : std::optional<std::string>(it->second));
+    }
     std::string add_rule(const std::string& name, const std::string& rule) {
+        // Total generated-grammar budget: optional-property and union shapes otherwise
+        // mint rules quadratically/exponentially from one request schema.
+        if (rules.size() >= 100000 || rule_bytes_ + rule.size() > (size_t{64} << 20)) {
+            errors.push_back("schema generates too many grammar rules");
+            return sanitize(name);
+        }
+        rule_bytes_ += rule.size();
         std::string esc_name = sanitize(name);
         if (rules.find(esc_name) == rules.end() || rules[esc_name] == rule) {
+            journal(esc_name);
             rules[esc_name] = rule;
             return esc_name;
         }
         int i = 0;
         while (rules.find(esc_name + std::to_string(i)) != rules.end() && rules[esc_name + std::to_string(i)] != rule) i++;
         std::string key = esc_name + std::to_string(i);
+        journal(key);
         rules[key] = rule;
         return key;
     }
@@ -633,18 +653,34 @@ struct SchemaConverter::Impl {
     }
 
     std::string visit_pattern(const std::string& pattern, const std::string& name) {
-        auto rules_snapshot = rules;
+        // Roll back only the rules this pattern added (journaled in add_rule), instead of
+        // snapshotting the whole rules map per pattern - O(rules) copies each, O(n^2) overall.
+        std::vector<std::pair<std::string, std::optional<std::string>>> journal;
+        auto* prev_journal = rule_journal_;
+        rule_journal_ = &journal;
+        journaled_.clear();
+        auto rollback = [&] {
+            for (auto& [key, prev] : journal) {
+                if (!prev) rules.erase(key);
+                else rules[key] = *prev;
+            }
+        };
+        std::string out;
         try {
-            return pattern_to_rule(pattern, name);
+            out = pattern_to_rule(pattern, name);
         } catch (const unsupported_pattern& err) {
-            rules = std::move(rules_snapshot);
+            rollback();
+            rule_journal_ = prev_journal;
             warnings.push_back("pattern " + pattern + " is not supported (" + err.what() + "), accepting any string");
             return add_rule(name, prim("string"));
         } catch (const invalid_pattern& err) {
-            rules = std::move(rules_snapshot);
+            rollback();
+            rule_journal_ = prev_journal;
             errors.push_back("Invalid pattern " + pattern + ": " + err.what());
             return "";
         }
+        rule_journal_ = prev_journal;
+        return out;
     }
 
     std::string pattern_to_rule(const std::string& pattern, const std::string& name) {
@@ -889,6 +925,18 @@ struct SchemaConverter::Impl {
 
     // A rule that matches a JSON string that is none of the provided strings.
     std::string not_strings(const std::vector<std::string>& strings) {
+        // The trie walk below recurses once per character of the longest excluded string;
+        // cap total/length so a crafted property name cannot exhaust the stack, and fall
+        // back to the plain string rule (additional keys may then repeat a declared name -
+        // a grammar weakness, recorded as a warning, not a crash).
+        size_t total = 0;
+        for (const std::string& s : strings) {
+            total += s.size();
+            if (s.size() > 1024 || total > 65536) {
+                warnings.push_back("excluded property names too long; additional keys are unconstrained");
+                return prim("string");
+            }
+        }
         std::vector<std::string> encoded;
         encoded.reserve(strings.size());
         for (const auto& s : strings) {
@@ -1149,26 +1197,24 @@ struct SchemaConverter::Impl {
             rule += " (";
             if (!required_kv_rules.empty()) rule += " \",\" space ( ";
 
-            std::function<std::string(size_t, bool)> get_recursive_refs = [&](size_t idx, bool first_is_optional) {
-                std::string res;
-                if (idx >= optional_props.size()) return res;
-                const OptProp& p = optional_props[idx];
-                std::string comma_ref = "( \",\" space " + p.kv_rule + " )";
-                if (first_is_optional) {
-                    res = comma_ref + (p.is_additional ? "*" : "?");
-                } else {
-                    res = p.kv_rule + (p.is_additional ? " " + comma_ref + "*" : "");
-                }
-                if (idx + 1 < optional_props.size()) {
-                    res += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest",
-                                          get_recursive_refs(idx + 1, true));
-                }
-                return res;
-            };
-
-            for (size_t i = 0; i < optional_props.size(); i++) {
+            // rest[i]: optional props i.. as comma-led optionals, built back to front once.
+            // The recursive form rebuilt (and re-walked) the tail for every starting index:
+            // O(n^2) string work and O(n) stack for n optional properties.
+            const size_t n_opt = optional_props.size();
+            std::vector<std::string> rest(n_opt + 1);
+            for (size_t i = n_opt; i-- > 0;) {
+                const OptProp& p = optional_props[i];
+                std::string res = "( \",\" space " + p.kv_rule + " )" + (p.is_additional ? "*" : "?");
+                if (i + 1 < n_opt)
+                    res += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest", rest[i + 1]);
+                rest[i] = std::move(res);
+            }
+            for (size_t i = 0; i < n_opt; i++) {
                 if (i > 0) rule += " | ";
-                rule += get_recursive_refs(i, false);
+                const OptProp& p = optional_props[i];
+                rule += p.kv_rule + (p.is_additional ? " ( \",\" space " + p.kv_rule + " )*" : "");
+                if (i + 1 < n_opt)
+                    rule += " " + add_rule(name + (name.empty() ? "" : "-") + p.name + "-rest", rest[i + 1]);
             }
             if (!required_kv_rules.empty()) rule += " )";
             rule += " )?";

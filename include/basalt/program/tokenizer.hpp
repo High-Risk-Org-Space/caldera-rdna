@@ -71,7 +71,10 @@ public:
     }
 
     /// The raw bytes one token stands for (empty for an id without a token).
-    const std::string& token_bytes(int32_t id) const { return raw_[(size_t) id]; }
+    const std::string& token_bytes(int32_t id) const {
+        static const std::string kEmpty;
+        return id >= 0 && (size_t) id < raw_.size() ? raw_[(size_t) id] : kEmpty;
+    }
     /// Whether `id` is a special/control token (token_type 3 or 4).
     bool is_special(int32_t id) const { return id >= 0 && (size_t) id < special_.size() && special_[(size_t) id] != 0; }
 
@@ -105,6 +108,9 @@ private:
         int32_t result;
     };
 
+    bool load_tables(std::string_view vocab_json, std::string_view merges_txt, std::string_view types_json,
+                     std::string& err);
+    void clear_state();
     int32_t find_merge(int32_t left, int32_t right, uint32_t& rank) const;
     void merge_scan(int32_t* sym, size_t count, std::vector<int32_t>& out) const;
     bool merge_piece(const uint8_t* p, size_t n, std::vector<int32_t>& out, std::string& err);

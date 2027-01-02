@@ -91,6 +91,9 @@ class Vocab {
 public:
     /// `bytes[id]` is the text of token `id` (empty: never allowed, except an end token). `end_ids` are the tokens
     /// that finish generation; they are allowed exactly when the grammar can end.
+    /// Throws std::invalid_argument on a token over 1 MiB or over 256 MiB of token bytes in
+    /// total: trie indices/depth are 32-bit packed, and a pack-controlled giant token must be
+    /// refused at build instead of truncating the walk.
     Vocab(std::vector<std::string> bytes, std::vector<int32_t> end_ids);
     size_t size() const { return bytes_.size(); }
     const std::string& bytes(int32_t id) const { return bytes_[(size_t) id]; }
@@ -142,7 +145,11 @@ public:
     /// The output so far is a complete sentence (an end token is allowed). True while inactive.
     bool accepting() const;
     /// No continuation exists.
-    bool dead() const { return active_ && set_id_ == 0; }
+    bool dead() const { return active_ && set_id_ == 0 && !budget_exhausted(); }
+    /// The interned-stack arena hit its budget and the grammar disabled itself (accepts
+    /// everything, logged once) rather than growing without bound on a right-recursive
+    /// grammar over a long generation.
+    bool budget_exhausted() const;
     /// Whether this state carries regex trigger patterns (the inactive tail they search is safety-capped).
     bool has_patterns() const { return !triggers_.patterns.empty(); }
     /// Bytes currently buffered in the inactive trigger tail.

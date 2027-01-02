@@ -682,6 +682,24 @@ struct GrammarState::Arena {
         uint32_t parent;
     };
     static constexpr size_t kMaxFlatEntries = 4u * 1024u * 1024u;
+    // Hard arena budget: interned nodes/sets and the overflow transition maps otherwise grow
+    // for the whole generation (a right-recursive grammar mints a stack node per token).
+    // Past the budget the arena marks itself exhausted and the state disables the grammar
+    // (logged once) instead of allocating until the process dies.
+    static constexpr size_t kMaxNodes = 262144;
+    static constexpr size_t kMaxSets = 65536;
+    static constexpr size_t kMaxSetElems = 4u * 1024u * 1024u;
+    static constexpr size_t kMaxOverflow = 1024u * 1024u;
+    bool exhausted = false;
+    size_t set_elems = 0;
+    void exhaust() {
+        if (!exhausted) {
+            exhausted = true;
+            basalt::log::warn("basalt grammar",
+                              "grammar arena budget exhausted (%zu stack nodes, %zu sets); disabling this grammar",
+                              nodes.size(), sets.size());
+        }
+    }
     const Grammar* g;
     uint32_t n_cls = 1;
     size_t max_flat_nodes = 0;
@@ -753,6 +771,7 @@ struct GrammarState::Arena {
         uint64_t key = ((uint64_t) elem << 32) | parent;
         auto it = interned.find(key);
         if (it != interned.end()) return it->second;
+        if (nodes.size() >= kMaxNodes) { exhaust(); return 0; }
         uint32_t id = (uint32_t) nodes.size();
         nodes.push_back({elem, parent});
         closure_set.push_back(-1);
@@ -769,6 +788,8 @@ struct GrammarState::Arena {
         for (int32_t id : bucket) {
             if (sets[(size_t) id] == s) return id;
         }
+        if (sets.size() >= kMaxSets || set_elems + s.size() > kMaxSetElems) { exhaust(); return 0; }
+        set_elems += s.size();
         const int32_t id = (int32_t) sets.size();
         uint8_t fl = 0;
         if (s.front() == 0) {
@@ -921,7 +942,8 @@ struct GrammarState::Arena {
             id = closure_id(ns);
         }
         if (flat) node_step[(size_t) s * n_cls + cls] = id;
-        else node_step_overflow[((uint64_t) s << 32) | cls] = id;
+        else if (node_step_overflow.size() < kMaxOverflow) node_step_overflow[((uint64_t) s << 32) | cls] = id;
+        else exhaust();
         return id;
     }
 
@@ -966,7 +988,9 @@ struct GrammarState::Arena {
             }
         }
         if (flat) set_trans[(size_t) set_id * n_cls + cls] = next_id;
-        else set_trans_overflow[((uint64_t) (uint32_t) set_id << 32) | cls] = next_id;
+        else if (set_trans_overflow.size() < kMaxOverflow)
+            set_trans_overflow[((uint64_t) (uint32_t) set_id << 32) | cls] = next_id;
+        else exhaust();
         return next_id;
     }
 
@@ -988,6 +1012,12 @@ struct GrammarState::Arena {
 
 Vocab::Vocab(std::vector<std::string> bytes, std::vector<int32_t> end_ids)
     : bytes_(std::move(bytes)), end_ids_(std::move(end_ids)) {
+    size_t total = 0;
+    for (const std::string& b : bytes_) {
+        if (b.size() > (size_t{1} << 20)) throw std::invalid_argument("grammar vocab: a token exceeds 1 MiB");
+        total += b.size();
+        if (total > (size_t{256} << 20)) throw std::invalid_argument("grammar vocab: token bytes exceed 256 MiB");
+    }
     static std::atomic<uint64_t> next_id{1};
     id_ = next_id.fetch_add(1);
     struct BuildNode {
@@ -1436,8 +1466,10 @@ void GrammarState::reset() {
     set_id_ = root_set();
 }
 
+bool GrammarState::budget_exhausted() const { return arena_ && arena_->exhausted; }
+
 bool GrammarState::accepting() const {
-    if (!active_) return true;
+    if (!active_ || budget_exhausted()) return true;
     return utf8_.n_remain == 0 && arena_ != nullptr && arena_->set_accepts(set_id_);
 }
 
@@ -1546,11 +1578,11 @@ bool GrammarState::fire(size_t from, bool by_token, int32_t token_id, std::strin
 }
 
 bool GrammarState::accept(std::string_view bytes, int32_t token_id) {
-    if (!g_) return true;
+    if (!g_ || budget_exhausted()) return true;
     if (active_) {
         int32_t st = set_id_;
         Utf8 u = utf8_;
-        if (!advance(st, u, bytes, token_id)) return false;
+        if (!advance(st, u, bytes, token_id)) return budget_exhausted();
         set_id_ = st;
         utf8_ = u;
         if (triggers_.lazy() && arena_->set_only_empty(set_id_) && utf8_.n_remain == 0) reset();
@@ -1618,11 +1650,11 @@ bool GrammarState::accept(std::string_view bytes, int32_t token_id) {
 }
 
 bool GrammarState::allows(std::string_view bytes, int32_t token_id) const {
-    if (!g_) return true;
+    if (!g_ || budget_exhausted()) return true;
     if (active_) {
         int32_t st = set_id_;
         Utf8 u = utf8_;
-        return advance(st, u, bytes, token_id);
+        return advance(st, u, bytes, token_id) || budget_exhausted();
     }
     GrammarState copy = *this;
     return copy.accept(bytes, token_id);
@@ -1974,6 +2006,11 @@ void GrammarState::walk(const Vocab& v, int32_t root_set_id, const Utf8& u, std:
 const uint32_t* GrammarState::fill_bitmask_view(const Vocab& vocab, std::vector<uint32_t>& scratch, bool use_cache) const {
     const size_t n = vocab.size();
     const size_t n_words = bitmask_words(n);
+    if (budget_exhausted()) {
+        scratch.assign(n_words, ~0u);
+        if ((n & 31u) != 0u && !scratch.empty()) scratch.back() &= (1u << (unsigned) (n & 31u)) - 1u;
+        return scratch.data();
+    }
     if (!active_ || !g_) {
         if (!g_ || !triggers_.lazy()) {
             scratch.assign(n_words, ~0u);
@@ -2347,7 +2384,7 @@ void append_utf8(std::string& out, uint32_t cp) {
 }  // namespace
 
 std::string GrammarState::forced_prefix(size_t max_bytes) const {
-    if (!active_ || !g_ || !arena_ || set_id_ == 0 || utf8_.n_remain != 0 || max_bytes == 0) return {};
+    if (!active_ || !g_ || !arena_ || budget_exhausted() || set_id_ == 0 || utf8_.n_remain != 0 || max_bytes == 0) return {};
     Arena& a = *arena_;
     const Grammar& g = *g_;
     std::string out;
@@ -2377,7 +2414,7 @@ std::string GrammarState::forced_prefix(size_t max_bytes) const {
 }
 
 bool GrammarState::forced_token(int32_t& token_id) const {
-    if (!active_ || !g_ || !arena_ || set_id_ == 0 || utf8_.n_remain != 0) return false;
+    if (!active_ || !g_ || !arena_ || budget_exhausted() || set_id_ == 0 || utf8_.n_remain != 0) return false;
     const Arena& a = *arena_;
     if (a.set_accepts(set_id_) || !a.set_has_token(set_id_)) return false;
     const std::vector<uint32_t>& st = a.sets[(size_t) set_id_];
