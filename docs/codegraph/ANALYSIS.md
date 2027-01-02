@@ -3,8 +3,8 @@
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25535 function definitions in 2081 source
-files; 37369 call edges resolved to a single definition,
-52276 ambiguous, 56936 external or
+files; 37370 call edges resolved to a single definition,
+52277 ambiguous, 56938 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8074 are test functions.
 
@@ -44,7 +44,7 @@ can appear twice.
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
 | `tests/core` | 444 | 58 | 32 | 857 | 444 |
 | `engine/vision` | 421 | 18 | 198 | 753 | 0 |
-| `engine/platform` | 380 | 17 | 274 | 763 | 0 |
+| `engine/platform` | 380 | 17 | 274 | 765 | 0 |
 | `tests/program` | 342 | 58 | 77 | 824 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 284 | 400 | 32 |
@@ -196,7 +196,7 @@ the engine layout.
 | `basalt::core::device_copy` | `include/basalt/core/device_copy.hpp:42` | 156 |
 | `basalt::models::qwen4exp::serve::grid` | `src/models/qwen4exp/serve/engine.hpp:354` | 144 |
 | `WakeEvent.set` | `serve/engine/process.py:99` | 129 |
-| `LoadBars.update` | `serve/engine/progress.py:385` | 117 |
+| `basalt::core::erase` | `tests/core/layout_check_test.cpp:20` | 118 |
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56936) are dominated by
+External/unresolved edges (56938) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler
