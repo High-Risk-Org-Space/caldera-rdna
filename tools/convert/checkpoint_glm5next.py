@@ -44,10 +44,7 @@ def _index_safetensors(ck_dir: pathlib.Path, needed_shards: set[str]) -> dict[st
         p = path_guard.contained_path(ck_dir, fname, S.ConvertError)
         if not p.is_file():
             raise S.ConvertError(f"missing checkpoint shard: {p}")
-        with open(p, "rb") as f:
-            hdr_len = struct.unpack("<Q", f.read(8))[0]
-            hdr = json.loads(f.read(hdr_len))
-        data_base = 8 + hdr_len
+        hdr, data_base = S.read_safetensors_header(p)
         for name, info in hdr.items():
             if name == "__metadata__":
                 continue

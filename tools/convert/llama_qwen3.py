@@ -74,6 +74,8 @@ def _convert_gguf(gguf_paths: list[pathlib.Path], out: pathlib.Path, name: str |
             for sp in shards:
                 gf = GGUFFile(str(sp))
                 for t in gf.tensors:
+                    if t.name in tens_meta:
+                        raise S.ConvertError(f"duplicate tensor {t.name} across GGUF shards")
                     parts.append((str(sp), t.data_offset, t.nbytes))
                     tens_meta[t.name] = {
                         "type": t.type_name,
@@ -230,6 +232,8 @@ def _convert_hf(hf_dir: pathlib.Path, out: pathlib.Path, q8_0: bool, name: str |
 
             parts = []
             tens_meta = {}
+            S.refuse_unmapped([n for n in weight_map if _hf_map_name(n) is None
+                               and not n.endswith("rotary_emb.inv_freq")], what="llama/qwen3 checkpoint")
             for hf_name, shard in weight_map.items():
                 gname = _hf_map_name(hf_name)
                 if gname is None:
@@ -272,6 +276,14 @@ def _convert_hf(hf_dir: pathlib.Path, out: pathlib.Path, q8_0: bool, name: str |
                     "bytes": len(raw),
                 }
 
+            for need in ("token_embd.weight", "output_norm.weight"):
+                if need not in tens_meta:
+                    raise S.ConvertError(f"checkpoint is missing {need}")
+            n_layers = int(cfg["num_hidden_layers"])
+            have_layers = {int(n.split(".")[1]) for n in tens_meta if n.startswith("blk.")}
+            if have_layers != set(range(n_layers)):
+                raise S.ConvertError(f"checkpoint layers {sorted(have_layers)} do not cover "
+                                     f"0..{n_layers - 1}")
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             for tname, off in zip(tens_meta, offs):
                 tens_meta[tname]["offset"] = off

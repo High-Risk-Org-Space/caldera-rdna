@@ -62,6 +62,19 @@ def _nth_prime_after(start: int, count: int) -> int:
     return p
 
 
+def _cfg_int(c: dict, key: str) -> int:
+    v = c[key]
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise SpecError(f"config.json: {key} must be an integer, not {v!r}")
+    return v
+
+
+def _cfg_float(value, key: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise SpecError(f"config.json: {key} must be a finite number, not {value!r}")
+    return float(value)
+
+
 @dataclass(frozen=True)
 class Spec:
     hidden: int
@@ -162,61 +175,123 @@ class Spec:
         return "qwen4exp"
 
     def is_qsa(self, layer: int) -> bool:
+        if isinstance(layer, bool) or not isinstance(layer, int) or not 0 <= layer < len(self.kinds):
+            raise SpecError(f"layer {layer!r} is outside 0..{len(self.kinds) - 1}")
         return self.kinds[layer] == QSA
 
     @staticmethod
     def from_text_config(tc: dict, vocab: int = 0) -> "Spec":
-        if tc.get("model_type") not in TEXT_TYPES:
-            raise SpecError(f"config.json: model_type {tc.get('model_type')!r}, expected one of {TEXT_TYPES}")
+        if not isinstance(tc, dict) or tc.get("model_type") not in TEXT_TYPES:
+            raise SpecError(f"config.json: model_type {tc.get('model_type') if isinstance(tc, dict) else tc!r}, "
+                            f"expected one of {TEXT_TYPES}")
         dense = tc.get("model_type") in DENSE_TYPES
         c = {**DEFAULTS, **(DENSE_DEFAULTS if dense else {}), **{k: v for k, v in tc.items() if v is not None}}
         rope = c.get("rope_parameters") or {}
+        if not isinstance(rope, dict):
+            raise SpecError("config.json: rope_parameters must be an object")
         theta = rope.get("rope_theta", c.get("rope_theta"))
         if theta is None:
             raise SpecError("config.json: no rope_theta")
-        n, head = int(c["num_hidden_layers"]), int(c["head_dim"])
+        n, head = _cfg_int(c, "num_hidden_layers"), _cfg_int(c, "head_dim")
         kinds = c.get("layer_types")
         if kinds is None:
-            step = int(c.get("full_attention_interval", 4))
-            kinds = [LINEAR if (i + 1) % step else QSA for i in range(n)]
+            step = c.get("full_attention_interval", 4)
+            if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
+                raise SpecError(f"config.json: full_attention_interval must be a positive integer, not {step!r}")
+            kinds = [LINEAR if (i + 1) % step else QSA for i in range(n)] if n > 0 else []
+        elif not isinstance(kinds, (list, tuple)) or any(not isinstance(k, str) for k in kinds):
+            raise SpecError("config.json: layer_types must be a list of layer type names")
         kinds = tuple(QSA if k in QSA_NAMES else k for k in kinds)
         eos = c.get("eos_token_id")
         eos = eos[0] if isinstance(eos, list) and eos else eos
-        ple_ids = sorted(set(int(i) for i in (c.get("ple_layer_ids") or ())))
+        if eos is not None and (isinstance(eos, bool) or not isinstance(eos, int)):
+            raise SpecError(f"config.json: eos_token_id must be an integer, not {eos!r}")
+        ple_raw = c.get("ple_layer_ids") or ()
+        if not isinstance(ple_raw, (list, tuple)) or any(
+                isinstance(i, bool) or not isinstance(i, int) for i in ple_raw):
+            raise SpecError("config.json: ple_layer_ids must be a list of integers")
+        if len(set(ple_raw)) != len(ple_raw):
+            raise SpecError("config.json: ple_layer_ids has duplicates")
+        ple_ids = sorted(ple_raw)
+        factor = _cfg_float(rope.get("partial_rotary_factor", c.get("partial_rotary_factor", 1.0)),
+                            "partial_rotary_factor")
+        rope_dim_f = head * factor
+        if not 0 < factor <= 1 or rope_dim_f != int(rope_dim_f):
+            raise SpecError(f"config.json: partial_rotary_factor {factor} of head_dim {head} "
+                            "is not a whole rotary width")
+        mrope = rope.get("mrope_section", ())
+        if not isinstance(mrope, (list, tuple)) or any(
+                isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in mrope):
+            raise SpecError("config.json: mrope_section must be non-negative integers")
+        if isinstance(vocab, bool) or not isinstance(vocab, int) or vocab < 0:
+            raise SpecError(f"vocab must be a non-negative integer, not {vocab!r}")
         s = Spec(
-            hidden=int(c["hidden_size"]), layers=n, kinds=kinds,
-            heads=int(c["num_attention_heads"]), kv_heads=int(c["num_key_value_heads"]), head_dim=head,
-            rope_dim=int(head * float(rope.get("partial_rotary_factor", c.get("partial_rotary_factor", 1.0)))),
-            rope_theta=float(theta), mrope_section=tuple(int(v) for v in rope.get("mrope_section", ())),
+            hidden=_cfg_int(c, "hidden_size"), layers=n, kinds=kinds,
+            heads=_cfg_int(c, "num_attention_heads"), kv_heads=_cfg_int(c, "num_key_value_heads"),
+            head_dim=head, rope_dim=int(rope_dim_f),
+            rope_theta=_cfg_float(theta, "rope_theta"), mrope_section=tuple(mrope),
             mrope_interleaved=bool(rope.get("mrope_interleaved", False)),
-            eps=float(c["rms_norm_eps"]),
-            experts=0 if dense else int(c["num_experts"]), used=0 if dense else int(c["num_experts_per_tok"]),
+            eps=_cfg_float(c["rms_norm_eps"], "rms_norm_eps"),
+            experts=0 if dense else _cfg_int(c, "num_experts"),
+            used=0 if dense else _cfg_int(c, "num_experts_per_tok"),
             norm_topk=False if dense else bool(c["norm_topk_prob"]),
-            moe_ff=0 if dense else int(c["moe_intermediate_size"]),
-            shared_ff=0 if dense else int(c["shared_expert_intermediate_size"]),
-            dense_ff=int(c["intermediate_size"]) if dense else 0,
+            moe_ff=0 if dense else _cfg_int(c, "moe_intermediate_size"),
+            shared_ff=0 if dense else _cfg_int(c, "shared_expert_intermediate_size"),
+            dense_ff=_cfg_int(c, "intermediate_size") if dense else 0,
             gate_act=c.get("output_gate_type") or c["hidden_act"],
-            gdn_k_heads=int(c["linear_num_key_heads"]), gdn_v_heads=int(c["linear_num_value_heads"]),
-            gdn_k_dim=int(c["linear_key_head_dim"]), gdn_v_dim=int(c["linear_value_head_dim"]),
-            gdn_conv=int(c["linear_conv_kernel_dim"]),
-            hc=int(c["hc_count"]), hc_lowrank=int(c["hc_lowrank"]),
-            idx_heads=int(c["indexer_n_heads"]), idx_kv_heads=int(c["indexer_kv_heads"]),
-            idx_dim=int(c["indexer_head_dim"]), idx_ratio=int(c["indexer_compress_ratio"]),
-            idx_budget=int(c["indexer_budget"]),
+            gdn_k_heads=_cfg_int(c, "linear_num_key_heads"), gdn_v_heads=_cfg_int(c, "linear_num_value_heads"),
+            gdn_k_dim=_cfg_int(c, "linear_key_head_dim"), gdn_v_dim=_cfg_int(c, "linear_value_head_dim"),
+            gdn_conv=_cfg_int(c, "linear_conv_kernel_dim"),
+            hc=_cfg_int(c, "hc_count"), hc_lowrank=_cfg_int(c, "hc_lowrank"),
+            idx_heads=_cfg_int(c, "indexer_n_heads"), idx_kv_heads=_cfg_int(c, "indexer_kv_heads"),
+            idx_dim=_cfg_int(c, "indexer_head_dim"), idx_ratio=_cfg_int(c, "indexer_compress_ratio"),
+            idx_budget=_cfg_int(c, "indexer_budget"),
             ple_layers=() if dense else tuple(i - 1 for i in ple_ids),
-            ple_embed=int(c.get("ple_embed_dim") or c["hidden_size"]), ple_ngram=int(c["ngram_size"]),
-            ple_heads_per_ngram=int(c["heads_per_ngram"]), ple_conv=int(c["ple_conv_kernel_size"]),
-            ple_vocab_base=int(c["ngram_vocab_size_base"]), ple_vocab_div=int(c["make_ngram_vocab_size_divisible_by"]),
-            ple_seed=int(c["seed"]), ple_parts=int(c["split_ngram_parts"]),
-            eos_token_id=-1 if eos is None else int(eos),
-            context=int(c["max_position_embeddings"]), vocab=int(vocab or c["vocab_size"]),
+            ple_embed=_cfg_int(c, "ple_embed_dim") if c.get("ple_embed_dim") is not None
+            else _cfg_int(c, "hidden_size"),
+            ple_ngram=_cfg_int(c, "ngram_size"),
+            ple_heads_per_ngram=_cfg_int(c, "heads_per_ngram"), ple_conv=_cfg_int(c, "ple_conv_kernel_size"),
+            ple_vocab_base=_cfg_int(c, "ngram_vocab_size_base"),
+            ple_vocab_div=_cfg_int(c, "make_ngram_vocab_size_divisible_by"),
+            ple_seed=_cfg_int(c, "seed"), ple_parts=_cfg_int(c, "split_ngram_parts"),
+            eos_token_id=-1 if eos is None else eos,
+            context=_cfg_int(c, "max_position_embeddings"),
+            vocab=vocab or _cfg_int(c, "vocab_size"),
         )
         s.check()
         return s
 
     def check(self) -> None:
-        """Raise SpecError for a config transformers itself refuses or the pack's layout cannot express."""
+        """Raise SpecError for a config transformers itself refuses or the pack's layout cannot express.
+        Every dimension is positive (and finite where float) before any modulo/division uses it."""
         bad = []
+        positive = {
+            "hidden_size": self.hidden, "num_hidden_layers": self.layers,
+            "num_attention_heads": self.heads, "num_key_value_heads": self.kv_heads,
+            "head_dim": self.head_dim, "rope_dim": self.rope_dim,
+            "linear_num_key_heads": self.gdn_k_heads, "linear_num_value_heads": self.gdn_v_heads,
+            "linear_key_head_dim": self.gdn_k_dim, "linear_value_head_dim": self.gdn_v_dim,
+            "linear_conv_kernel_dim": self.gdn_conv, "hc_lowrank": self.hc_lowrank,
+            "indexer_n_heads": self.idx_heads, "indexer_head_dim": self.idx_dim,
+            "indexer_compress_ratio": self.idx_ratio, "indexer_budget": self.idx_budget,
+            "ple_embed_dim": self.ple_embed, "ngram_size": self.ple_ngram,
+            "heads_per_ngram": self.ple_heads_per_ngram, "ple_conv_kernel_size": self.ple_conv,
+            "ngram_vocab_size_base": self.ple_vocab_base,
+            "make_ngram_vocab_size_divisible_by": self.ple_vocab_div,
+            "split_ngram_parts": self.ple_parts,
+            "max_position_embeddings": self.context, "vocab_size": self.vocab,
+        }
+        if not self.dense:
+            positive.update({"num_experts": self.experts, "moe_intermediate_size": self.moe_ff,
+                             "shared_expert_intermediate_size": self.shared_ff})
+        for key, v in positive.items():
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                bad.append(f"{key} must be a positive integer, not {v!r}")
+        for key, v in (("rms_norm_eps", self.eps), ("rope_theta", self.rope_theta)):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+                bad.append(f"{key} must be finite and positive, not {v!r}")
+        if bad:
+            raise SpecError("; ".join(bad))
         if len(self.kinds) != self.layers:
             bad.append(f"layer_types has {len(self.kinds)} entries for {self.layers} layers")
         if any(k not in (LINEAR, QSA) for k in self.kinds):
@@ -225,7 +300,8 @@ class Spec:
             bad.append("attention heads are not a multiple of the KV heads")
         if self.rope_dim % 2 or self.rope_dim > self.head_dim:
             bad.append(f"rotary width {self.rope_dim} of head {self.head_dim}")
-        if self.mrope_section and sum(self.mrope_section) != self.rope_dim // 2:
+        if any(v < 0 for v in self.mrope_section) or \
+                (self.mrope_section and sum(self.mrope_section) != self.rope_dim // 2):
             bad.append("mrope_section does not cover the rotary pairs")
         if self.dense:
             if self.dense_ff <= 0:
@@ -244,6 +320,10 @@ class Spec:
             bad.append("the indexer budget is not whole compressed blocks")
         if self.rope_dim > self.idx_dim:
             bad.append("the attention rotary width does not fit the indexer head")
+        if self.ple_ngram < 2:
+            bad.append("ngram_size must be at least 2")
+        if len(set(self.ple_layers)) != len(self.ple_layers):
+            bad.append("ple_layer_ids has duplicates")
         if self.ple_layers:
             if self.ple_embed % self.ple_heads:
                 bad.append("the PLE embedding does not split over its n-gram heads")
@@ -251,6 +331,10 @@ class Spec:
                 bad.append("PLE is only on linear_attention layers in range")
             if self.eos_token_id < 0:
                 bad.append("eos_token_id must be set when PLE layers exist")
+            for table in range(len(self.ple_layers)):
+                if self.ple_rows(table) % self.ple_parts:
+                    bad.append("the PLE table rows do not split over split_ngram_parts")
+                    break
         if bad:
             raise SpecError("; ".join(bad))
 
@@ -355,6 +439,8 @@ class Spec:
 
     def mixer_tensors(self, kind: str) -> dict:
         H = self.hidden
+        if kind not in (LINEAR, QSA):
+            raise SpecError(f"layer kind {kind!r} is neither linear_attention nor indexed_attention")
         if kind == LINEAR:
             return {
                 "linear_attn.in_proj_qkv.weight": (self.gdn_conv_channels, H),

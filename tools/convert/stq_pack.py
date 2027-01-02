@@ -39,6 +39,7 @@ PAIR1_TYPE_BASE = 192
 PAIR1_N_MIN = 24
 PAIR1_N_MAX = 64
 PAIR1_HAD = 128
+CODA_SPLIT = 24                 # full-loop-coda: layers below from --stq, the rest from --stq-hi
 
 # GGML tensor type ids used for DeepSeek router / bias tensors in --base
 _GGML_F32 = 0
@@ -67,10 +68,15 @@ def pair1_blob_bytes(n_embd: int, n_ff: int, ng: int, nd: int) -> int:
 
 
 def read_sf_header(path: Path) -> tuple[int, dict]:
-    with open(path, "rb") as f:
-        hdr_len = struct.unpack("<Q", f.read(8))[0]
-        hdr = json.loads(f.read(hdr_len))
-    return 8 + hdr_len, hdr
+    try:
+        return _read_sf_header(path)
+    except S.ConvertError as e:
+        raise ValueError(str(e)) from e
+
+
+def _read_sf_header(path: Path) -> tuple[int, dict]:
+    hdr, base = S.read_safetensors_header(path)
+    return base, hdr
 
 
 def read_sf_tensor_f32(path: Path, key: str) -> np.ndarray:
@@ -100,7 +106,8 @@ def read_base_tensor_f32(base_path: Path, mf: ModelFile, meta: dict, name: str) 
     sec_off, sec_sz, _ = mf.sections[sec_name]
     off = tinfo["offset"]
     nbytes = tinfo["bytes"]
-    if off + nbytes > sec_sz:
+    if not isinstance(off, int) or not isinstance(nbytes, int) or off < 0 or nbytes < 0 \
+            or off + nbytes > sec_sz:
         raise ValueError(f"base tensor {name} out of bounds in section {sec_name}")
     with open(base_path, "rb") as f:
         f.seek(sec_off + off)
@@ -144,10 +151,20 @@ def match_router(
     perm = np.argmax(sim, axis=1).astype(np.int64)
     if len(set(perm.tolist())) != n_exp:
         raise ValueError(f"L{layer:02d}: router match with {stq_trunk.name} is NOT a bijection!")
+    if n_exp > 1:
+        ordered = np.sort(sim, axis=1)
+        margin = float(np.min(ordered[:, -1] - ordered[:, -2]))
+        if margin < 1e-6:
+            raise ValueError(f"L{layer:02d}: router match with {stq_trunk.name} is ambiguous "
+                             f"(best/second-best cosine margin {margin:.2e}); experts could swap")
     min_cos = float(np.min(sim[np.arange(n_exp), perm]))
     if not (min_cos >= min_cos_tol):
         raise ValueError(f"L{layer:02d}: router min_cos={min_cos:.6f} < {min_cos_tol} ({stq_trunk})")
     max_bias = 0.0
+    _, trunk_hdr = read_sf_header(stq_trunk)
+    if base_bias is None and f"layers.{layer}.ffn.gate.bias" in trunk_hdr:
+        raise ValueError(f"L{layer:02d}: trunk has gate.bias but the base has no exp_probs_b.bias "
+                         "to verify it against")
     if base_bias is not None:
         if not np.isfinite(base_bias).all():
             raise ValueError(f"L{layer:02d}: non-finite value in base exp_probs_b.bias")
@@ -163,8 +180,10 @@ def match_router(
     if base_bias_vl is not None:
         if not np.isfinite(base_bias_vl).all():
             raise ValueError(f"L{layer:02d}: non-finite value in base exp_probs_b_vl.bias")
-        _, hdr = read_sf_header(stq_trunk)
-        if f"layers.{layer}.ffn.gate.bias_vl" in hdr:
+        if f"layers.{layer}.ffn.gate.bias_vl" not in trunk_hdr:
+            raise ValueError(f"L{layer:02d}: base has exp_probs_b_vl.bias but the trunk has no "
+                             "gate.bias_vl to verify it against")
+        if True:
             stq_bvl = read_sf_tensor_f32(stq_trunk, f"layers.{layer}.ffn.gate.bias_vl")
             if not np.isfinite(stq_bvl).all():
                 raise ValueError(f"L{layer:02d}: non-finite value in {stq_trunk.name} layers.{layer}.ffn.gate.bias_vl")
@@ -214,7 +233,18 @@ class ExpertChoice:
 
 
 def parse_stq_layer(sf_path: Path, layer: int, n_expert: int, n_embd: int, n_ff: int) -> list[GroupSpec]:
+    if min(n_expert, n_embd, n_ff) <= 0:
+        raise ValueError(f"geometry must be positive, not experts={n_expert} embd={n_embd} ff={n_ff}")
     data_base, hdr = read_sf_header(sf_path)
+    data_len = sf_path.stat().st_size - data_base
+    ranges: list[tuple[int, int, str]] = []
+
+    def _range(key: str, start: int, nbytes: int) -> int:
+        if start < 0 or nbytes < 0 or start + nbytes > data_len:
+            raise ValueError(f"{sf_path}:{key}: slice {start}..{start + nbytes} lies outside "
+                             f"the {data_len} data bytes")
+        ranges.append((start, start + nbytes, key))
+        return start
     meta = hdr.get("__metadata__", {})
     if meta.get("format") != "stq" or meta.get("codebook") != "pair1":
         raise ValueError(f"{sf_path}: unexpected STQ metadata {meta}")
@@ -229,10 +259,15 @@ def parse_stq_layer(sf_path: Path, layer: int, n_expert: int, n_embd: int, n_ff:
         gp = f"{prefix}.gate_proj.g{g_idx}"
         up = f"{prefix}.up_proj.g{g_idx}"
         dp = f"{prefix}.down_proj.g{g_idx}"
-        gi = hdr[f"{gp}.trellis_pm"]
-        ui = hdr[f"{up}.trellis_pm"]
-        di = hdr[f"{dp}.trellis_pm"]
-        cnt = gi["shape"][0]
+        try:
+            gi = hdr[f"{gp}.trellis_pm"]
+            ui = hdr[f"{up}.trellis_pm"]
+            di = hdr[f"{dp}.trellis_pm"]
+        except KeyError as e:
+            raise ValueError(f"{sf_path} g{g_idx}: missing tensor {e}") from e
+        cnt = gi["shape"][0] if gi["shape"] else 0
+        if cnt <= 0:
+            raise ValueError(f"{sf_path} g{g_idx}: group expert count {cnt}")
         ng = gi["shape"][-1]
         nu = ui["shape"][-1]
         nd = di["shape"][-1]
@@ -248,16 +283,23 @@ def parse_stq_layer(sf_path: Path, layer: int, n_expert: int, n_embd: int, n_ff:
             raise ValueError(f"{sf_path} g{g_idx}: expected U16 trellis_pm")
 
         def _check_vec(key: str, dim: int) -> int:
+            if key not in hdr:
+                raise ValueError(f"{sf_path}: missing tensor {key}")
             vi = hdr[key]
             if vi["dtype"] != "F16" or vi["shape"] != [cnt, dim]:
                 raise ValueError(f"{sf_path}:{key}: expected F16 [{cnt}, {dim}], got {vi['dtype']} {vi['shape']}")
             s, e = vi["data_offsets"]
             if e - s != cnt * dim * 2:
                 raise ValueError(f"{sf_path}:{key}: byte size mismatch")
-            return s
+            return _range(key, s, e - s)
 
+        pair1_type_id(ng)                       # rate in the supported even range
+        pair1_type_id(nd)
         gate_eb = pair1_matrix_bytes(n_embd, n_ff, ng)
         down_eb = pair1_matrix_bytes(n_ff, n_embd, nd)
+        _range(f"{gp}.trellis_pm", gi["data_offsets"][0], cnt * gate_eb)
+        _range(f"{up}.trellis_pm", ui["data_offsets"][0], cnt * gate_eb)
+        _range(f"{dp}.trellis_pm", di["data_offsets"][0], cnt * down_eb)
         if (gi["data_offsets"][1] - gi["data_offsets"][0]) != cnt * gate_eb:
             raise ValueError(f"{sf_path} g{g_idx}: gate byte size mismatch")
         if (ui["data_offsets"][1] - ui["data_offsets"][0]) != cnt * gate_eb:
@@ -293,6 +335,10 @@ def parse_stq_layer(sf_path: Path, layer: int, n_expert: int, n_embd: int, n_ff:
 
     if cursor != n_expert:
         raise ValueError(f"{sf_path}: groups sum to {cursor} experts, expected {n_expert}")
+    ranges.sort()
+    for (a1, b1, k1), (a2, b2, k2) in zip(ranges, ranges[1:]):
+        if a2 < b1:
+            raise ValueError(f"{sf_path}: slices {k1} ({a1}..{b1}) and {k2} ({a2}..{b2}) overlap")
     return groups
 
 
@@ -343,10 +389,18 @@ def plan_pack(
     if meta.get("arch") != "deepseek41":
         raise ValueError(f"{base_path}: expected arch 'deepseek41', got {meta.get('arch')!r}")
     geo = meta["geometry"]
-    n_layers = int(geo["block_count"])
-    n_expert = int(geo["expert_count"])
-    n_embd = int(geo["embedding_length"])
-    n_ff = int(geo["expert_feed_forward_length"])
+    try:
+        n_layers = int(geo["block_count"])
+        n_expert = int(geo["expert_count"])
+        n_embd = int(geo["embedding_length"])
+        n_ff = int(geo["expert_feed_forward_length"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"{base_path}: bad geometry {geo!r}") from e
+    if min(n_layers, n_expert, n_embd, n_ff) <= 0:
+        raise ValueError(f"{base_path}: geometry must be positive, not layers={n_layers} "
+                         f"experts={n_expert} embd={n_embd} ff={n_ff}")
+    if hybrid == "full-loop-coda" and not 0 < CODA_SPLIT < n_layers:
+        raise ValueError(f"full-loop-coda splits at layer {CODA_SPLIT}, outside 0..{n_layers - 1}")
 
     layer_plans: list[list[ExpertChoice]] = []
     layout_lines: list[str] = []
@@ -364,7 +418,7 @@ def plan_pack(
         base_b = read_base_tensor_f32(base_path, mf, meta, b_name) if b_name in meta["tensors"] else None
         base_bvl = read_base_tensor_f32(base_path, mf, meta, bvl_name) if bvl_name in meta["tensors"] else None
 
-        use_hi_all = hybrid == "full-loop-coda" and l >= 24
+        use_hi_all = hybrid == "full-loop-coda" and l >= CODA_SPLIT
 
         groups_lo = None
         perm_lo = None
@@ -499,7 +553,20 @@ def build_pack(
         tname = em_engram.get("tensor")
         em_tensors = em.get("tensors")
         if isinstance(tname, str) and isinstance(em_tensors, dict) and tname in em_tensors:
-            engram_tensor_entry = (tname, em_tensors[tname])
+            entry = em_tensors[tname]
+            if not isinstance(entry, dict) or entry.get("section", "engram") != "engram":
+                raise ValueError(f"{engram_from}: engram tensor {tname} is not in the engram section")
+            off, nbytes = entry.get("offset"), entry.get("bytes")
+            if (isinstance(off, bool) or isinstance(nbytes, bool) or not isinstance(off, int)
+                    or not isinstance(nbytes, int) or off < 0 or nbytes < 0
+                    or off + nbytes > e_sz):
+                raise ValueError(f"{engram_from}: engram tensor {tname} ({off!r}+{nbytes!r}) "
+                                 f"lies outside the engram section ({e_sz} bytes)")
+            shape = entry.get("shape")
+            if shape is not None and (not isinstance(shape, list) or any(
+                    isinstance(d, bool) or not isinstance(d, int) or d < 0 for d in shape)):
+                raise ValueError(f"{engram_from}: engram tensor {tname} has bad shape {shape!r}")
+            engram_tensor_entry = (tname, entry)
 
     base_meta, layer_plans, layout_text, stats = plan_pack(base_path, stq_dir, stq_hi_dir, hybrid)
     print(
@@ -576,7 +643,7 @@ def build_pack(
                 raise IOError(f"{engram_from}: copied 'engram' section SHA-256 does not match header")
 
         wrote_engram = False
-        for sec_name, (sec_off, sec_sz, _) in mf.sections.items():
+        for sec_name, (sec_off, sec_sz, sec_sha) in mf.sections.items():
             if sec_name in ("experts", "experts.layout", "meta"):
                 continue
             if sec_name == "engram" and engram_mf is not None:
@@ -586,6 +653,9 @@ def build_pack(
             if sec_sz >= 100 << 20:
                 print(f"Copying section '{sec_name}' ({sec_sz / 1024**3:.2f} GiB) from {base_path.name}...", flush=True)
             w.add_file(sec_name, str(base_path), sec_off, sec_sz)
+            if w.entries[-1][3] != sec_sha:
+                raise IOError(f"{base_path}: copied section {sec_name!r} SHA-256 does not match "
+                              "the base header")
 
         if engram_mf is not None and not wrote_engram:
             copy_engram()
@@ -597,6 +667,14 @@ def build_pack(
             raise IOError(f"experts section wrote {written} bytes, expected {stats['experts_bytes']}")
         w.add_bytes("meta", json.dumps(new_meta, indent=2).encode("utf-8"))
         w.close()
+        if verify:                              # verify the staged pack before it is published
+            print("Verifying SHA-256 checksums of all sections...", flush=True)
+            staged = ModelFile(str(partial))
+            for sec_name in staged.names():
+                if not staged.verify(sec_name):
+                    raise IOError(f"staged pack: SHA-256 verification FAILED for section "
+                                  f"'{sec_name}'; nothing published")
+                print(f"  verify {sec_name}: ok", flush=True)
         ok = True
     finally:
         if not ok:
