@@ -151,9 +151,9 @@ int run_grammar_guard_test() {
         CHECK(rr.n <= 2 && rr.kept <= 2);
         PackVocab empty_pv;
         Guard bare(empty_pv);
-        CHECK(!bare.is_end(0));
+        CHECK(!bare.on());
         std::string e2;
-        CHECK(!bare.begin(jo, nullptr, 0, e2) && !e2.empty());
+        CHECK(!bare.begin(jo, nullptr, 0, e2) && !e2.empty() && !bare.on());
     }
 
     {   // a valid object passes; a refused row is reported and its mask allows the object's opener only
