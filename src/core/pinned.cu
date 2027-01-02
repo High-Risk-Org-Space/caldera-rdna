@@ -48,10 +48,10 @@ PinnedArena::PinnedArena(uint64_t bytes, uint64_t slice) : PinnedArena(bytes, un
 }
 
 PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
-                         const std::string& shared_file, uint64_t shared_hash) : capacity(bytes) {
+                         const std::string& shared_file, const basalt::platform::SharedArenaId& shared_id) : capacity(bytes) {
     if (bytes == 0) return;
     basalt::platform::RegionBacking region_backing = basalt::platform::RegionBacking::NormalPages;
-    base = basalt::platform::alloc_region(bytes, region_backing, note, shared_file, shared_hash, mapping_base,
+    base = basalt::platform::alloc_region(bytes, region_backing, note, shared_file, shared_id, mapping_base,
                                           mapping_bytes);
     backing = region_backing == basalt::platform::RegionBacking::LargePages ? PageBacking::LargePages
                                                                              : PageBacking::NormalPages;

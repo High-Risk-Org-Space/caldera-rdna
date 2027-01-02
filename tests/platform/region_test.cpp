@@ -22,7 +22,7 @@ int main() {
     std::string note;
     void* base = nullptr;
     uint64_t base_bytes = 0;
-    uint8_t* p = (uint8_t*) alloc_region(bytes, backing, note, "", 0, base, base_bytes);
+    uint8_t* p = (uint8_t*) alloc_region(bytes, backing, note, "", {}, base, base_bytes);
     check(p != nullptr, "an anonymous region is allocated");
     check(!note.empty(), "the note says what backs it");
     std::printf("region note: %s\n", note.c_str());
@@ -43,7 +43,7 @@ int main() {
         std::string odd_note;
         void* ob = nullptr;
         uint64_t on = 0;
-        uint8_t* op = (uint8_t*) alloc_region(odd_bytes, backing, odd_note, "", 0, ob, on);
+        uint8_t* op = (uint8_t*) alloc_region(odd_bytes, backing, odd_note, "", {}, ob, on);
         check(op != nullptr && ob != nullptr && on >= odd_bytes, "non-2 MiB-multiple region allocates and tracks mapping bytes");
         if (op != nullptr) {
             op[0] = 0x5a;
@@ -54,15 +54,15 @@ int main() {
         std::string znote;
         void* zb = (void*) 1;
         uint64_t zn = 1;
-        check(alloc_region(0, backing, znote, "", 0, zb, zn) == nullptr && zb == nullptr && zn == 0, "empty region is refused");
+        check(alloc_region(0, backing, znote, "", {}, zb, zn) == nullptr && zb == nullptr && zn == 0, "empty region is refused");
     }
 
-    // a shared arena file is refused with a note where it cannot be made (no model hash here), and nothing is mapped
+    // a shared arena file is refused with a note where it cannot be made (no model identity here), and nothing is mapped
     std::string note2;
     void* b2 = (void*) 1;
     uint64_t n2 = 7;
-    void* r = alloc_region(bytes, backing, note2, "region_test_no_such_dir/arena", 0, b2, n2);
-    check(r == nullptr && b2 == nullptr && n2 == 0 && !note2.empty(), "a shared arena without a hash is refused");
+    void* r = alloc_region(bytes, backing, note2, "region_test_no_such_dir/arena", {}, b2, n2);
+    check(r == nullptr && b2 == nullptr && n2 == 0 && !note2.empty(), "a shared arena without an identity is refused");
 
     uint64_t limit = 0;
     std::string why;

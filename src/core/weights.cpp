@@ -96,70 +96,228 @@ PackFiles PackFiles::from(const ModelSources& s) {
     return p;
 }
 
-bool WeightTable::pool_bytes(const PackFiles& pack, uint64_t& out, std::string& err,
-                             const std::set<std::string>* skip) {
+namespace {
+
+// One strict parser/validator for the dense index, shared by sizing
+// (pool_bytes, pool_bytes_by_layer, index_code_bits) and loading. The two
+// used to validate differently: sizing skipped malformed rows the loader
+// refused, and neither rejected duplicate names, overlapping destinations
+// or an out-of-range kind, so a crafted index could size one arena and load
+// another. Every entry point now sees exactly the same rows or the same
+// refusal.
+struct ParsedIndex {
+    uint64_t pool = 0;
+    int align = 0;
+    std::vector<IndexRow> rows;
+};
+
+// A numeric token as written: optional sign, digits only. sscanf's %llu
+// accepts "-1" and wraps it to a huge offset, so the sign is checked here,
+// per field, before any conversion.
+bool numeric_token(const std::string& t, bool allow_negative) {
+    size_t i = 0;
+    if (i < t.size() && t[i] == '-') {
+        if (!allow_negative) return false;
+        ++i;
+    }
+    if (i >= t.size()) return false;
+    for (; i < t.size(); ++i)
+        if (t[i] < '0' || t[i] > '9') return false;
+    return true;
+}
+
+std::vector<std::string> split_tokens(const char* line) {
+    std::vector<std::string> out;
+    const char* p = line;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r') ++p;
+        if (!*p) break;
+        const char* start = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r') ++p;
+        out.emplace_back(start, p);
+    }
+    return out;
+}
+
+bool parse_index(const PackFiles& pack, ParsedIndex& out, std::string& err) {
     const std::string path = pack.index.path;
     IndexText f;
-    if (!f.open(pack.index, err)) { err = "cannot open " + path + (err.empty() ? "" : " (" + err + ")"); return false; }
+    if (!f.open(pack.index, err)) {
+        err = "cannot open " + path + (err.empty() ? "" : " (" + err + ")");
+        return false;
+    }
+    out = ParsedIndex{};
+    bool have_header = false;
+    int64_t declared_tensors = -1;
     char line[1024];
-    out = 0;
-    uint64_t pool = 0, compact = 0;
-    int align = 0;
     while (f.next(line, sizeof line)) {
         if (line[0] == '#') {
+            if (std::strncmp(line, "# align", 7) != 0) continue;   // e.g. "# dense index v3"
+            const auto tok = split_tokens(line);
+            int a = 0;
             unsigned long long p = 0;
-            int a = 0, tensors = 0;
-            if (std::sscanf(line, "# align %d pool %llu tensors %d", &a, &p, &tensors) == 3) { pool = p; align = a; }
+            long long tensors = -1;
+            if (have_header || tok.size() != 7 || tok[0] != "#" || tok[1] != "align" || tok[3] != "pool" ||
+                tok[5] != "tensors" || !numeric_token(tok[2], false) || !numeric_token(tok[4], false) ||
+                !numeric_token(tok[6], false) ||
+                std::sscanf(line, "# align %d pool %llu tensors %lld", &a, &p, &tensors) != 3) {
+                err = "dense index: malformed '# align <n> pool <n> tensors <n>' header in " + path;
+                return false;
+            }
+            if (a <= 0 || a > 65536 || (a & (a - 1)) != 0) {
+                err = "dense index: align " + std::to_string(a) + " is not a power of two in 1..65536 in " + path;
+                return false;
+            }
+            have_header = true;
+            out.align = a;
+            out.pool = p;
+            declared_tensors = tensors;
             continue;
         }
-        if (skip == nullptr) continue;
+        const auto tok = split_tokens(line);
+        if (tok.empty()) {
+            err = "dense index: blank line in " + path;
+            return false;
+        }
+        // name file kind src_off src_bytes dst_off dst_bytes ne0 ne1 code_bits
+        // code_bias group_elems codebook has_offset codes scales offset scales_fp16 act_kind
+        static const bool kSigned[19] = {false, true,  true,  false, false, false, false, true,  true,  true,
+                                         true,  true,  true,  true,  false, false, false, true,  true};
+        bool shape_ok = tok.size() == 19 && tok[0].size() < 256;
+        for (size_t i = 1; shape_ok && i < tok.size(); ++i) shape_ok = numeric_token(tok[i], kSigned[i]);
+        IndexRow r;
         char name[256] = {0};
-        unsigned long long dst_bytes = 0, dummy = 0;
-        int i1 = 0, i2 = 0;
-        if (std::sscanf(line, "%255s %d %d %llu %llu %llu %llu", name, &i1, &i2, &dummy, &dummy, &dummy, &dst_bytes) != 7)
-            continue;
-        if (skip->count(name)) continue;
-        const uint64_t a = align > 0 ? (uint64_t) align : 256;
+        int kind = 0;
+        const int n = shape_ok ? std::sscanf(line,
+                                             "%255s %d %d %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNd64
+                                             " %" SCNd64 " %d %d %d %d %d %" SCNu64 " %" SCNu64 " %" SCNu64 " %d %d",
+                                             name, &r.file, &kind, &r.src_off, &r.src_bytes, &r.dst_off, &r.dst_bytes,
+                                             &r.ne0, &r.ne1, &r.code_bits, &r.code_bias, &r.group_elems, &r.codebook,
+                                             &r.has_offset, &r.codes_bytes, &r.scales_bytes, &r.offset_bytes,
+                                             &r.scales_fp16, &r.act_kind)
+                               : 0;
+        if (n != 19) {
+            // A malformed index line is a WRONG BYTE OFFSET waiting to happen, and a wrong offset decodes to
+            // a plausible weight.  Refuse loudly instead of using the rows that happened to parse.
+            err = "dense index: could not parse a row (" + std::to_string(tok.size()) + " of 19 fields) in " + path;
+            return false;
+        }
+        r.name = name;
+        auto bad = [&](const std::string& why) {
+            err = "dense index: " + r.name + ": " + why + " in " + path;
+            return false;
+        };
+        if (r.file < 0 || r.file > 3) return bad("file " + std::to_string(r.file) + " is outside 0..3");
+        // 16-bit floats are stored as they are in the GGUF:
+        // index kinds 4 (BF16) and 5 (F16) are copied and take the engine forms of kinds 1 and 3
+        if (kind < 0 || kind > 5) return bad("kind " + std::to_string(kind) + " is outside 0..5");
+        if (kind == 4 || kind == 5) {
+            r.raw16 = true;
+            kind = kind == 4 ? (int) WeightKind::Bf16InF32 : (int) WeightKind::F16InF32;
+        }
+        r.kind = (WeightKind) kind;
+        if (r.ne0 < 0 || r.ne1 < 0) return bad("negative tensor dimensions");
+        if (r.code_bits < 0 || r.code_bits > 16) return bad("code_bits outside 0..16");
+        if (r.group_elems < 0) return bad("negative group_elems");
+        if ((r.codebook != 0 && r.codebook != 1) || (r.has_offset != 0 && r.has_offset != 1) ||
+            (r.scales_fp16 != 0 && r.scales_fp16 != 1) || (r.act_kind != 0 && r.act_kind != 1))
+            return bad("a flag field (codebook/has_offset/scales_fp16/act_kind) is not 0 or 1");
+        uint64_t dst_end = 0;
+        if (!add_u64(r.dst_off, r.dst_bytes, dst_end)) return bad("destination range overflows");
+        out.rows.push_back(r);
+    }
+    if (!have_header || out.pool == 0) {
+        err = "no '# align ... pool ...' header in " + path;
+        return false;
+    }
+    if (out.rows.empty()) {
+        err = "the dense index has no rows in " + path;
+        return false;
+    }
+    if (declared_tensors >= 0 && declared_tensors != (int64_t) out.rows.size()) {
+        err = "dense index: header declares " + std::to_string((long long) declared_tensors) + " tensors but " +
+              std::to_string(out.rows.size()) + " rows follow in " + path;
+        return false;
+    }
+    // Duplicate names would silently overwrite each other in the table;
+    // overlapping destinations would let one tensor's load corrupt another's.
+    {
+        std::vector<const IndexRow*> by_name;
+        for (const auto& r : out.rows) by_name.push_back(&r);
+        std::sort(by_name.begin(), by_name.end(),
+                  [](const IndexRow* a, const IndexRow* b) { return a->name < b->name; });
+        for (size_t i = 1; i < by_name.size(); ++i)
+            if (by_name[i]->name == by_name[i - 1]->name) {
+                err = "dense index: duplicate tensor name " + by_name[i]->name + " in " + path;
+                return false;
+            }
+        std::vector<const IndexRow*> by_dst;
+        for (const auto& r : out.rows)
+            if (r.dst_bytes > 0) by_dst.push_back(&r);
+        std::sort(by_dst.begin(), by_dst.end(),
+                  [](const IndexRow* a, const IndexRow* b) { return a->dst_off < b->dst_off; });
+        for (size_t i = 0; i < by_dst.size(); ++i) {
+            const IndexRow& r = *by_dst[i];
+            if (r.dst_off % (uint64_t) out.align != 0) {
+                err = "dense index: " + r.name + ": dst_off " + std::to_string((unsigned long long) r.dst_off) +
+                      " is not a multiple of align " + std::to_string(out.align) + " in " + path;
+                return false;
+            }
+            if (r.dst_off > out.pool || r.dst_bytes > out.pool - r.dst_off) {
+                err = "dense index: " + r.name + ": destination runs past the declared pool (" +
+                      std::to_string((unsigned long long) out.pool) + " B) in " + path;
+                return false;
+            }
+            if (i > 0) {
+                const IndexRow& prev = *by_dst[i - 1];
+                if (r.dst_off < prev.dst_off + prev.dst_bytes) {
+                    err = "dense index: " + prev.name + " and " + r.name + " have overlapping destinations in " + path;
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool WeightTable::pool_bytes(const PackFiles& pack, uint64_t& out, std::string& err,
+                             const std::set<std::string>* skip) {
+    ParsedIndex idx;
+    if (!parse_index(pack, idx, err)) return false;
+    if (skip == nullptr) {
+        out = idx.pool;
+        return true;
+    }
+    uint64_t compact = 0;
+    for (const auto& r : idx.rows) {
+        if (skip->count(r.name)) continue;
         uint64_t aligned = 0;
-        if (!align_up_u64(dst_bytes, a, aligned) || !add_u64(compact, aligned, compact)) {
-            err = "dense index byte total overflows in " + path;
+        if (!align_up_u64(r.dst_bytes, (uint64_t) idx.align, aligned) || !add_u64(compact, aligned, compact)) {
+            err = "dense index byte total overflows in " + pack.index.path;
             return false;
         }
     }
-    if (pool == 0) { err = "no '# align ... pool ...' header in " + path; return false; }
-    out = skip ? compact : pool;
+    out = compact;
     return true;
 }
 
 bool WeightTable::pool_bytes_by_layer(const PackFiles& pack, int64_t n_layers, std::vector<uint64_t>& per_layer,
                                       uint64_t& shared, std::string& err, const std::set<std::string>* skip) {
     if (n_layers < 0) { err = "negative layer count"; return false; }
-    IndexText f;
-    if (!f.open(pack.index, err)) { err = "cannot open " + pack.index.path + (err.empty() ? "" : " (" + err + ")"); return false; }
+    ParsedIndex idx;
+    if (!parse_index(pack, idx, err)) return false;
     per_layer.assign((size_t) n_layers, 0);
     shared = 0;
-    char line[1024];
-    int align = 0;
-    while (f.next(line, sizeof line)) {
-        if (line[0] == '#') {
-            unsigned long long p = 0;
-            int a = 0, tensors = 0;
-            if (std::sscanf(line, "# align %d pool %llu tensors %d", &a, &p, &tensors) == 3) align = a;
-            continue;
-        }
-        char name[256] = {0};
-        unsigned long long dst_bytes = 0, dummy = 0;
-        int i1 = 0, i2 = 0;
-        if (std::sscanf(line, "%255s %d %d %llu %llu %llu %llu", name, &i1, &i2, &dummy, &dummy, &dummy, &dst_bytes) != 7)
-            continue;
-        if (skip != nullptr && skip->count(name)) continue;
-        const uint64_t a = align > 0 ? (uint64_t) align : 256;
+    for (const auto& r : idx.rows) {
+        if (skip != nullptr && skip->count(r.name)) continue;
         uint64_t bytes = 0;
-        if (!align_up_u64(dst_bytes, a, bytes)) {
+        if (!align_up_u64(r.dst_bytes, (uint64_t) idx.align, bytes)) {
             err = "dense index byte total overflows in " + pack.index.path;
             return false;
         }
-        const long l = std::strncmp(name, "blk.", 4) == 0 ? std::strtol(name + 4, nullptr, 10) : -1;
+        const long l = std::strncmp(r.name.c_str(), "blk.", 4) == 0 ? std::strtol(r.name.c_str() + 4, nullptr, 10) : -1;
         uint64_t& bucket = (l >= 0 && l < n_layers) ? per_layer[(size_t) l] : shared;
         if (!add_u64(bucket, bytes, bucket)) {
             err = "dense index byte total overflows in " + pack.index.path;
@@ -171,76 +329,29 @@ bool WeightTable::pool_bytes_by_layer(const PackFiles& pack, int64_t n_layers, s
 
 bool WeightTable::index_code_bits(const PackFiles& pack, const std::string& name, int& code_bits,
                                   std::string& err) {
-    IndexText f;
-    if (!f.open(pack.index, err)) { err = "cannot open " + pack.index.path; return false; }
-    char line[1024];
+    ParsedIndex idx;
+    if (!parse_index(pack, idx, err)) return false;
     code_bits = -1;
-    while (f.next(line, sizeof line)) {
-        if (line[0] == '#') continue;
-        char row[256] = {0};
-        unsigned long long dummy = 0;
-        long long ne = 0;
-        int i1 = 0, i2 = 0, bits = 0;
-        // the first ten fields of the row `load` parses: name file kind src_off src_bytes dst_off dst_bytes ne0 ne1 code_bits
-        if (std::sscanf(line, "%255s %d %d %llu %llu %llu %llu %lld %lld %d", row, &i1, &i2, &dummy, &dummy, &dummy,
-                        &dummy, &ne, &ne, &bits) != 10)
-            continue;
-        if (name == row) { code_bits = bits; break; }
-    }
+    for (const auto& r : idx.rows)
+        if (name == r.name) {
+            code_bits = r.code_bits;
+            break;
+        }
     return true;
 }
 
 bool WeightTable::load(const PackFiles& pack, void* arena_base, uint64_t arena_bytes, std::string& err,
                        const std::set<std::string>* skip, bool report_progress, LoadPlan* into) {
-    IndexText idx;
-    if (!idx.open(pack.index, err)) { err = "cannot open " + pack.index.path; return false; }
-
-    uint64_t pool = 0;
-    int align = 0;
-    std::vector<IndexRow> rows;
-    char line[1024];
-    while (idx.next(line, sizeof line)) {
-        if (line[0] == '#') {
-            unsigned long long p = 0;
-            int a = 0, t = 0;
-            if (std::sscanf(line, "# align %d pool %llu tensors %d", &a, &p, &t) == 3) { pool = p; align = a; }
-            continue;
-        }
-        IndexRow r;
-        char name[256] = {0};
-        int kind = 0;
-        // The format is written when the model file is built and is space-separated with no quoting; a name with a
-        // space in it would break the parse, which is why the parser REFUSES rather than taking what it got.
-        const int n = std::sscanf(line,
-                                  "%255s %d %d %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNd64 " %" SCNd64
-                                  " %d %d %d %d %d %" SCNu64 " %" SCNu64 " %" SCNu64 " %d %d",
-                                  name, &r.file, &kind, &r.src_off, &r.src_bytes, &r.dst_off, &r.dst_bytes,
-                                  &r.ne0, &r.ne1, &r.code_bits, &r.code_bias, &r.group_elems, &r.codebook,
-                                  &r.has_offset, &r.codes_bytes, &r.scales_bytes, &r.offset_bytes,
-                                  &r.scales_fp16, &r.act_kind);
-        if (n != 19) {
-            // A malformed index line is a WRONG BYTE OFFSET waiting to happen, and a wrong offset decodes to
-            // a plausible weight.  Refuse loudly instead of loading the rows that happened to parse.
-            err = "dense index: could not parse a row (" + std::to_string(n) + " of 19 fields)";
-            return false;
-        }
-        r.name = name;
-        // 16-bit floats are stored as they are in the GGUF:
-        // index kinds 4 (BF16) and 5 (F16) are copied and take the engine forms of kinds 1 and 3
-        if (kind == 4 || kind == 5) {
-            r.raw16 = true;
-            kind = kind == 4 ? (int) WeightKind::Bf16InF32 : (int) WeightKind::F16InF32;
-        }
-        r.kind = (WeightKind) kind;
-        rows.push_back(r);
-    }
-
-    if (pool == 0 || rows.empty()) { err = "the dense index has no header or no rows"; return false; }
+    ParsedIndex parsed;
+    if (!parse_index(pack, parsed, err)) return false;
+    uint64_t pool = parsed.pool;
+    const int align = parsed.align;
+    std::vector<IndexRow> rows = std::move(parsed.rows);
     // A skip set compacts the arena.  Kept rows are re-placed in index order at the index's
     // alignment; skipped rows keep their metadata and get no bytes.
     std::vector<bool> skipped(rows.size(), false);
     if (skip != nullptr) {
-        const uint64_t a = align > 0 ? (uint64_t) align : 256;
+        const uint64_t a = (uint64_t) align;
         uint64_t at = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
             if (skip->count(rows[i].name)) { skipped[i] = true; continue; }

@@ -6,6 +6,7 @@
 #include "basalt/kernels/cpu/expert_layout.hpp"
 
 #include "basalt/core/pinned.hpp"
+#include "basalt/core/sha256.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/platform/file.hpp"
@@ -1766,54 +1767,52 @@ bool FileExpertSource::pcie_layer(int64_t layer) const {
 
 namespace {
 
-void hash_u64(uint64_t& h, uint64_t v) {
-    h = fnv1a64((const uint8_t*) &v, sizeof v, h);
-}
-
-void hash_text(uint64_t& h, const std::string& s) {
-    h = fnv1a64((const uint8_t*) s.data(), (uint64_t) s.size(), h);
-}
-
-// The fingerprint of the model's experts: the index and the layout in full, the experts sampled.
-bool shared_arena_range_hash(const ExpertFiles& files, const basalt::kernels::cpu::ExpertLayout& lay, uint64_t& out,
-                             std::string& err) {
-    uint64_t h = 1469598103934665603ull;
-    hash_text(h, "basalt-shared-expert-arena-pack-v1");
-    hash_u64(h, (uint64_t) lay.n_layers);
-    hash_u64(h, (uint64_t) lay.n_expert);
-    hash_u64(h, lay.total);
-    hash_u64(h, lay.max_blob);
-    hash_u64(h, lay.native ? 1 : 0);
-    const std::pair<const char*, const FileRange*> small[] = {{"index", &files.index}, {"layout", &files.layout}};
-    for (const auto& [name, r] : small) {
-        hash_text(h, name);
-        std::vector<uint8_t> raw;
-        std::string e;
-        if (r->empty() || !read_range(*r, raw, e)) { hash_u64(h, 0); continue; }
-        hash_u64(h, 1);
-        h = fnv1a64(raw.data(), (uint64_t) raw.size(), h);
-    }
-    const uint64_t bytes = files.experts.size();
-    hash_text(h, "experts");
-    hash_u64(h, bytes);
-    constexpr uint64_t sample = 64u << 10;
-    const uint64_t starts[3] = {0, bytes / 2, bytes > sample ? bytes - sample : 0};
-    std::vector<uint8_t> buf((size_t) std::min<uint64_t>(sample, bytes));
-    for (uint64_t off : starts) {
-        if (buf.empty()) break;
-        const uint64_t at = std::min<uint64_t>(off, bytes - (uint64_t) buf.size());
-        if (!read_range_at(files.experts, at, buf.data(), buf.size(), err)) {
-            err = "ArenaExpertSource: cannot sample the experts: " + err;
+// Stream one file range into the digest in bounded chunks. A missing small
+// range (index/layout) hashes as absent, distinctly from an empty one; the
+// experts range must read in full or the identity is refused.
+bool hash_range(Sha256& h, const char* name, const FileRange& r, bool required, std::string& err) {
+    h.update_text(name);
+    if (r.empty()) {
+        if (required) {
+            err = std::string("ArenaExpertSource: no ") + name + " range to identify the shared arena";
             return false;
         }
-        hash_u64(h, at);
-        h = fnv1a64(buf.data(), (uint64_t) buf.size(), h);
+        h.update_u64(0);
+        return true;
     }
-    out = h == 0 ? 1 : h;
+    const uint64_t bytes = r.size();
+    h.update_u64(1);
+    h.update_u64(bytes);
+    std::vector<uint8_t> buf(1u << 20);
+    for (uint64_t at = 0; at < bytes;) {
+        const uint64_t n = std::min<uint64_t>(buf.size(), bytes - at);
+        if (!read_range_at(r, at, buf.data(), n, err)) {
+            err = "ArenaExpertSource: cannot read the " + std::string(name) + " for the shared arena identity: " + err;
+            return false;
+        }
+        h.update(buf.data(), (size_t) n);
+        at += n;
+    }
     return true;
 }
 
 }  // namespace
+
+bool shared_arena_identity(const ExpertFiles& files, const basalt::kernels::cpu::ExpertLayout& lay,
+                           platform::SharedArenaId& out, std::string& err) {
+    Sha256 h;
+    h.update_text("basalt-shared-expert-arena-pack-v2");
+    h.update_u64((uint64_t) lay.n_layers);
+    h.update_u64((uint64_t) lay.n_expert);
+    h.update_u64(lay.total);
+    h.update_u64(lay.max_blob);
+    h.update_u64(lay.native ? 1 : 0);
+    if (!hash_range(h, "index", files.index, false, err)) return false;
+    if (!hash_range(h, "layout", files.layout, false, err)) return false;
+    if (!hash_range(h, "experts", files.experts, true, err)) return false;
+    out = h.finish();
+    return true;
+}
 
 ArenaExpertSource::~ArenaExpertSource() { close(); }
 
@@ -1882,8 +1881,8 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         }
     }
 
-    uint64_t arena_hash = 0;
-    if (!shared_arena_file.empty() && !shared_arena_range_hash(files_in, lay, arena_hash, err)) return false;
+    platform::SharedArenaId arena_id {};
+    if (!shared_arena_file.empty() && !shared_arena_identity(files_in, lay, arena_id, err)) return false;
 
     // one layer per registration slice, so no expert straddles two registrations.  The arena is one blob
     // longer than the file: a copy of a whole VRAM slot (the largest blob) may then start at any expert.
@@ -1894,8 +1893,7 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         lbytes.push_back(lay.layer_total_bytes(l));
     }
     bounds.push_back(want);
-    PinnedArena* a = new PinnedArena(want + (uint64_t) blob, bounds, shared_arena_file,
-                                     arena_hash);
+    PinnedArena* a = new PinnedArena(want + (uint64_t) blob, bounds, shared_arena_file, arena_id);
     if (!a->valid()) {
         const std::string why = a->note;
         delete a;

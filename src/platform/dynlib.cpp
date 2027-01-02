@@ -16,6 +16,41 @@
 
 namespace basalt::platform {
 
+namespace {
+// Containment for open_app: `file` is a bare library file name, never a
+// path. A name carrying a separator, a drive/ADS colon or a traversal
+// component could point the loader at an arbitrary library outside the
+// directories open_app is documented to search, so it loads nothing.
+// `prefer_dir`, when given, must be absolute with no traversal component:
+// it names the folder a companion library was already loaded from, and a
+// relative or `..`-carrying value would reintroduce the current directory
+// (or its parent) into the search.
+bool bare_library_name(const std::string& file) {
+    if (file.empty() || file == "." || file == "..") return false;
+    for (char c : file)
+        if (c == '/' || c == '\\' || c == ':' || c == '\0') return false;
+    return true;
+}
+bool contained_prefer_dir(const std::string& dir) {
+    if (dir.empty()) return true;
+#if defined(_WIN32)
+    const bool absolute = (dir.size() >= 3 && dir[1] == ':' && (dir[2] == '\\' || dir[2] == '/')) ||
+                          dir.rfind("\\\\", 0) == 0;
+#else
+    const bool absolute = dir[0] == '/';
+#endif
+    if (!absolute) return false;
+    size_t at = 0;
+    while (at <= dir.size()) {
+        const size_t end = std::min(dir.find_first_of("/\\", at), dir.size());
+        if (dir.compare(at, end - at, "..") == 0) return false;
+        if (end == dir.size()) break;
+        at = end + 1;
+    }
+    return true;
+}
+}  // namespace
+
 #if defined(_WIN32)
 namespace {
 /// A driver that keeps nvml.dll outside System32: its NVSMI directory under one of the program-file roots. The
@@ -49,6 +84,7 @@ DynLib DynLib::open_nvml() {
 DynLib DynLib::open_app(const std::string& file) { return open_app(file, std::string()); }
 
 DynLib DynLib::open_app(const std::string& file, const std::string& prefer_dir) {
+    if (!bare_library_name(file) || !contained_prefer_dir(prefer_dir)) return DynLib();
     // Each candidate by full path: LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR resolves the library's own dependencies in its
     // folder, and a bare name would never search PATH with these flags, so PATH is walked here.
     auto is_absolute = [](const std::wstring& d) {
@@ -120,6 +156,7 @@ DynLib DynLib::open_app(const std::string& file) { return open_app(file, std::st
 
 DynLib DynLib::open_app(const std::string& file, const std::string& prefer_dir) {
     DynLib lib;
+    if (!bare_library_name(file) || !contained_prefer_dir(prefer_dir)) return lib;
     if (!prefer_dir.empty() && prefer_dir[0] == '/') {
         const std::string full = prefer_dir + (prefer_dir.back() == '/' ? "" : "/") + file;
         lib.h_ = dlopen(full.c_str(), RTLD_NOW | RTLD_LOCAL);

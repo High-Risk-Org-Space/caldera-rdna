@@ -23,13 +23,15 @@ public:
     /// cannot stand in for the driver's.
     static DynLib open_nvml();
 
-    /// An application library by its file name (`versioned_name`). Linux: the system loader's own search (the
-    /// library path, its cache, the default directories). Windows: the executable's folder, then each PATH entry,
-    /// each tried by full path so the library's own dependencies resolve beside it; never the current directory.
-    /// Empty when no such library loads.
+    /// An application library by its bare file name (`versioned_name`): a name carrying a path separator, a
+    /// drive colon or a traversal component loads nothing, so the search stays in the documented directories.
+    /// Linux: the system loader's own search (the library path, its cache, the default directories). Windows: the
+    /// executable's folder, then each absolute PATH entry, each tried by full path so the library's own
+    /// dependencies resolve beside it; never the current directory. Empty when no such library loads.
     static DynLib open_app(const std::string& file);
     /// Like `open_app`, trying `prefer_dir` (when non-empty) before the default search locations so companion
-    /// libraries resolve beside a library loaded from `prefer_dir`.
+    /// libraries resolve beside a library loaded from `prefer_dir`. `prefer_dir` must be absolute with no
+    /// traversal component, or nothing loads.
     static DynLib open_app(const std::string& file, const std::string& prefer_dir);
 
     /// The file name a library built with its major version in the name has here: `libNAME.so.MAJOR` on Linux,

@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25504 function definitions in 2079 source
-files; 37322 call edges resolved to a single definition,
-52220 ambiguous, 56868 external or
+25535 function definitions in 2081 source
+files; 37370 call edges resolved to a single definition,
+52277 ambiguous, 56938 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
-sites); 8064 are test functions.
+sites); 8074 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -30,8 +30,8 @@ can appear twice.
 | `tools/convert` | 1493 | 78 | 1630 | 6336 | 774 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
 | `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
-| `engine/core` | 1122 | 81 | 1038 | 1001 | 0 |
-| `engine/program` | 967 | 74 | 1564 | 1324 | 1 |
+| `engine/core` | 1133 | 82 | 1054 | 1006 | 0 |
+| `engine/program` | 967 | 74 | 1564 | 1323 | 1 |
 | `engine/models/deepseek41` | 959 | 66 | 1215 | 1796 | 167 |
 | `tests/kernels` | 668 | 78 | 88 | 2877 | 668 |
 | `engine/prefill` | 633 | 26 | 411 | 1320 | 0 |
@@ -42,9 +42,9 @@ can appear twice.
 | `tools` | 503 | 39 | 333 | 1628 | 191 |
 | `engine/models/ernie55` | 493 | 22 | 680 | 1346 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
-| `tests/core` | 434 | 57 | 32 | 826 | 434 |
+| `tests/core` | 444 | 58 | 32 | 857 | 444 |
 | `engine/vision` | 421 | 18 | 198 | 753 | 0 |
-| `engine/platform` | 370 | 17 | 257 | 730 | 0 |
+| `engine/platform` | 380 | 17 | 274 | 765 | 0 |
 | `tests/program` | 342 | 58 | 77 | 824 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 284 | 400 | 32 |
@@ -108,14 +108,14 @@ the engine layout.
 | `engine/models/qwen4exp` | `engine/core` | 531 |
 | `tools/convert` | `engine/core` | 524 |
 | `serve/tests` | `serve` | 437 |
-| `tests/core` | `engine/core` | 415 |
+| `tests/core` | `engine/core` | 424 |
 | `engine/models/qwen4exp` | `engine/log.hpp` | 371 |
 | `serve/tests` | `serve/engine` | 280 |
 | `serve/tests` | `engine/core` | 265 |
 | `tests/program` | `engine/program` | 242 |
 | `tests/models` | `engine/kernels` | 239 |
 | `tools/convert` | `serve` | 231 |
-| `engine/program` | `engine/core` | 216 |
+| `engine/program` | `engine/core` | 217 |
 | `engine/models/inkling2` | `engine/kernels` | 164 |
 | `engine/models/hy4flash` | `engine/core` | 163 |
 | `tests/models` | `engine/program` | 162 |
@@ -162,7 +162,7 @@ the engine layout.
 | `basalt::log::error` | `include/basalt/log.hpp:98` | 488 | 3 |
 | `basalt::core::items` | `include/basalt/core/loader.hpp:95` | 462 | 0 |
 | `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 378 | 0 |
-| `move` | `serve/web/monitor.js:259` | 368 | 5 |
+| `move` | `serve/web/monitor.js:259` | 369 | 5 |
 | `make_handler` | `serve/handler.py:305` | 0 | 328 |
 | `main` | `src/models/deepseek41/dspark_parity.cpp:97` | 0 | 279 |
 | `PooledKv::back` | `src/core/pooled_kv.cpp:176` | 233 | 15 |
@@ -187,7 +187,7 @@ the engine layout.
 | `basalt::log::error` | `include/basalt/log.hpp:98` | 488 |
 | `basalt::core::items` | `include/basalt/core/loader.hpp:95` | 462 |
 | `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 378 |
-| `move` | `serve/web/monitor.js:259` | 368 |
+| `move` | `serve/web/monitor.js:259` | 369 |
 | `PooledKv::back` | `src/core/pooled_kv.cpp:176` | 233 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 206 |
@@ -196,11 +196,11 @@ the engine layout.
 | `basalt::core::device_copy` | `include/basalt/core/device_copy.hpp:42` | 156 |
 | `basalt::models::qwen4exp::serve::grid` | `src/models/qwen4exp/serve/engine.hpp:354` | 144 |
 | `WakeEvent.set` | `serve/engine/process.py:99` | 129 |
-| `LoadBars.update` | `serve/engine/progress.py:385` | 117 |
+| `basalt::core::erase` | `tests/core/layout_check_test.cpp:20` | 118 |
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=75, entry-point=494, filesystem=1071, gpu-kernel=1829, network=386, parser=886, subprocess=188, test=8064, vendored=32.
+Tag counts across all functions: auth=75, entry-point=495, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8074, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -208,8 +208,8 @@ Non-test functions per risk tag, with examples:
 | subprocess | 44 | `scripts/ci_serve_tests.py:60`; `serve/config.py:33`; `serve/engine/lifeline.py:88`; `serve/engine/lifeline.py:130`; `serve/engine/lifeline.py:137` |
 | network | 100 | `serve/api/documents.py:99`; `serve/api/documents.py:180`; `serve/engine/image_source.py:163`; `serve/engine/image_source.py:190`; `serve/engine/image_source.py:335` |
 | auth | 29 | `serve/config.py:196`; `serve/config.py:633`; `serve/handler.py:305`; `serve/handler.py:381`; `serve/handler.py:482` |
-| parser | 345 | `include/basalt/artifact/gguf_reader.hpp:553`; `include/basalt/model/adapter.hpp:257`; `include/basalt/model/batch_driver.hpp:68`; `include/basalt/program/request_limits.hpp:78`; `scripts/check_gpu_calls.py:172` |
-| filesystem | 422 | `include/basalt/artifact/gguf_reader.hpp:501`; `include/basalt/artifact/gguf_split.hpp:21`; `include/basalt/core/conversation_prefault.hpp:38`; `include/basalt/core/conversation_prefault.hpp:90`; `scripts/check_gpu_calls.py:138` |
+| parser | 349 | `include/basalt/artifact/gguf_reader.hpp:553`; `include/basalt/model/adapter.hpp:257`; `include/basalt/model/batch_driver.hpp:68`; `include/basalt/program/request_limits.hpp:78`; `scripts/check_gpu_calls.py:172` |
+| filesystem | 419 | `include/basalt/artifact/gguf_reader.hpp:501`; `include/basalt/artifact/gguf_split.hpp:21`; `include/basalt/core/conversation_prefault.hpp:38`; `include/basalt/core/conversation_prefault.hpp:90`; `scripts/check_gpu_calls.py:138` |
 
 The shell-execution and auth findings in `SECURITY-REVIEW.md` live in the
 `subprocess`/`auth` sets above (`serve/service.py` `before_load` hook;
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6760 non-test, non-entry, non-kernel functions have zero resolved
+6763 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.
@@ -230,7 +230,7 @@ By subsystem (top 15):
 | `engine/kernels` | 981 |
 | `engine/models/qwen4exp` | 857 |
 | `tools/convert` | 431 |
-| `engine/core` | 393 |
+| `engine/core` | 396 |
 | `engine/models/inkling2` | 311 |
 | `engine/vision` | 288 |
 | `engine/models/deepseek41` | 268 |
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 494 |
-| `check` | 226 |
+| `main` | 495 |
+| `check` | 227 |
 | `__init__` | 211 |
 | `setUp` | 99 |
 | `run` | 97 |
@@ -261,7 +261,7 @@ By subsystem (top 15):
 | `tearDown` | 48 |
 | `get` | 47 |
 | `bytes` | 47 |
-| `finish` | 46 |
+| `finish` | 47 |
 
 Per-model-family runtimes under `engine/models/*` intentionally repeat
 similarly-named functions; ambiguous call edges are the measurable cost of
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56868) are dominated by
+External/unresolved edges (56938) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

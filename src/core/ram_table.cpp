@@ -56,7 +56,7 @@ bool RamTable::open(const std::string& path, uint64_t offset, uint64_t bytes, co
     const double gib = (double) bytes / (double) (1ull << 30);
     platform::RegionBacking backing = platform::RegionBacking::NormalPages;
     std::string note;
-    void* p = platform::alloc_region(bytes, backing, note, "", 0, mapping_base_, mapping_bytes_);
+    void* p = platform::alloc_region(bytes, backing, note, "", {}, mapping_base_, mapping_bytes_);
     if (p == nullptr) {
         err = std::string("the ") + part + " needs " + std::to_string((bytes + (1ull << 20) - 1) >> 20) +
               " MiB of RAM, which the system did not give (" + note + ")";
