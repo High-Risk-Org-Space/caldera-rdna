@@ -269,7 +269,7 @@ for (const f of ["index.html"]) {
     contains: () => true, replaceChildren() {},
     querySelector: sel => els[sel] || null,
   };
-  ctx.sessionStorage = { getItem: k => sess[k] || null, setItem(k, v) { sess[k] = v; } };
+  ctx.sessionStorage = { getItem: k => sess[k] || null, setItem(k, v) { sess[k] = v; }, removeItem(k) { delete sess[k]; } };
   ctx.location.host = "localhost:8080";
   ctx.lockTerrain = () => {};
   ctx.addEventListener = () => {};
@@ -295,6 +295,12 @@ for (const f of ["index.html"]) {
   assert.deepEqual(got, ["secret-1", "secret-2"]);
   assert.equal(ctx.BTLock.key(), "secret-2");
   assert.equal(sess["basalt.key"], "secret-2");
+
+  // forgetting clears memory and storage and reconnects without a key
+  ctx.BTLock.forget();
+  assert.equal(ctx.BTLock.key(), "");
+  assert.equal(sess["basalt.key"], undefined);
+  assert.deepEqual(got, ["secret-1", "secret-2", ""]);
 }
 
 // No module reloads the page to change language, and every module that draws strings subscribes.

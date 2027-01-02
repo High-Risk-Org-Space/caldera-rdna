@@ -273,6 +273,7 @@ window.BASALT_LOCALES.es = {
   "bench.prefill": "Prefill (16K)",
   "bench.wallNote": "El servidor no envió tiempos: velocidades medidas con el reloj.",
   "topbar.menu": "Menú del servidor",
+  "topbar.forgetKey": "Olvidar la clave API",
   "topbar.pages": "Páginas",
   "topbar.models": "Modelos",
   "topbar.factGpu": "GPU",

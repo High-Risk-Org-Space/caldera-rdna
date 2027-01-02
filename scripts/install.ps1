@@ -109,7 +109,7 @@ $UvCmd = Get-Command uv -ErrorAction SilentlyContinue
 if ($UvCmd) {
     Write-Info "uv: $(& uv --version)"
 } else {
-    Write-Info "uv not found on PATH; CMake will fetch uv if needed, or install it with: irm https://astral.sh/uv/install.ps1 | iex"
+    Write-Info "uv not found on PATH; uv is optional (only the Python environment step uses it, and CMake does not fetch it). To install a verified release, see https://docs.astral.sh/uv/getting-started/installation/"
 }
 
 # 5. Resolve GPU architecture targets.

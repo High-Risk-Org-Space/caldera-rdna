@@ -1,7 +1,8 @@
 "use strict";
 /* The locked screen, one copy for the Console and the Requests views: while the server asks for a key and the browser has none (or a
    wrong one) the page body is replaced by one centred panel over the Share card's contour terrain (share.js's lockTerrain).
-   BTLock.init(onKey) once; BTLock.key() is the key both views and the stream read (kept in sessionStorage where the browser allows it); BTLock.show(refused) on a 401 (refused: a key was sent and turned down); BTLock.hide() when data flows. */
+   BTLock.init(onKey) once; BTLock.key() is the key both views and the stream read (kept in sessionStorage where the browser allows it); BTLock.show(refused) on a 401 (refused: a key was sent and turned down); BTLock.hide() when data flows;
+   BTLock.forget() clears the kept key (memory and sessionStorage) so the next request goes out without it. */
 const BTLock = (function () {
   const t = (k, p) => BTI18N.t(k, p);
   const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -11,6 +12,13 @@ const BTLock = (function () {
   let host = null, onKey = null, shown = false, refused = false, resize = 0, typed = null;
   const key = () => { if (typed !== null) return typed; try { return sessionStorage.getItem("basalt.key") || ""; } catch (_) { return ""; } };
   const keep = k => { typed = k; try { sessionStorage.setItem("basalt.key", k); } catch (_) { /* private mode: kept for this page only */ } };
+  // clear the kept key and reconnect without it (the same handler a newly typed key goes through): a keyed server then
+  // answers 401 and the panel comes back; a keyless one keeps serving. Already-open streams do not keep the old key.
+  const forget = () => {
+    typed = null;
+    try { sessionStorage.removeItem("basalt.key"); } catch (_) { /* private mode: nothing was stored */ }
+    if (onKey) onKey("");
+  };
 
   // what the panel holds besides its words: the typed key, whether it shows, and where the focus is
   function build(saved) {
@@ -67,5 +75,5 @@ const BTLock = (function () {
     if (!shown) return;
     shown = false; host.hidden = true; host.replaceChildren(); document.body.classList.remove("locked");
   }
-  return { init, show, hide, key };
+  return { init, show, hide, key, forget };
 })();

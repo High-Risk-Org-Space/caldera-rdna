@@ -19,7 +19,7 @@ Outputs (deterministic, sorted):
 
 Usage:
   python3 tools/codegraph/codegraph.py            # regenerate
-  python3 tools/codegraph/codegraph.py --verify   # fail if graph is stale
+  python3 tools/codegraph/codegraph.py --verify   # fail if graph is stale or a registered test source is uninventoried
 
 The repository's own code is never executed; this script only reads text.
 """
@@ -128,8 +128,12 @@ def blank_c_like(text: str) -> str:
     def repl(m):
         return "".join(ch if ch == "\n" else " " for ch in m.group(0))
     blanked = _BLANK_RE.sub(repl, text)
-    # Blank preprocessor directive lines (they are not function definitions).
-    return re.sub(r"(?m)^[ \t]*#[^\n]*(?:\\\n[^\n]*)*",
+    # Blank preprocessor directive lines, including backslash-continued ones
+    # (a multiline macro body is not code: left in, its braces swallow the
+    # next real definition, which is how single-main test files vanished
+    # from the inventory). The continuation lines are matched first, because
+    # a greedy [^\n]* would eat the trailing backslash itself.
+    return re.sub(r"(?m)^[ \t]*#(?:[^\n]*\\\n)*[^\n]*",
                   lambda m: "".join(ch if ch == "\n" else " " for ch in m.group(0)),
                   blanked)
 
@@ -832,6 +836,20 @@ handling concentrates; see `SECURITY-REVIEW.md` limits.
 """
 
 
+def missing_registered_test_sources(funcs, cmake_text: str) -> list[str]:
+    """CMake-registered tests/** sources with no inventoried function.
+
+    A registered test file the extractor cannot see makes every coverage
+    denominator built on the inventory overstate completeness, so --verify
+    fails on it instead of letting the drift back in silently.
+    """
+    registered = sorted(set(re.findall(
+        r"tests/[A-Za-z0-9_./-]+\.(?:cpp|cxx|cuh|hpp|cjs|cc|cu|py|js|hh|c|h)(?![A-Za-z0-9])",
+        cmake_text)))
+    seen = {f["file"] for f in funcs}
+    return [rel for rel in registered if rel not in seen]
+
+
 def main() -> int:
     verify = "--verify" in sys.argv[1:]
     funcs, stats = build_graph()
@@ -849,8 +867,15 @@ def main() -> int:
         if stale:
             print(f"codegraph stale: {', '.join(stale)} — rerun tools/codegraph/codegraph.py")
             return 1
+        cmake = ROOT / "CMakeLists.txt"
+        missing = missing_registered_test_sources(
+            funcs, cmake.read_text(encoding="utf-8") if cmake.exists() else "")
+        if missing:
+            print("codegraph inventory misses registered test sources "
+                  f"(no inventoried function): {', '.join(missing)}")
+            return 1
         print(f"codegraph up to date: {stats['total_functions']} functions, "
-              f"{stats['total_files']} files")
+              f"{stats['total_files']} files, all registered test sources inventoried")
         return 0
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, content in outputs.items():

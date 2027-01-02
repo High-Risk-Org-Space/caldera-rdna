@@ -273,6 +273,7 @@ window.BASALT_LOCALES.ru = {
   "bench.prefill": "Префилл (16K)",
   "bench.wallNote": "Сервер не прислал тайминги: скорость посчитана по системным часам.",
   "topbar.menu": "Меню сервера",
+  "topbar.forgetKey": "Забыть ключ API",
   "topbar.pages": "Страницы",
   "topbar.models": "Модели",
   "topbar.factGpu": "GPU",

@@ -49,20 +49,37 @@ reads the archive's `data/bench`.
 
 ## Container image
 
-`Dockerfile` builds the engine, the server and the server's venv into one image on a CUDA 13 base: the release archive's tree,
-with the venv and FFmpeg runtime libraries already installed. Building it needs no GPU.
+`Dockerfile` builds the engine, the server and the server's venv into one image on a ROCm HIP base: the release archive's tree,
+with the venv and FFmpeg runtime libraries already installed. Building it needs no GPU; running it needs a supported RDNA GPU
+and the ROCm kernel driver (`/dev/kfd`, `/dev/dri`).
+
+The container runs as a fixed non-root user (uid/gid 10001, in the image's `video`/`render` groups) and the entrypoint binds
+loopback only (`basalt serve --config /data/basalt_config.json --host 127.0.0.1`), so nothing is reachable from outside until
+exposure is chosen explicitly. Arguments after the image name follow the entrypoint, and a later `--host` wins. To serve a
+mapped port, bind all interfaces **and** require a key, keeping the key out of the process list with `--api-key-file`:
 
 ```sh
 docker build -t basalt .
-docker run --rm --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=all \
-    -v "$PWD/appdata/basalt:/data" -v "$PWD/models:/models" -p 8080:8080 basalt
+# /data must be writable by uid 10001 (a fresh named volume inherits that
+# ownership; for a bind mount: chown -R 10001:10001 "$PWD/appdata/basalt").
+# --group-add takes the host's render/video group ids when they differ from
+# the image's (stat -c %g /dev/kfd /dev/dri).
+docker run --rm --device=/dev/kfd --device=/dev/dri \
+    --group-add "$(stat -c %g /dev/kfd)" --group-add "$(stat -c %g /dev/dri)" \
+    -v "$PWD/appdata/basalt:/data" -v "$PWD/models:/models" \
+    -v "$PWD/api-key.txt:/run/secrets/api-key:ro" \
+    -p 127.0.0.1:8080:8080 basalt --host 0.0.0.0 --api-key-file /run/secrets/api-key
 ```
+
+Mapping the port on the host's loopback (`127.0.0.1:8080:8080`, as above) keeps the server reachable only from this machine;
+dropping the `127.0.0.1:` prefix publishes it to the network, which is exactly when the API key stops being optional.
+A `HEALTHCHECK` polls `http://127.0.0.1:8080/health` inside the container; a config that moves `server.port` needs a matching
+`--health-cmd` override.
 
 `/data` holds `basalt_config.json` (v2; `tools/migrations/config_v1_to_v2.py` converts an older file) and takes the server's
 folder per model under `~/.cache/basalt`, where `HOME` points: its engine log and, when the conversation disk tier is on, that
 tier. A pack is read where it lies, so the packs go on `/models` and the config names them by their mount path
-(`/models/<pack>.basalt`); paths in the config are relative to the config file. The entrypoint is
-`basalt serve --config /data/basalt_config.json --host 0.0.0.0` and arguments after the image name follow it (`--api-key KEY`).
+(`/models/<pack>.basalt`); paths in the config are relative to the config file.
 The served port is `server.port` (8080) and the mapped host port has to match it; `--gpu` names the cards the container sees.
 
 Benchmark and quality numbers describe native runs, not the container.

@@ -150,7 +150,7 @@ info "ninja: $(ninja --version)"
 if command -v uv >/dev/null 2>&1; then
   info "uv: $(uv --version)"
 else
-  info "uv not found on PATH; CMake will fetch uv if needed, or install it from https://docs.astral.sh/uv/"
+  info "uv not found on PATH; uv is optional (only the Python environment step uses it, and CMake does not fetch it). To install a verified release, see https://docs.astral.sh/uv/getting-started/installation/"
 fi
 
 # 2. Resolve GPU architecture targets.

@@ -296,6 +296,40 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    the no-shared-expert forward/combine and the glm5next/ernie55 load
    paths on AMD hardware (compile/skip in CI, no GPU); 9060 XT commands
    in docs/testing-amd.md.
+6g. **Theme 6, group 5 (final): tools/tests (4).** Status 2027-01-02
+   (phase 5 group 5): tools F1/F2/F3 and tests-native-b F1 closed
+   (ledger: 4 distinct open after group 4, 0 after this group; theme 6
+   22/22, all 89 enumerated Highs dispositioned). F1: the install
+   scripts no longer advise an unpinned download-and-execute for uv and
+   no longer claim CMake fetches it (the build fetches nothing); uv is
+   documented as optional, with a pointer to the vendor's verified
+   install docs. F2: the container runs as a fixed non-root user
+   (uid/gid 10001, video/render groups), the entrypoint binds loopback
+   by default, exposure is the explicit documented --host 0.0.0.0 plus
+   --api-key-file form, and a HEALTHCHECK polls /health. F3: every
+   response carries a Content-Security-Policy (script-src 'self', no
+   inline/eval; style-src keeps 'unsafe-inline' for generated style
+   attributes) mirrored as a meta tag in the shell, plus nosniff; the
+   topbar menu gains Forget API key, which clears the key from memory
+   and sessionStorage and reconnects without it (a keyed server then
+   answers 401 and the lock panel returns). HttpOnly cookie sessions
+   were not adopted: the API is bearer-key based for non-browser
+   clients too, and the CSP plus clear path address the finding's
+   XSS-reads-the-key and no-logout halves without a second auth scheme.
+   tests-native-b F1: the codegraph preprocessor blanking ate a macro
+   continuation's trailing backslash, so multiline CHECK bodies stayed
+   in the scanned text and swallowed the following main() (four
+   registered test files inventoried zero functions); blanking now
+   matches continuation lines first, protocol_test.py is wrapped in
+   main(), the inventory is regenerated (25,598 functions), and
+   --verify -- now run in CI -- fails if any CMake-registered tests/**
+   source has no inventoried function. Proof: serve/tests/
+   test_tools_highs.py (9 cases, red on the base tree, green after)
+   plus the lock forget case in test_web_i18n.cjs, in the serve CI job;
+   codegraph --verify in CI. Runtime-unproven: container GPU device
+   access as the non-root user and the web UI under the CSP on a real
+   deployment (no GPU/browser in CI); 9060 XT commands in
+   docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias

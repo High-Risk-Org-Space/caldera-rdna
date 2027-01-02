@@ -51,6 +51,11 @@ from serve.util.text import stop_strings
 from serve.util.ui_state import UIState, stream_state
 
 
+# The web shell loads only same-origin scripts (no inline script, no CDN), so an injected script cannot run and read the
+# API key the page keeps in sessionStorage. style-src keeps 'unsafe-inline' because the views generate style attributes;
+# img/media allow data:/blob: for the share card. Sent on every response from end_headers, and mirrored as a meta tag in
+# serve/web/index.html so the shell is covered even if it is ever served statically (the two must stay identical).
+CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 CONTROL_BODY_MAX = 64 << 10                 # the body limit for control routes (/load, /unload, /api/pricing, ...)
 HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool names per service
 # Routes that answer only a POST. A GET on one is a client that probed the address (a connectivity check from an
@@ -368,7 +373,9 @@ def make_handler(target: Service | Router):
             pass
 
         def end_headers(self):
-            """A chat response names its request id."""
+            """Every response carries the CSP and nosniff; a chat response also names its request id."""
+            self.send_header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+            self.send_header("X-Content-Type-Options", "nosniff")
             if self.live is not None:
                 self.send_header("X-Request-Id", self.live.id)
             super().end_headers()

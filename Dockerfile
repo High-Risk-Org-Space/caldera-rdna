@@ -91,10 +91,30 @@ ENV HOME=/data \
     PYTHONUNBUFFERED=1 \
     PATH=/opt/basalt/bin:$PATH
 
-# Serve the config from the /data mount, bound to 0.0.0.0 so a mapped port
-# reaches the server (loopback is the built-in default). Arguments given after
-# the image name follow the entrypoint, e.g. --api-key KEY. The served port is
-# server.port (8080) and the host mapping has to match it.
+# Run as a fixed non-root user (uid/gid 10001), in the video/render groups so
+# /dev/kfd and /dev/dri are reachable where their group ids match the image's;
+# on hosts where they differ, pass --group-add with the host group ids (see
+# docs/platforms.md). /data is created owned by this user so a fresh named
+# volume inherits that ownership; a bind mount must be writable by 10001.
+RUN groupadd --gid 10001 basalt \
+    && useradd --uid 10001 --gid basalt --groups video,render \
+        --home-dir /data --no-create-home --shell /usr/sbin/nologin basalt \
+    && mkdir -p /data \
+    && chown basalt:basalt /data
+USER basalt
+
+# Serve the config from the /data mount, bound to loopback by default: a
+# mapped port does not reach a loopback bind, so exposing the server is an
+# explicit choice -- append --host 0.0.0.0 together with --api-key-file
+# (arguments after the image name follow the entrypoint; a later --host
+# wins). The served port is server.port (8080) and the host mapping has to
+# match it.
 EXPOSE 8080
 
-ENTRYPOINT ["basalt", "serve", "--config", "/data/basalt_config.json", "--host", "0.0.0.0"]
+# /health answers without a key and reports 503 while starting; it assumes
+# the default port 8080, so a config that moves server.port needs its own
+# --health-cmd override.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)" || exit 1
+
+ENTRYPOINT ["basalt", "serve", "--config", "/data/basalt_config.json", "--host", "127.0.0.1"]
