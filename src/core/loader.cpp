@@ -102,9 +102,9 @@ uint64_t conv_out_bytes(Conv conv, uint64_t in) {
         case Conv::Bf16High:
         case Conv::ToF16: return in / 2;
         case Conv::WidenF16:
-        case Conv::Bf16ToF32: return in * 2;
-        case Conv::Bf16ToQ8_0: return in / 64 * 34;
-        case Conv::Bf16ToQ4_0: return in / 64 * 18;
+        case Conv::Bf16ToF32: return in > ~uint64_t(0) / 2 ? ~uint64_t(0) : in * 2;
+        case Conv::Bf16ToQ8_0: return in / 64 > ~uint64_t(0) / 34 ? ~uint64_t(0) : in / 64 * 34;
+        case Conv::Bf16ToQ4_0: return in / 64 > ~uint64_t(0) / 18 ? ~uint64_t(0) : in / 64 * 18;
         default: return in;
     }
 }
@@ -172,8 +172,10 @@ void LoadPlan::add(LoadItem it) {
         const uint64_t out = conv_out_bytes(p.conv, p.bytes);
         // only host items join: two device allocations that happen to touch are still two (one copy cannot span them)
         const bool same_dst = p.host != nullptr && it.host != nullptr && p.host + out == it.host;
-        const bool same_src = p.from == nullptr && it.from == nullptr && p.file == it.file && p.off + p.bytes == it.off;
-        if (same_src && same_dst && p.conv == it.conv && p.part == it.part) {
+        const bool same_src = p.from == nullptr && it.from == nullptr && p.file == it.file &&
+                              p.off <= ~uint64_t(0) - p.bytes && p.off + p.bytes == it.off;
+        if (same_src && same_dst && p.conv == it.conv && p.part == it.part &&
+            it.bytes <= ~uint64_t(0) - p.bytes && it.count <= ~uint64_t(0) - p.count) {
             p.bytes += it.bytes;
             p.count += it.count;
             return;
@@ -185,10 +187,17 @@ void LoadPlan::add(LoadItem it) {
 void LoadPlan::after_reads(std::function<bool(std::string&)> step) { steps_.push_back(std::move(step)); }
 
 void LoadPlan::append(const LoadPlan& other) {
-    steps_.insert(steps_.end(), other.steps_.begin(), other.steps_.end());
-    for (LoadItem it : other.items_) {
+    // Snapshot first: appending a plan to itself must not iterate a vector
+    // add() is growing, and an item naming no file of `other` is dropped
+    // rather than indexing past its file table.
+    const std::vector<File> files = other.files_;
+    const std::vector<LoadItem> items = other.items_;
+    const std::vector<std::function<bool(std::string&)>> steps = other.steps_;
+    steps_.insert(steps_.end(), steps.begin(), steps.end());
+    for (LoadItem it : items) {
         if (it.from == nullptr) {
-            const File& f = other.files_[(size_t) it.file];
+            if (it.file < 0 || (size_t) it.file >= files.size()) continue;
+            const File& f = files[(size_t) it.file];
             it.file = f.fd >= 0 ? file_fd(f.fd) : file(f.path);
         }
         add(it);
@@ -202,14 +211,19 @@ void LoadPlan::append_reusing(const LoadPlan& other) {
                "/" + std::to_string((int) it.conv);
     };
     std::map<std::string, std::pair<void*, int>> on_device;   // its destination and device
-    steps_.insert(steps_.end(), other.steps_.begin(), other.steps_.end());
+    const std::vector<File> other_files = other.files_;       // snapshots: self-append and bad file indices, as append()
+    const std::vector<LoadItem> other_items = other.items_;
+    const std::vector<std::function<bool(std::string&)>> other_steps = other.steps_;
+    steps_.insert(steps_.end(), other_steps.begin(), other_steps.end());
     for (const LoadItem& it : items_)
-        if (it.from == nullptr && it.dev != nullptr) on_device.emplace(key(files_[(size_t) it.file], it), std::make_pair(it.dev, it.device));
-    for (LoadItem it : other.items_) {
-        const auto found = it.from == nullptr ? on_device.find(key(other.files_[(size_t) it.file], it)) : on_device.end();
+        if (it.from == nullptr && it.dev != nullptr && it.file >= 0 && (size_t) it.file < files_.size())
+            on_device.emplace(key(files_[(size_t) it.file], it), std::make_pair(it.dev, it.device));
+    for (LoadItem it : other_items) {
+        if (it.from == nullptr && (it.file < 0 || (size_t) it.file >= other_files.size())) continue;
+        const auto found = it.from == nullptr ? on_device.find(key(other_files[(size_t) it.file], it)) : on_device.end();
         if (found == on_device.end()) {
             if (it.from == nullptr) {
-                const File& f = other.files_[(size_t) it.file];
+                const File& f = other_files[(size_t) it.file];
                 it.file = f.fd >= 0 ? file_fd(f.fd) : file(f.path);
             }
             add(it);
@@ -225,11 +239,17 @@ void LoadPlan::append_reusing(const LoadPlan& other) {
 }
 
 void LoadPlan::to_host(const void* dev_base, uint64_t bytes, uint8_t* host) {
+    if (dev_base == nullptr || host == nullptr) return;
     const uint8_t* lo = (const uint8_t*) dev_base;
     for (LoadItem& it : items_) {
         const uint8_t* d = (const uint8_t*) it.dev;
-        if (d == nullptr || d < lo || d >= lo + bytes) continue;
-        it.host = host + (d - lo);
+        if (d == nullptr || d < lo) continue;
+        // Only an item wholly inside the region moves: one straddling its
+        // end would write past the host image.
+        const uint64_t at = (uint64_t) (d - lo);
+        const uint64_t out = conv_out_bytes(it.conv, it.bytes);
+        if (at > bytes || out > bytes - at) continue;
+        it.host = host + at;
         it.dev = nullptr;
     }
 }
@@ -241,7 +261,7 @@ static std::string part_of(const LoadItem& it) {
 
 uint64_t LoadPlan::counted() const {
     uint64_t n = 0;
-    for (const LoadItem& it : items_) n += it.count;
+    for (const LoadItem& it : items_) n = it.count > ~uint64_t(0) - n ? ~uint64_t(0) : n + it.count;
     return n;
 }
 
@@ -250,14 +270,15 @@ std::vector<std::pair<std::string, uint64_t>> LoadPlan::counted_by_target(int ma
     std::vector<std::pair<std::string, uint64_t>> rest;   // host memory and the named parts, as the plan queues them
     for (const LoadItem& it : items_) {
         if (it.part == nullptr && it.dev != nullptr) {
-            cards[it.device == main_card ? -1 : it.device] += it.count;
+            uint64_t& card = cards[it.device == main_card ? -1 : it.device];
+            card = it.count > ~uint64_t(0) - card ? ~uint64_t(0) : card + it.count;
             continue;
         }
         if (it.part == nullptr && it.host == nullptr) continue;
         const std::string name = part_of(it);
         const auto at = std::find_if(rest.begin(), rest.end(), [&](const auto& r) { return r.first == name; });
         if (at == rest.end()) rest.emplace_back(name, it.count);
-        else at->second += it.count;
+        else at->second = it.count > ~uint64_t(0) - at->second ? ~uint64_t(0) : at->second + it.count;
     }
     std::vector<std::pair<std::string, uint64_t>> out;
     for (const auto& [rank, bytes] : cards) out.emplace_back(LoadProgress::cuda(rank < 0 ? main_card : rank), bytes);
@@ -531,6 +552,9 @@ bool Loader::run(const LoadPlan& plan, std::string& err) {
         if ((it.host != nullptr) == (it.dev != nullptr)) { err = "load plan: an item needs one destination"; return false; }
         if (it.from_device >= 0 && it.conv != Conv::Copy) { err = "load plan: a device source is copied as is"; return false; }
         if (file_src && (it.file < 0 || it.file >= (int) handles.size())) { err = "load plan: an item names no file"; return false; }
+        if (it.off > ~uint64_t(0) - it.bytes) { err = "load plan: an item's file range overflows"; return false; }
+        if (it.dev != nullptr && it.device < 0) { err = "load plan: a device item names no device"; return false; }
+        if (it.from_device < -1) { err = "load plan: a memory source names no device"; return false; }
         if (it.bytes % conv_unit(it.conv) != 0) { err = "load plan: a converted range is not whole elements"; return false; }
         for (const int d : {it.dev != nullptr ? it.device : -1, it.from_device})
             if (d >= 0) {

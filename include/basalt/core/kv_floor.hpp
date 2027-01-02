@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -38,12 +39,22 @@ inline bool parse_kv_floor(const std::string& v, int64_t& floor, std::string& er
 /// The bytes of KV a floor holds: `bytes(p)` is what one conversation of p positions maps (its fixed regions included). full:
 /// every one of `slots` conversations at the whole `context`; N tokens: whole conversations of `context` and the rest in one,
 /// never more than full. (A floor larger than the conversations it spreads over is not larger than full.)
+// Saturating arithmetic for the floor sums (engine-core 46): a floor, slot
+// count or per-conversation size at the edge of its type must read as "more
+// than any room", never wrap to a small number a start then admits.
+inline uint64_t kv_sat_mul(uint64_t a, uint64_t b) {
+    return a != 0 && b > ~uint64_t(0) / a ? ~uint64_t(0) : a * b;
+}
+inline uint64_t kv_sat_add(uint64_t a, uint64_t b) { return b > ~uint64_t(0) - a ? ~uint64_t(0) : a + b; }
+
 template <class F>
 uint64_t kv_floor_size(int64_t floor, int slots, int64_t context, F bytes) {
-    if (floor == 0 || slots < 1 || context < 1) return 0;
-    if (floor == kKvFloorFull || floor >= (int64_t) slots * context) return (uint64_t) slots * bytes(context);
+    if (floor == 0 || (floor < 0 && floor != kKvFloorFull) || slots < 1 || context < 1) return 0;
+    const __int128 full_tokens = (__int128) slots * context;
+    if (floor == kKvFloorFull || (__int128) floor >= full_tokens)
+        return kv_sat_mul((uint64_t) slots, bytes(context));
     const int64_t whole = floor / context, rest = floor % context;
-    return (uint64_t) whole * bytes(context) + (rest > 0 ? bytes(rest) : 0);
+    return kv_sat_add(kv_sat_mul((uint64_t) whole, bytes(context)), rest > 0 ? bytes(rest) : 0);
 }
 
 /// The floor in words: "on", "full" or "300000 tokens".
@@ -63,12 +74,17 @@ struct KvFloorPlan {
         const uint64_t b = kv_floor_size(floor, slots, context, conv);
         if (!first || b == 0) return b;
         const int64_t p = floor == kKvFloorFull || floor >= context ? context : floor;   // the first conversation's positions
-        return b - conv(p) + first(p);
+        // conv/first are caller geometry, not proven monotone: the swap of
+        // the first conversation saturates instead of underflowing.
+        const uint64_t plain = conv(p);
+        return kv_sat_add(b > plain ? b - plain : 0, first(p));
     }
     /// The largest floor in tokens (at most every slot at the whole context) whose bytes fit in `room`: the count a refusal
     /// names.
     int64_t fit(uint64_t room) const {
-        int64_t lo = 0, hi = (int64_t) slots * context;
+        if (slots < 1 || context < 1) return 0;
+        const __int128 full_tokens = (__int128) slots * context;
+        int64_t lo = 0, hi = full_tokens > std::numeric_limits<int64_t>::max() ? std::numeric_limits<int64_t>::max() : (int64_t) full_tokens;
         while (lo < hi) {
             const int64_t mid = lo + (hi - lo + 1) / 2;
             if (bytes(mid) <= room) lo = mid;
@@ -80,7 +96,11 @@ struct KvFloorPlan {
 
 /// The device bytes a pooled range maps to hold `bytes` (its first bytes, of a range reserved past them): whole allocation
 /// granules of `gran` (ElasticArray::span with one granule a step); `bytes` itself for `gran` 0.
-inline uint64_t kv_pages(uint64_t bytes, uint64_t gran) { return gran && bytes ? (bytes + gran - 1) / gran * gran : bytes; }
+inline uint64_t kv_pages(uint64_t bytes, uint64_t gran) {
+    if (!gran || !bytes) return bytes;
+    if (bytes > ~uint64_t(0) - (gran - 1)) return ~uint64_t(0) / gran * gran;
+    return (bytes + gran - 1) / gran * gran;
+}
 
 /// A model's KV floor on one card, from its pack's geometry and the flags alone (nothing allocated, no session read): the
 /// one answer its start holds (hold_kv_floor) and its dry run lays out (model::plan_kv_floor). A model family computes it

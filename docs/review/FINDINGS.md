@@ -598,3 +598,25 @@ into CI) cpu tests. No AMD GPU here or in CI and no Windows runtime: cpu
 tests execute, gpu/Windows paths compile/skip only, nothing here is
 AMD- or Windows-runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L06: 183 open of 261 (13 already-fixed, 65 fixed).
+
+Lane L07 (engine-core 46-58, 13/13 fixed): KV floor size/fit/page
+arithmetic saturates instead of wrapping; draft cumulative/rule helpers
+guard NaN, negative and zero-cost inputs with defined fallbacks; the
+weight map skips zero-byte trailing parts and the expert tally is
+bounds-checked; FileReads refuses reopen, waits out a live batch before
+starting the next, and the worker owns its batch copy; host_alloc
+restores the held RAM reservation when the pinned allocation is refused;
+trace rings publish through an atomic table and enable only once; RAM
+pin accounting clamps to the asked span and unregister failures are
+logged; the device bandwidth probe returns unmeasured (0) on any
+copy/sync failure with cleanup and device restore always run; the
+conversation cache returns the room actually made and records every
+lock of a shared range; arena close clears all derived state; peer
+close raises before joining the wake thread and wake_failed is atomic;
+LoadPlan append snapshots (self-append safe), drops bad file indices
+and to_host moves only wholly-inside items; the hc8/hc_fp8 tables are
+immutable shared snapshots. Proof: engine_core_mediums_test cpu cases
+46-58. No AMD GPU here or in CI: cpu tests execute, gpu tests
+compile/skip only, nothing here is AMD-runtime-proven; commands in
+`docs/testing-amd.md`.
+Ledger after L07: 170 open of 261 (13 already-fixed, 78 fixed).

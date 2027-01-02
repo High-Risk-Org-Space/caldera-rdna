@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 
 namespace basalt::core::trace {
 
@@ -37,6 +38,7 @@ constexpr size_t kRingEntries = 16384;   ///< per lane (512 KiB)
 class Ring {
 public:
     explicit Ring(size_t entries) {   // entries rounded up to a power of two
+        if (entries > (size_t(1) << 20)) entries = size_t(1) << 20;   // a crafted size must not shift cap to 0 and spin
         size_t cap = 1;
         while (cap < entries) cap <<= 1;
         buf_ = std::make_unique<Event[]>(cap);
@@ -85,28 +87,39 @@ inline std::atomic<uint64_t> unbound_drops{0};        ///< events dropped becaus
 
 /// the table, never destroyed, for the reason given at Recorder::get(): an exit with the recorder on must not free it
 /// under the thread that may still be draining it or under a producer that may still push.  disable_rings() still
-/// frees the rings themselves on a normal stop.
-inline std::array<std::unique_ptr<Ring>, kLanes>& rings() {
-    static auto* const table = new std::array<std::unique_ptr<Ring>, kLanes>();
+/// frees the rings themselves on a normal stop.  Each slot is atomic: a
+/// producer loads its ring without racing the enable that published it, and
+/// a second enable never replaces a ring producers may be pushing into.
+inline std::array<std::atomic<Ring*>, kLanes>& rings() {
+    static auto* const table = new std::array<std::atomic<Ring*>, kLanes>();
     return *table;
+}
+inline std::mutex& rings_mu() {
+    static auto* const mu = new std::mutex();
+    return *mu;
 }
 
 /// the lane's ring, or nullptr (no such lane, or the rings are not enabled)
 inline Ring* lane_ring(int lane) {
-    return (lane >= 0 && lane < kLanes) ? rings()[(size_t) lane].get() : nullptr;
+    return (lane >= 0 && lane < kLanes) ? rings()[(size_t) lane].load(std::memory_order_acquire) : nullptr;
 }
 
 /// allocates every lane's ring, then sets ring_on with release; once, at any time (the recorder may enable the
-/// rings while the producers already run)
+/// rings while the producers already run).  Enabling again while on is a
+/// no-op: replacing live rings would race every producer pushing into them.
 inline void enable_rings(size_t entries = kRingEntries) {
-    for (int lane = 0; lane < kLanes; ++lane) rings()[lane] = std::make_unique<Ring>(entries);
+    const std::lock_guard<std::mutex> lk(rings_mu());
+    if (ring_on.load(std::memory_order_acquire)) return;
+    for (int lane = 0; lane < kLanes; ++lane)
+        rings()[lane].store(new Ring(entries), std::memory_order_release);
     ring_on.store(true, std::memory_order_release);
 }
 
 /// clears ring_on and frees the rings; only after every producer AND the consumer are joined (see ring_on)
 inline void disable_rings() {
-    ring_on.store(false, std::memory_order_relaxed);
-    for (auto& r : rings()) r.reset();
+    const std::lock_guard<std::mutex> lk(rings_mu());
+    ring_on.store(false, std::memory_order_release);
+    for (auto& r : rings()) delete r.exchange(nullptr, std::memory_order_acq_rel);
 }
 
 /// binds the calling thread to a lane; out of [0, kLanes) it unbinds (kUnbound)
@@ -130,7 +143,7 @@ inline void push_event(uint8_t kind, uint64_t t0_ns, uint64_t t1_ns, uint8_t sit
     if (!ring_on.load(std::memory_order_acquire)) return;   // acquire: seeing the flag means seeing the rings
     const uint8_t lane = thread_lane;
     if (lane >= kLanes) { unbound_drops.fetch_add(1, std::memory_order_relaxed); return; }   // unbound thread
-    Ring* const r = rings()[lane].get();
+    Ring* const r = rings()[lane].load(std::memory_order_acquire);
     if (r == nullptr) return;
     const Event e{t0_ns, t1_ns, payload, site, kind, lane, 0, slot};
     r->push(e);

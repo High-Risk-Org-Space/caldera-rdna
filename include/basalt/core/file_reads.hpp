@@ -8,6 +8,7 @@
 
 #include "basalt/platform/direct_file.hpp"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -39,7 +40,7 @@ public:
 
     /// Starts reading `blobs` (the previous batch was waited for). Their destinations stay untouched by the caller until `wait`.
     void start(const std::vector<Blob>& blobs);
-    bool busy() const { return started_; }
+    bool busy() const { return started_.load(std::memory_order_acquire); }
     /// The batch has landed; false (with `err`) when a blob could not be read.
     bool wait(std::string& err);
 
@@ -65,7 +66,7 @@ private:
     std::condition_variable cv_;
     std::vector<Blob> batch_;
     bool ready_ = false, done_ = false, ok_ = true, quit_ = false;
-    bool started_ = false;        ///< caller side: a batch is out
+    std::atomic<bool> started_{false};   ///< caller side: a batch is out (busy() may be read off-thread)
 };
 
 }  // namespace basalt::core

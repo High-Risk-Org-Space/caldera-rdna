@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1398 | 12759 |
+| cpp | 1398 | 12766 |
 | cuda | 283 | 5510 |
 | javascript | 22 | 543 |
 | powershell | 1 | 3 |
 | python | 362 | 6964 |
 | shell | 7 | 11 |
 
-Total: 2094 source files, 25801 function
-definitions. Call edges: 37810 resolved to one definition,
-52863 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 57512 external/unresolved
+Total: 2094 source files, 25808 function
+definitions. Call edges: 37868 resolved to one definition,
+52920 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 57562 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -64,7 +64,7 @@ in `ANALYSIS.md`.
 | `engine/models/qwen4exp` | 3242 | 285 | 545 |
 | `engine/kernels` | 2281 | 128 | 356 |
 | `tools/convert` | 1514 | 78 | 1 |
-| `engine/core` | 1157 | 82 | 4 |
+| `engine/core` | 1161 | 82 | 4 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1156 | 152 | 15 |
 | `engine/program` | 981 | 76 | 0 |
@@ -77,7 +77,7 @@ in `ANALYSIS.md`.
 | `engine/models/museglimmer` | 543 | 43 | 59 |
 | `tools` | 503 | 39 | 1 |
 | `engine/models/ernie55` | 494 | 22 | 111 |
-| `tests/core` | 456 | 61 | 0 |
+| `tests/core` | 459 | 61 | 0 |
 | `serve/web` | 447 | 11 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 390 | 17 | 0 |

@@ -153,9 +153,12 @@ struct Hc8Copy {
 };
 
 /// The table the engine loads copies from at startup (process-wide).
+/// Tables are immutable snapshots: replacing one never invalidates a copy
+/// a caller already holds (engine-core 58).
 void hc8_set_table(std::map<std::string, Hc8Copy> table);
 /// The loaded copy of `name` when its shape is rows x cols, else nullptr.
-const Hc8Copy* hc8_find(const std::string& name, int rows, int cols);
+/// The shared handle keeps the copy alive across a later table replace.
+std::shared_ptr<const Hc8Copy> hc8_find(const std::string& name, int rows, int cols);
 
 /// Reads a table from a range (the `hc8` section of a .basalt).
 bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::string& err);
@@ -171,10 +174,10 @@ struct HcFp8Copy {
 /// record.
 bool hc_fp8_read(const ModelFile& mf, std::string& err);
 /// The copy of `name` when its shape is rows x cols, else nullptr.
-const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols);
+std::shared_ptr<const HcFp8Copy> hc_fp8_find(const std::string& name, int rows, int cols);
 /// Whether the table holds any copy.
 bool hc_fp8_loaded();
-/// Every copy, by name.
-const std::map<std::string, HcFp8Copy>& hc_fp8_all();
+/// Every copy, by name, as an immutable snapshot.
+std::shared_ptr<const std::map<std::string, HcFp8Copy>> hc_fp8_all();
 
 }  // namespace basalt::core

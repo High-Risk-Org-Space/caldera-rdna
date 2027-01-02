@@ -186,7 +186,13 @@ bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std
     if (e == cudaSuccess) {
         call = "cudaMemGetInfo";
         e = basalt::core::gpu_mem_info(&f, &t);
-        if (ordinal >= 0 && ordinal != prev) cudaSetDevice(prev);
+        if (ordinal >= 0 && ordinal != prev) {
+            const cudaError_t back = cudaSetDevice(prev);
+            if (e == cudaSuccess && back != cudaSuccess) {
+                call = "cudaSetDevice (restore)";
+                e = back;
+            }
+        }
     }
     if (e != cudaSuccess) {
         why = device_fault(call, e, at);
@@ -207,13 +213,23 @@ bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
         const int d = ordinal < 0 ? prev : ordinal;
         void* p = nullptr;
         cudaError_t e = d == prev ? cudaSuccess : cudaSetDevice(d);
+        const char* what = "cudaMalloc of 1 MiB";
         if (e == cudaSuccess) {
             e = cudaMalloc(&p, 1ull << 20);
-            if (e == cudaSuccess) cudaFree(p);
-            if (d != prev) cudaSetDevice(prev);
+            if (e == cudaSuccess) {
+                e = cudaFree(p);
+                if (e != cudaSuccess) what = "cudaFree of the 1 MiB probe";
+            }
+            if (d != prev) {
+                const cudaError_t back = cudaSetDevice(prev);
+                if (e == cudaSuccess && back != cudaSuccess) {
+                    e = back;
+                    what = "cudaSetDevice (restore)";
+                }
+            }
         }
         if (e != cudaSuccess) {
-            why = device_fault("cudaMalloc of 1 MiB", e, d);
+            why = device_fault(what, e, d);
             cudaGetLastError();
             return false;
         }
@@ -238,27 +254,33 @@ double device_h2d_gbps(int ordinal) {
     for (cudaEvent_t& e : ev) ok = ok && cudaEventCreate(&e) == cudaSuccess;
     double best = 0;
     if (ok) {
-        BASALT_GPU_CHECK(cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st));   // the copy engine and the link up
-        BASALT_GPU_CHECK(cudaStreamSynchronize(st));
-        BASALT_GPU_CHECK(cudaEventRecord(ev[0], st));
-        for (int i = 0; i < kCopies; ++i) {
-            BASALT_GPU_CHECK(cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st));
-            BASALT_GPU_CHECK(cudaEventRecord(ev[i + 1], st));
-        }
-        if (cudaEventSynchronize(ev[kCopies]) == cudaSuccess)
+        // 0 is this probe's "could not measure": every copy/sync/record
+        // failure lands there, with cleanup and device restore below still
+        // running, instead of a throw that skips both or a bandwidth figure
+        // computed from a copy that never landed.
+        ok = cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+             cudaStreamSynchronize(st) == cudaSuccess && cudaEventRecord(ev[0], st) == cudaSuccess;
+        for (int i = 0; ok && i < kCopies; ++i)
+            ok = cudaMemcpyAsync(dev, host, kBytes, cudaMemcpyHostToDevice, st) == cudaSuccess &&
+                 cudaEventRecord(ev[i + 1], st) == cudaSuccess;
+        if (ok && cudaEventSynchronize(ev[kCopies]) == cudaSuccess) {
             for (int i = 0; i < kCopies; ++i) {
                 float ms = 0.f;
-                if (cudaEventElapsedTime(&ms, ev[i], ev[i + 1]) == cudaSuccess && ms > 0.01f)
-                    best = std::max(best, (double) kBytes / ((double) ms * 1e-3) / 1e9);
+                if (cudaEventElapsedTime(&ms, ev[i], ev[i + 1]) != cudaSuccess || !(ms > 0.01f)) {
+                    best = 0;
+                    break;
+                }
+                best = std::max(best, (double) kBytes / ((double) ms * 1e-3) / 1e9);
             }
+        }
     }
     for (cudaEvent_t e : ev)
-        if (e) cudaEventDestroy(e);
-    if (st) cudaStreamDestroy(st);
-    if (dev) cudaFree(dev);
-    if (host) cudaFreeHost(host);
-    cudaGetLastError();
-    BASALT_GPU_CHECK(cudaSetDevice(prev));
+        if (e) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+    if (st) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(st));
+    if (dev) BASALT_GPU_CHECK_QUIET(cudaFree(dev));
+    if (host) BASALT_GPU_CHECK_QUIET(cudaFreeHost(host));
+    (void) cudaGetLastError();
+    BASALT_GPU_CHECK_QUIET(cudaSetDevice(prev));
     return best;
 }
 

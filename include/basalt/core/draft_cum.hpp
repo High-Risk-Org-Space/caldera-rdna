@@ -33,6 +33,7 @@ enum class DraftCumTable : int {
 ///    experts from RAM pays for every extra verified token in expert reads, so the lower values (shorter windows)
 ///    give more tokens a second there.
 DRAFT_CUM_HD inline float draft_cum_acc(DraftCumTable t, float p) {
+    if (!(p >= 0.0f)) p = 0.0f;   // NaN/negative: the lowest bin, never the top one a failed compare fell through to
     if (t == DraftCumTable::Dflash2)
         return p < 0.30f ? 0.12f : p < 0.50f ? 0.32f : p < 0.70f ? 0.50f : p < 0.80f ? 0.64f
              : p < 0.90f ? 0.75f : p < 0.95f ? 0.85f : p < 0.99f ? 0.93f : 0.99f;
@@ -42,6 +43,7 @@ DRAFT_CUM_HD inline float draft_cum_acc(DraftCumTable t, float p) {
 
 /// Whether draft j stays in the window: prod_{i <= j} acc(probs[i]) >= th.
 DRAFT_CUM_HD inline bool draft_keep(DraftCumTable t, const float* probs, int j, float th) {
+    if (probs == nullptr || j < 0 || !(th >= 0.0f)) return false;
     float c = 1.0f;
     for (int i = 0; i <= j; ++i) c = c * draft_cum_acc(t, probs[i]);
     return c >= th;
@@ -56,7 +58,8 @@ constexpr float kDraftCumBase0 = 0.35f;
 inline float& draft_cum_cpu_mb() { static float v = 0.0f; return v; }
 inline float draft_cum_scale() {
     constexpr float kLoMb = 1.1f, kHiMb = 3.5f, kMax = 1.5f;
-    const float t = (draft_cum_cpu_mb() - kLoMb) / (kHiMb - kLoMb);
+    const float mb = draft_cum_cpu_mb();
+    const float t = mb == mb ? (mb - kLoMb) / (kHiMb - kLoMb) : 0.0f;   // a NaN size scales by 1, not by NaN
     return 1.0f + (kMax - 1.0f) * (t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t);
 }
 inline float draft_cum_base() { return kDraftCumBase0 * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0); }
@@ -77,13 +80,16 @@ struct DraftCumAdapt {
 
     /// One verified window of the MTP chain: `n` drafts were offered with probabilities probs[0..n), `acc` accepted.
     void observe(const float* probs, int n, int acc) {
-        if (n <= 0) return;
+        if (probs == nullptr || n <= 0) return;
+        acc = acc < 0 ? 0 : acc > n ? n : acc;
         double c = 1.0, e = 0.0;
         for (int j = 0; j < n; ++j) { c *= (double) draft_cum_acc(table, probs[j]); e += c; }
         observe_expected(e, acc);
     }
     /// A window in which `e` drafts were expected accepted and `acc` were.
     void observe_expected(double e, int acc) {
+        if (!(e >= 0.0) || e > 1e9) return;   // NaN/inf/absurd expectation: no evidence, no adaptation
+        if (acc < 0) acc = 0;
         constexpr double kDecay = 0.97, kRlo = 0.9, kRhi = 1.1;
         const float kLo = 0.25f * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0);
         obs = obs * kDecay + (double) acc;
@@ -110,14 +116,20 @@ struct DraftRule {
 constexpr int kDraftRuleWords = (int) (sizeof(DraftRule) / 4);
 
 DRAFT_CUM_HD inline float draft_rule_chance(float hist, float p) {
-    const float pc = p < 0.01f ? 0.01f : p > 0.99f ? 0.99f : p;
-    const float x = 0.35f * logf(hist / (1.0f - hist)) + 0.65f * logf(pc / (1.0f - pc));
+    // Both inputs clamp into (0,1) before the log-odds: hist 0/1 (or NaN)
+    // otherwise gives -inf/+inf/NaN chances that poison every comparison.
+    const float hc = !(hist >= 0.01f) ? 0.01f : hist > 0.99f ? 0.99f : hist;
+    const float pc = !(p >= 0.01f) ? 0.01f : p > 0.99f ? 0.99f : p;
+    const float x = 0.35f * logf(hc / (1.0f - hc)) + 0.65f * logf(pc / (1.0f - pc));
     return 1.0f / (1.0f + expf(-x));
 }
 
 /// Whether draft j stays: probs[0..j] are the drafts' own probabilities.
 DRAFT_CUM_HD inline bool draft_rule_keep(const float* probs, int j, const DraftRule& r) {
-    if (j + 2 > kDraftRuleMax + 1) return false;
+    if (probs == nullptr || j < 0 || j + 2 > kDraftRuleMax + 1) return false;
+    // Zero/negative/NaN costs are no measurement: the draft does not stay
+    // on the strength of a cost comparison that cannot be made.
+    if (!(r.cost[j + 1] > 0.0f) || !(r.cost[j + 2] > 0.0f)) return false;
     float c = 1.0f, e = 1.0f;
     for (int i = 0; i < j; ++i) {
         c = c * draft_rule_chance(r.hist[i], probs[i]);
@@ -140,6 +152,8 @@ struct DraftRuleAdapt {
     bool use_top1 = false;
 
     void observe(int drafts, int accepted) {   // a window of `drafts` drafts of which `accepted` were kept
+        if (drafts < 0) drafts = 0;
+        accepted = accepted < 0 ? 0 : accepted > drafts ? drafts : accepted;
         if (drafts > 0) top1 = -1.0f;
         const float d = drafts > 0 ? 0.92f : 0.95f;
         for (int j = 0; j < kDraftRuleMax; ++j) { attempts[j] *= d; accepts[j] *= d; }
@@ -150,7 +164,7 @@ struct DraftRuleAdapt {
         }
     }
     void observe_ms(int t, double round_ms) {
-        if (t < 0 || t > kDraftRuleMax + 1 || !(round_ms > 0.0)) return;   // t 0: a round that made no drafts
+        if (t < 0 || t > kDraftRuleMax + 1 || !(round_ms > 0.0) || round_ms > 1e9) return;   // t 0: a round that made no drafts
         if (warm[t] < 2) { ++warm[t]; return; }   // a size's first rounds capture its graphs
         constexpr double kA = 0.1, kDecay = 0.995;
         for (int k = 0; k <= kDraftRuleMax + 1; ++k) n[k] *= kDecay;   // sizes not taken lately weigh less
@@ -160,6 +174,7 @@ struct DraftRuleAdapt {
     /// A weighted line through the sizes' measured times: the round time is close to linear in the rows, and a size
     /// measured dear once (or long ago) moves with the others instead of ruling itself out.
     double cost(int t) const {
+        if (t < 0) t = 0;
         double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
         for (int k = 1; k <= kDraftRuleMax + 1; ++k) {
             if (n[k] < 0.5) continue;
@@ -192,10 +207,13 @@ struct DraftRuleAdapt {
     /// Whether a window without drafts pays best before any draft is made: the survival by depth alone (no draft's
     /// own probability yet), against the measured round times, up to `cap` rows.
     static bool skip_drafts(const DraftRule& r, int cap) {
+        if (!(r.cost[0] > 0.0f)) return true;   // no measured no-draft round: drafting cannot be shown to pay
         double c = 1.0, e = 1.0;
         const double one = 1.0 / r.cost[0];
         for (int t = 2; t <= cap && t <= kDraftRuleMax + 1; ++t) {
-            c *= r.hist[t - 2];
+            if (!(r.cost[t] > 0.0f)) continue;
+            const float h = r.hist[t - 2];
+            c *= h == h ? h : 0.0;
             e += c;
             if (e / r.cost[t] > one) return false;
         }
@@ -203,12 +221,13 @@ struct DraftRuleAdapt {
     }
     /// The window (1 + up to n drafts) with the most expected tokens per ms.
     static int window(const DraftRule& r, const float* probs, int n, int cap) {
+        if (probs == nullptr || n <= 0 || cap < 1 || !(r.cost[1] > 0.0f)) return 1;
         double c = 1.0, e = 1.0, best = 1.0 / r.cost[1];
         int best_t = 1;
         for (int t = 2; t <= n + 1 && t <= cap && t <= kDraftRuleMax + 1; ++t) {
             c *= draft_rule_chance(r.hist[t - 2], probs[t - 2]);
             e += c;
-            if (e / r.cost[t] > best) { best = e / r.cost[t]; best_t = t; }
+            if (r.cost[t] > 0.0f && e / r.cost[t] > best) { best = e / r.cost[t]; best_t = t; }
         }
         return best_t;
     }

@@ -22,6 +22,7 @@
 
 #include "basalt/gpu/runtime.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -235,7 +236,7 @@ private:
     FileExpertSource* fsrc_ = nullptr;                ///< set with --peer-exclusive
     std::vector<std::pair<int32_t, int32_t>> asleep_; ///< (residency index, slot) that `sleep` took out
     std::thread wake_thread_;                          ///< `wake` with `ready`: its copies
-    bool wake_failed_ = false;
+    std::atomic<bool> wake_failed_{false};   // written by the wake thread, read after join
     std::vector<uint8_t> hold_;                       ///< [n_layers * n_expert]: not to be evicted
     /// `off` is the RAM place the victim is copied to, or `kHasPlace` when the victim already has one
     static constexpr uint64_t kHasPlace = ~0ull;

@@ -21,11 +21,19 @@ bool host_plan(size_t bytes) {
     if (p == nullptr) return false;
     std::memset(p, 0, bytes);
     const std::lock_guard<std::mutex> lk(g_mu);
-    g_held.emplace_back(p, bytes);
+    try {
+        g_held.emplace_back(p, bytes);
+    } catch (...) {
+        platform::free_aligned(p);   // a throwing emplace must not leak the held block
+        return false;
+    }
     return true;
 }
 
 cudaError_t host_alloc(void** p, size_t bytes, unsigned flags) {
+    if (p == nullptr) return cudaErrorInvalidValue;
+    *p = nullptr;
+    size_t held_bytes = 0;
     {
         const std::lock_guard<std::mutex> lk(g_mu);
         size_t pick = g_held.size();
@@ -36,17 +44,26 @@ cudaError_t host_alloc(void** p, size_t bytes, unsigned flags) {
             if ((b >= bytes && (c < bytes || b < c)) || (c < bytes && b > c)) pick = i;
         }
         if (pick < g_held.size()) {
+            held_bytes = g_held[pick].second;
             platform::free_aligned(g_held[pick].first);
             g_held.erase(g_held.begin() + (std::ptrdiff_t) pick);
         }
     }
-    return cudaHostAlloc(p, bytes, flags);
+    const cudaError_t e = cudaHostAlloc(p, bytes, flags);
+    if (e != cudaSuccess) {
+        *p = nullptr;
+        // The held block was freed so this allocation could reuse its RAM;
+        // when the allocation is refused the plan's reservation is restored,
+        // so a later sizing decision still sees the bytes it counted on.
+        if (held_bytes != 0) (void) host_plan(held_bytes);
+    }
+    return e;
 }
 
 uint64_t host_plan_bytes() {
     const std::lock_guard<std::mutex> lk(g_mu);
     uint64_t n = 0;
-    for (const auto& h : g_held) n += h.second;
+    for (const auto& h : g_held) n = h.second > ~uint64_t(0) - n ? ~uint64_t(0) : n + h.second;
     return n;
 }
 
@@ -55,7 +72,7 @@ uint64_t host_plan_release() {
     uint64_t n = 0;
     for (const auto& h : g_held) {
         platform::free_aligned(h.first);
-        n += h.second;
+        n = h.second > ~uint64_t(0) - n ? ~uint64_t(0) : n + h.second;
     }
     g_held.clear();
     return n;

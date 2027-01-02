@@ -24,7 +24,7 @@ using namespace verify_detail;
 bool hc8_table_has(const std::string& name, int rows, int cols) { return basalt::core::hc8_find(name, rows, cols) != nullptr; }
 
 const void* hc8_table_adopt(const std::string& name, const uint16_t* w, int rows, int cols, LoadPlan& reads) {
-    const Hc8Copy* c = hc8_find(name, rows, cols);
+    const auto c = hc8_find(name, rows, cols);
     if (c == nullptr) return nullptr;
     int8_t* q = nullptr;
     uint16_t* s = nullptr;
@@ -77,7 +77,8 @@ void fp8_read_into(const HcFp8Copy& c, uint8_t* at, LoadPlan& reads) {
 
 uint64_t hc_fp8_bytes(int64_t lb, int64_t le) {
     uint64_t total = 0;
-    for (const auto& [name, c] : hc_fp8_all())
+    const auto table = hc_fp8_all();
+    for (const auto& [name, c] : *table)
         if (fp8_held(name, lb, le)) total += fp8_room(c);
     return total;
 }
@@ -89,7 +90,8 @@ bool hc_fp8_place(WeightTable& wt, int64_t lb, int64_t le, uint8_t* at, LoadPlan
         err = "hc_fp8: no room for " + std::to_string(bytes >> 20) + " MiB of FP8 hyper-connection matrices";
         return false;
     }
-    for (const auto& [name, c] : hc_fp8_all()) {
+    const auto table = hc_fp8_all();
+    for (const auto& [name, c] : *table) {
         if (name.rfind("mtp.", 0) == 0) continue;
         uint8_t* codes = nullptr;
         if (fp8_held(name, lb, le)) {
@@ -106,7 +108,7 @@ bool hc_fp8_place(WeightTable& wt, int64_t lb, int64_t le, uint8_t* at, LoadPlan
 }
 
 const uint8_t* hc_fp8_draft(const std::string& name, int rows, int cols, LoadPlan& reads) {
-    const HcFp8Copy* c = hc_fp8_find(name, rows, cols);
+    const auto c = hc_fp8_find(name, rows, cols);
     uint8_t* at = nullptr;
     if (c == nullptr || cudaMalloc((void**) &at, fp8_room(*c)) != cudaSuccess) {
         cudaGetLastError();
@@ -142,7 +144,8 @@ uint64_t hc8_copy_bytes(const Hc8Tensor& t) { return (uint64_t) t.rows * (uint64
 uint64_t Verifier::hc8_plan_bytes(const std::function<bool(const std::string&)>& has, const ModelGeometry& g) {
     uint64_t total = 0;
     if (hc_fp8_loaded()) {   // the 2048-wide shape: the FP8 copies are the matrices' only form
-        for (const auto& [name, c] : hc_fp8_all())
+        const auto table = hc_fp8_all();
+        for (const auto& [name, c] : *table)
             if (name.rfind("mtp.", 0) != 0 && has(name)) total += fp8_room(c);
         return total;
     }

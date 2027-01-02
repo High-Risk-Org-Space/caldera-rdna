@@ -185,7 +185,7 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
             e = cudaHostGetDevicePointer(&d, at, 0);
             if (e == cudaSuccess && d == nullptr) e = cudaErrorInvalidValue;
             if (e == cudaSuccess) alias = (const uint8_t*) d;
-            else (void) cudaHostUnregister(at);
+            else BASALT_GPU_CHECK_QUIET(cudaHostUnregister(at));
         }
         if (e == cudaSuccess) return true;
         p.refused = cudaGetErrorString(e);
@@ -230,8 +230,9 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
 #endif
             {
                 p.lock_off = p.registered_bytes;
-                const auto lr = platform::lock_resident((uint8_t*) base + p.lock_off, lock_bytes - p.lock_off);
-                p.locked_bytes = lr.locked_bytes;
+                const uint64_t want = lock_bytes - p.lock_off;
+                const auto lr = platform::lock_resident((uint8_t*) base + p.lock_off, want);
+                p.locked_bytes = lr.locked_bytes < want ? lr.locked_bytes : want;
                 p.lock_note = lr.note;
             }
         }
@@ -242,6 +243,13 @@ RamPin pin_ram_bounded(void* base, uint64_t bytes, uint64_t lock_bytes, const st
 
 RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const std::vector<uint64_t>& bounds, bool mapped,
                const uint8_t** device) {
+    if (device) *device = nullptr;
+    if (base == nullptr && (register_bytes != 0 || lock_bytes != 0)) {
+        RamPin p;
+        p.refused = "no base address to pin";
+        p.lock_note = "none (no base address)";
+        return p;
+    }
     if (platform::kBoundHostRegistration || bounds.size() >= 2)
         return pin_ram_bounded(base, register_bytes, lock_bytes, bounds, mapped, device);
     RamPin p;
@@ -253,9 +261,11 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
             return;
         }
 #endif
-        const platform::LockResult lr = platform::lock_resident((uint8_t*) base + from, lock_bytes - from);
-        p.locked_bytes = lr.locked_bytes;
-        p.lock_off = from;
+        const uint64_t want = from < lock_bytes ? lock_bytes - from : 0;
+        const platform::LockResult lr = want ? platform::lock_resident((uint8_t*) base + from, want)
+                                             : platform::LockResult{};
+        p.locked_bytes = lr.locked_bytes < want ? lr.locked_bytes : want;
+        p.lock_off = from < lock_bytes ? from : lock_bytes;
         p.lock_note = lr.note;
     };
     if (register_bytes == 0) {
@@ -270,12 +280,17 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
             return p;
         }
         void* alias = nullptr;
-        if (cudaHostGetDevicePointer(&alias, base, 0) == cudaSuccess && alias != nullptr) {
+        const cudaError_t alias_e = cudaHostGetDevicePointer(&alias, base, 0);
+        if (alias_e == cudaSuccess && alias != nullptr) {
             *device = (const uint8_t*) alias;
             p.registered_bytes = register_bytes;
             return p;
         }
         BASALT_GPU_CHECK_QUIET(cudaHostUnregister(base));
+        p.refused = cudaGetErrorString(alias_e != cudaSuccess ? alias_e : cudaErrorInvalidValue);
+        (void) cudaGetLastError();
+        lock_rest(0);
+        return p;
     }
     p.refused = cudaGetErrorString(e);
     // read here: an error left set would be reported by the next unrelated call that checks
@@ -285,16 +300,20 @@ RamPin pin_ram(void* base, uint64_t register_bytes, uint64_t lock_bytes, const s
 }
 
 void unpin_ram(void* base, const RamPin& p) {
-    if (p.allocation_backed) return;
+    if (p.allocation_backed || base == nullptr) return;
     if (p.locked_bytes > 0) platform::unlock_resident((uint8_t*) base + p.lock_off, p.locked_bytes);
     if (p.sliced) {
-        for (uint64_t off : p.slice_starts) (void) cudaHostUnregister((uint8_t*) base + off);
+        for (uint64_t off : p.slice_starts) BASALT_GPU_CHECK_QUIET(cudaHostUnregister((uint8_t*) base + off));
     } else if (p.registered_bytes > 0) {
         BASALT_GPU_CHECK_QUIET(cudaHostUnregister(base));
     }
 }
 
 bool hold_ram(void* base, uint64_t bytes, std::string& note) {
+    if (base == nullptr || bytes == 0) {
+        note = "nothing to hold";
+        return false;
+    }
     if constexpr (platform::kBoundHostRegistration) {
         const platform::LockResult lr = platform::lock_resident(base, bytes);
         note = lr.note;
@@ -314,11 +333,12 @@ bool hold_ram(void* base, uint64_t bytes, std::string& note) {
 }
 
 void release_ram(void* base, uint64_t bytes) {
+    if (base == nullptr) return;
     if constexpr (platform::kBoundHostRegistration) {
         platform::unlock_resident(base, bytes);
     } else {
         (void) bytes;
-        if (cudaHostUnregister(base) != cudaSuccess) (void) cudaGetLastError();
+        BASALT_GPU_CHECK_QUIET(cudaHostUnregister(base));
     }
 }
 
@@ -336,11 +356,13 @@ const uint8_t* held_ram_device(const void* base) {
 
 uint64_t ram_padded(uint64_t bytes) {
     constexpr uint64_t kHuge = 2ull << 20;
+    if (bytes > ~uint64_t(0) - (kHuge - 1)) return ~uint64_t(0) / kHuge * kHuge;
     return (bytes + kHuge - 1) / kHuge * kHuge;
 }
 
 uint8_t* alloc_ram(uint64_t bytes, bool huge) {
     const uint64_t padded = ram_padded(bytes);
+    if (padded > (uint64_t) SIZE_MAX) return nullptr;
     auto* p = (uint8_t*) platform::alloc_aligned((size_t) padded, 2ull << 20);
     if (p != nullptr) (huge ? platform::advise_hugepages : platform::advise_no_hugepages)(p, padded);
     return p;
@@ -454,19 +476,24 @@ std::vector<RamPin> pin_ram_spans(const std::vector<uint8_t*>& spans, const std:
             // Adapter usage can lag registration; also charge each span against the initial allowance.
             const uint64_t remaining = known ? (budget > pinned ? budget - pinned : 0) : ~uint64_t(0);
             pins[i] = pin_ram_bounded(spans[i], padded, bytes[i], {}, mapped, nullptr, remaining);
-            pinned += pins[i].registered_bytes;
+            pinned = pins[i].registered_bytes > ~uint64_t(0) - pinned ? ~uint64_t(0)
+                                                                      : pinned + pins[i].registered_bytes;
         }
     } else {
         uint64_t total = 0;
         for (size_t i = 0; i < n; ++i)
-            if (spans[i] != nullptr) total += ram_padded(bytes[i]);
+            if (spans[i] != nullptr) {
+                const uint64_t padded = ram_padded(bytes[i]);
+                total = padded > ~uint64_t(0) - total ? ~uint64_t(0) : total + padded;
+            }
         const bool limited = known && budget < total;
         for (size_t i = 0; i < n; ++i) {
             if (spans[i] == nullptr) continue;
             const uint64_t padded = ram_padded(bytes[i]);
             const bool room = !limited || (pinned <= budget && padded <= budget - pinned);
             pins[i] = pin_ram(spans[i], room ? padded : 0, bytes[i], {}, mapped);
-            pinned += pins[i].registered_bytes;
+            pinned = pins[i].registered_bytes > ~uint64_t(0) - pinned ? ~uint64_t(0)
+                                                                      : pinned + pins[i].registered_bytes;
         }
     }
     return pins;

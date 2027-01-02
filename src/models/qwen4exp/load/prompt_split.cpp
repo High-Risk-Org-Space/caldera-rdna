@@ -105,7 +105,7 @@ bool hc8_widen_into(PromptStage& st, const uint8_t* w_at, const std::set<std::st
     for (const std::string& n : hc8_names) {
         const basalt::core::WeightRef* r = st.wt.find(n);
         if (r == nullptr || r->data == nullptr) continue;   // not one of its layers
-        const basalt::core::Hc8Copy* c = basalt::core::hc8_find(n, (int) r->ne1, (int) r->ne0);
+        const auto c = basalt::core::hc8_find(n, (int) r->ne1, (int) r->ne0);
         const uint8_t* at = (const uint8_t*) r->data;
         if (c == nullptr || at < w_at || at + (size_t) c->rows * c->cols * 2 > w_at + st.image_bytes) {
             e = "prompt split: no 8-bit copy of " + n + " in the stage's image";
