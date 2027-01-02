@@ -57,7 +57,15 @@ struct CpuFeatures {
     bool avx512vl = false;
     bool avx512_vnni = false;
     bool avx512_vbmi = false;
-    bool usable() const { return avx512f && avx512bw && avx512vl && avx512_vnni && avx512_vbmi; }
+    // The AVX-512 kernels also execute FMA/AVX instructions, and none of it runs unless the
+    // OS saves the vector state (OSXSAVE + XCR0): CPUID feature bits alone used to make
+    // usable() true on a machine where the first AVX-512 instruction would fault (kernels-a F6).
+    bool fma = false;
+    bool avx = false;
+    bool os_vector_state = false;
+    bool usable() const {
+        return avx512f && avx512bw && avx512vl && avx512_vnni && avx512_vbmi && fma && avx && os_vector_state;
+    }
     /// A one-line description of what is missing, or "ok".
     const char* reason() const;
 };

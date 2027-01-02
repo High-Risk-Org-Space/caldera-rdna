@@ -67,8 +67,8 @@ struct ExpertLayout {
     }
 };
 
-/// Whether this CPU (and its OS) runs the AVX-512 kernels (F, BW, VL, VNNI, VBMI, and BMI2).  Probed in a
-/// file compiled without AVX-512, so asking is safe everywhere.
+/// Whether this CPU (and its OS) runs the AVX-512 kernels (AVX, AVX2, FMA, F16C, F, DQ, BW, VL, VNNI, VBMI, and BMI2, with the
+/// OS saving the AVX-512 state).  Probed in a file compiled without AVX-512, so asking is safe everywhere.
 bool cpu_avx512_ok();
 /// Whether this CPU (and its OS) runs the AVX2 kernels (AVX, AVX2, FMA, F16C): the floor of every expert kernel
 /// (q2_avx2.cpp, iq_avx2.cpp, and the ggml dot products).
@@ -85,6 +85,22 @@ int cpu_isa_cap();
 bool cpu_neon_ok();
 /// Whether this CPU runs the engine's CPU expert kernels at all: AVX2 on x86-64, the NEON dot product on Arm64.
 inline bool cpu_kernels_ok() { return cpu_avx2_ok() || cpu_neon_ok(); }
+/// The instruction set a CPU-kernel dispatch runs, or none. Every dispatch that picks between
+/// the AVX-512 / AVX2 / NEON builds goes through this one selector, so no branch can fall
+/// through to a build the CPU cannot execute (review kernels-a F6: the AVX2 and NEON branches
+/// used to run unchecked). Pure, so a cpu test covers every feature combination.
+enum class CpuKernelIsa { none, avx2, avx512, neon };
+constexpr CpuKernelIsa cpu_kernel_isa_for(bool arm64, bool neon, bool avx512, bool avx2) {
+    if (arm64) return neon ? CpuKernelIsa::neon : CpuKernelIsa::none;
+    if (avx512) return CpuKernelIsa::avx512;
+    if (avx2) return CpuKernelIsa::avx2;
+    return CpuKernelIsa::none;
+}
+/// This CPU's selector value, from the probes above.
+CpuKernelIsa cpu_kernel_isa();
+/// `cpu_kernel_isa()`, aborting loudly when it is none: the void dispatches have no
+/// unsupported result to return, and a clean abort beats an illegal instruction.
+CpuKernelIsa cpu_kernel_isa_or_abort(const char* what);
 /// Whether a layer of this ggml type runs on the engine's own Q2_0 kernels (AVX2 / AVX-512 / NEON).
 inline bool q2_native_kernels(int type) { return type == 42 && cpu_kernels_ok(); }
 /// The CPU's brand string (CPUID 0x80000002..4), for messages; "unknown" when it has none.

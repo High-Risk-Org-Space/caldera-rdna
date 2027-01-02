@@ -414,3 +414,28 @@ sessions drafting at once) and compare drafts against the pre-group-2
 build on the same prompts (legitimate segment counts are unchanged, so
 outputs must match exactly); decode a real SNAC/Qwen3-TTS pack and
 compare the PCM against the pre-group-2 build.
+
+## Phase 5 group 3 (kernels theme-6): runtime-unproven parts
+
+The 3 kernels Highs (kernels-a F1/F4/F6, docs/review/HIGHS-LEDGER.md) are
+cpu-proven where CI can run them: `kernels_highs_test` executes in HIP CI
+(F1 pipeline arithmetic, F4 crafted layouts, F6 ISA selector). Two parts CI
+cannot run: the F1 cp.async kernel is CUDA PTX, so the HIP build stubs
+`fp8_a8_gemm_test` and the small-K calls in it need a CUDA machine; and no
+CI host lacks AVX2 / NEON dot product, so F6's abort branch is proven at
+the selector level only. On the RX 9060 XT, after the configure/build
+above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^kernels_highs_test$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then serve a real MoE pack (CPU expert path) and compare outputs against
+the pre-group-3 build on the same prompts: legitimate layouts and ISA
+selection are unchanged, so outputs must match exactly. On a CUDA machine,
+the F1 falsifier with guard allocations:
+
+```bash
+compute-sanitizer --tool memcheck ./fp8_a8_gemm_test --stress 1
+```

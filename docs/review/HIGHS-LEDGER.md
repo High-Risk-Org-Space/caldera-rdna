@@ -26,6 +26,7 @@ the enumerated count, not the table sum.
 | Open after theme 5 | 23 listed (22 distinct, all theme 6) |
 | Open after phase 5 group 1 (engine-core) | 17 listed (16 distinct, all theme 6) |
 | Open after phase 5 group 2 (audio/spec) | 12 listed (11 distinct, all theme 6) |
+| Open after phase 5 group 3 (kernels) | 9 listed (8 distinct, all theme 6) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
@@ -112,7 +113,8 @@ theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
 with theme 1, noted in its row). Phase 5 takes theme 6 item by item in
 groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; group 2
 (audio/spec F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3) closed
-2027-01-02; 11 distinct remain (kernels 3, models 4, tools 3, tests 1).
+2027-01-02; group 3 (kernels-a F1/F4/F6) closed 2027-01-02; 8 distinct
+remain (models 4, tools 3, tests 1).
 
 | ID | Finding | Recommended disposition |
 |---|---|---|
@@ -127,10 +129,10 @@ groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; group 2
 | engine-misc F-AUDIO-1 | encode_wav_f32 heap OOB write past ~1G samples | closed (phase 5 group 2): f32 and pcm16 encoders return empty past the 32-bit RIFF limit, before allocating or reading samples |
 | engine-misc F-SPEC-1 | Controller::observe / mtp_accept OOB on k or position > K_MAX | closed (phase 5 group 2): observe clamps k to K_MAX; mtp_accept outside [0,K_MAX) reads 0 |
 | engine-misc F-SPEC-3 | dflash2 block_layers segment count unchecked vs fixed stack arrays | closed (phase 5 group 2): pure validator (S, shape products, row partition, caches) checked at block_layers/context_layers/draft_path entry, aborting loudly on a reason |
-| kernels-a F1 | FP8 cp.async kernel prefetches stages beyond K | Bound prefetch by tiles present, or reject K < S*BK in the launcher |
+| kernels-a F1 | FP8 cp.async kernel prefetches stages beyond K | closed (phase 5 group 3): prefetch bounded by tiles present, wait allowance min(S-1, tiles-k-1) from one pure helper (fp8_prefetch.hpp); small-K shapes stay accepted |
 | kernels-a F3 | Split-K FP8 path does not validate the partials buffer | Closed with theme 1 (same launcher site): split-K plan with null partials aborts |
-| kernels-a F4 | Expert-layout text parser: header can shrink n_expert after per-expert validation | Reject headers after data lines; range-checked parsing |
-| kernels-a F6 | GGML/expert dispatch calls AVX2/NEON code without checking that ISA | Gate branches on ISA predicates; FMA + OSXSAVE/XCR0 checks |
+| kernels-a F4 | Expert-layout text parser: header can shrink n_expert after per-expert validation | closed (phase 5 group 3): headers only before data lines, duplicates refused, range-checked header numbers, layer/expert caps before allocation |
+| kernels-a F6 | GGML/expert dispatch calls AVX2/NEON code without checking that ISA | closed (phase 5 group 3): one cpu_kernel_isa selector gates q2/act-quant/ggml-mxfp8/traits (none = nullptr/abort); AVX-512 probe adds AVX/AVX2/FMA/F16C/DQ, cpu_features usable() adds FMA/AVX/OSXSAVE+XCR0 |
 | models-b gemma4 | geometry cast from JSON doubles, relationship checks incomplete | Range/finite checks per field (pack-bounds capped counts only) |
 | models-b qwen3_moe | shared-expert requirement rejects packs without shexp tensors | Optional shared-expert path, or document as a hard requirement at validate() |
 | models-b glm5next | copy_row_logits guards logit_rows_ but row_rows_ may be null | Guard row_rows_ and the row count |

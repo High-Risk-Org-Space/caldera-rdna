@@ -17,6 +17,7 @@ under a narrower condition; Low = precondition, divergence, or diagnostic weakne
 ## High
 
 ### F1. FP8 cp.async kernel prefetches stages beyond K
+- Status 2027-01-02 (phase 5 group 3): closed. Prefetch bounded by tiles present and the wait allowance derived in include/basalt/kernels/fp8_prefetch.hpp; kernels_highs_test simulates stages 2..8 x tiles 0..24, fp8_a8_gemm_test adds K=128/256 cp.async calls with exact-sized allocations. CUDA runtime unproven in HIP CI.
 - Category: bounds / OOB read. `include/basalt/kernels/fp8_tma/fp8_gemm.cuh:711-714` (kernel itself uninventoried; template)
 - Quoted: `for (int stage = 0; stage < S; ++stage) { stage_inputs(stage, stage); cp_commit(); }`
 - Impact: when `K < S*BK` (incl. `K < BK`), prefetch issues cp.async reads at `k_begin = stage*BK` past both operands before the main loop sees fewer/no K tiles; finish then writes zero accumulators. OOB device reads / fault.
@@ -37,6 +38,7 @@ under a narrower condition; Low = precondition, divergence, or diagnostic weakne
 - Unverified test: force a split-K schedule/plan with `partials=nullptr` in a debug harness; confirm whether any caller contract forbids it.
 
 ### F4. Expert-layout text parser: header can shrink n_expert after per-expert validation
+- Status 2027-01-02 (phase 5 group 3): closed. Headers after data lines and duplicate headers refused, header numbers range-checked, layer/expert caps before allocation; kernels_highs_test covers the shrink-after-per-expert-lines shape beside legitimate v5/v8 layouts.
 - Category: OOB indexing from parsed input. `src/kernels/cpu/expert_layout.cpp` (header handling in `expert_layout_load_text`)
 - Quoted: header comment assigns `L.n_expert` with no ordering check relative to `e` (per-expert) lines.
 - Impact: shrinking `n_expert` after `e` lines were validated against the old value makes later `seen[x.expert]`/`size[x.expert]` indexing out of bounds; growing it yields inconsistent layout. Duplicate/conflicting headers and version headers after data lines are not rejected; `atoi/atoll` overflow on huge values; huge `n_layers` throws instead of returning `err`.
@@ -50,6 +52,7 @@ under a narrower condition; Low = precondition, divergence, or diagnostic weakne
 - Unverified test: run on gfx1200 wave64 with NT=64/128 and compare counts/first against CUDA 32-lane result for identical routes.
 
 ### F6. GGML/expert dispatch calls AVX2/NEON code without checking that ISA
+- Status 2027-01-02 (phase 5 group 3): closed. One cpu_kernel_isa selector gates every branch (none = nullptr/abort); AVX-512 probe adds AVX/AVX2/FMA/F16C/DQ, CpuFeatures::usable() adds FMA/AVX/OSXSAVE+XCR0; kernels_highs_test covers all 16 selector combinations.
 - Category: illegal instruction / silent fallback failure. `src/kernels/cpu/ggml/ggml_cpu_dispatch.cpp` (`ggml_mxfp8_q8_0_prep/rows`); `src/kernels/cpu/expert_layout.cpp` (`q2_rows_any`, `act_quant_any`)
 - Quoted: ARM branch calls NEON implementation with no `cpu_neon_ok()` check; x86 branch falls through to AVX2 with no `cpu_avx2_ok()` check.
 - Impact: on a CPU lacking AVX2 (or NEON dotprod), dispatch executes unsupported instructions instead of returning an unsupported result. Related: `cpu_avx512_ok` omits FMA though AVX-512 kernels use FMA intrinsics; `cpu_features()` in `expert.cpp` checks CPUID bits but not OSXSAVE/XCR0, so `usable()` can be true where AVX-512 state is not OS-enabled.

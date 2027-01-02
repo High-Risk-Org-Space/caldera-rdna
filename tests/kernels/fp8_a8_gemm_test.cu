@@ -212,6 +212,74 @@ struct Bench {
     }
 };
 
+
+// kernels-a F1: the cp.async kernel (tokens <= 64 through fp8_a8_shared_down_f32) at
+// K = one block (128, fewer tiles than its 2 stages) and K = two blocks, against a CPU
+// product. Exact-sized allocations: under compute-sanitizer the old unconditional
+// S-stage prefetch read past both operands at K = 128.
+void small_k_cpasync() {
+    for (const int k : {128, 256}) {
+        constexpr int tokens = 16, rows = 128;
+        std::mt19937_64 rng(0xf1 + k);
+        auto code = [&] {
+            for (;;) {
+                const uint8_t c = (uint8_t) (rng() & 0xff);
+                if ((c & 0x7f) != 0x7f) return c;
+            }
+        };
+        std::vector<uint8_t> x((size_t) tokens * k), w((size_t) rows * k);
+        for (auto& c : x) c = code();
+        for (auto& c : w) c = code();
+        std::vector<float> xs(tokens), beta(tokens, 1.0f);
+        std::vector<uint16_t> ws(rows);
+        for (auto& v : xs) v = 0.01f;
+        for (auto& v : ws) v = bf16_of(0.02f);
+        uint8_t *dx = nullptr, *dw = nullptr;
+        float *dxs = nullptr, *dbeta = nullptr, *dy = nullptr;
+        uint16_t* dws = nullptr;
+        ck(cudaMalloc(&dx, x.size()), "small-k malloc");
+        ck(cudaMalloc(&dw, w.size()), "small-k malloc");
+        ck(cudaMalloc(&dxs, xs.size() * 4), "small-k malloc");
+        ck(cudaMalloc(&dws, ws.size() * 2), "small-k malloc");
+        ck(cudaMalloc(&dbeta, beta.size() * 4), "small-k malloc");
+        ck(cudaMalloc(&dy, (size_t) tokens * rows * 4), "small-k malloc");
+        ck(cudaMemcpy(dx, x.data(), x.size(), cudaMemcpyHostToDevice), "small-k upload");
+        ck(cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice), "small-k upload");
+        ck(cudaMemcpy(dxs, xs.data(), xs.size() * 4, cudaMemcpyHostToDevice), "small-k upload");
+        ck(cudaMemcpy(dws, ws.data(), ws.size() * 2, cudaMemcpyHostToDevice), "small-k upload");
+        ck(cudaMemcpy(dbeta, beta.data(), beta.size() * 4, cudaMemcpyHostToDevice), "small-k upload");
+        ck(cudaMemset(dy, 0, (size_t) tokens * rows * 4), "small-k memset");
+        bk::Fp8A8Gemm g;
+        g.x = dx; g.x_scales = dxs; g.w = dw; g.w_scales = dws;
+        g.rows = rows; g.k = k; g.tokens = tokens;
+        bk::fp8_a8_shared_down_f32(g, dbeta, nullptr, dy, nullptr);
+        ck(cudaDeviceSynchronize(), "small-k shared down");
+        std::vector<float> out((size_t) tokens * rows);
+        ck(cudaMemcpy(out.data(), dy, out.size() * 4, cudaMemcpyDeviceToHost), "small-k download");
+        for (int t = 0; t < tokens; ++t) {
+            for (int r = 0; r < rows; ++r) {
+                double sum = 0, abs_sum = 0;
+                for (int i = 0; i < k; ++i) {
+                    const double prod = (double) e4m3f(x[(size_t) t * k + i]) * e4m3f(w[(size_t) r * k + i]);
+                    sum += prod;
+                    abs_sum += std::fabs(prod);
+                }
+                const double ref = sum * xs[t] * bf16f(ws[r]);
+                const double tol = k * std::ldexp(1.0, -24) * abs_sum * xs[t] * bf16f(ws[r]) * 4 + 1e-30;
+                if (std::fabs(out[(size_t) t * rows + r] - ref) > tol)
+                    FAIL("small-k k %d token %d row %d: got %.9g want %.9g", k, t, r, out[(size_t) t * rows + r], ref);
+            }
+        }
+        std::printf("ok: small-k cp.async k %d against the CPU product\n", k);
+        BASALT_GPU_CHECK_QUIET(cudaFree(dx));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dw));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dxs));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dws));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dbeta));
+        BASALT_GPU_CHECK_QUIET(cudaFree(dy));
+    }
+}
+
 }  // namespace
 
 // a --stress count: decimal digits only, at most 1000000; -1 otherwise
@@ -248,6 +316,7 @@ int main(int argc, char** argv) {
         std::printf("fp8_a8_gemm_test: no CUDA device, skipped\n");
         return 77;
     }
+    small_k_cpasync();
     const Inputs in = make_inputs();
     uint8_t *dx = nullptr, *dw = nullptr;
     float *dxs = nullptr, *dy = nullptr;

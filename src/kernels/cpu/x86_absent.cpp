@@ -132,4 +132,8 @@ void q2_0_gguf_rows_multi_avx2(const uint8_t*, size_t, int, const ActQ* const*, 
 void act_quant_q8_1(const float*, int, ActQ&) { absent("act_quant_q8_1"); }
 void act_quant_q8_1_avx2(const float*, int, ActQ&) { absent("act_quant_q8_1_avx2"); }
 
+// The AVX-512 feature probe lives in expert.cpp (x86 only): on Arm64 nothing is usable.
+CpuFeatures cpu_features() { return {}; }
+const char* CpuFeatures::reason() const { return usable() ? "ok" : "missing AVX512F AVX512BW AVX512VL AVX512-VNNI AVX512-VBMI FMA AVX OS-vector-state"; }
+
 }  // namespace basalt::kernels::cpu

@@ -250,6 +250,28 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    counterpart. Runtime-unproven: dflash2 launches on AMD hardware (the
    validator is cpu-proven, the kernels compile/skip only); 9060 XT
    commands in docs/testing-amd.md.
+6e. **Theme 6, group 3: kernels (3).** Status 2027-01-02 (phase 5
+   group 3): kernels-a F1/F4/F6 closed (ledger: 11 distinct open after
+   group 2, 8 distinct after this group). F1: the FP8 cp.async kernel
+   prefetches only the K tiles present (K = one block with 2 stages is an
+   accepted shape and used to read past both operands); the wait allowance
+   is min(stages-1, tiles-k-1), both from the pure fp8_prefetch.hpp helpers.
+   F4: expert-layout headers are refused after data lines and when
+   duplicated, header numbers are range-checked (no atoi/atoll overflow),
+   and layer/expert counts are capped before allocation. F6: one
+   cpu_kernel_isa selector gates the Q2 rows, activation quantizer, ggml
+   MXFP8 prep/rows and the ggml traits table (none = nullptr or a loud
+   abort, never an unchecked AVX2/NEON branch); the AVX-512 probe now
+   requires AVX/AVX2/FMA/F16C/DQ beside OSXSAVE/XCR0, and
+   CpuFeatures::usable() requires FMA/AVX/OS vector state. Proof:
+   cpu-labelled kernels_highs_test executing in HIP CI (pipeline arithmetic
+   simulated for stages 2..8 x tiles 0..24, crafted layouts beside
+   legitimate ones, selector over all 16 feature combinations).
+   Runtime-unproven: the cp.async kernel is CUDA PTX (small-K calls added
+   to fp8_a8_gemm_test, exact-sized allocations for compute-sanitizer; the
+   HIP build stubs that test), and no CI host lacks AVX2/NEON dot product,
+   so the abort branch is selector-proven only; 9060 XT commands in
+   docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias

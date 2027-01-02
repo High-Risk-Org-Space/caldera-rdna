@@ -36,14 +36,18 @@ bool cpu_avx512_ok() {
         cpuid(0, 0);
         if (r[0] < 7) return false;
         cpuid(1, 0);
-        if (!((r[2] >> 27) & 1u)) return false;             // OSXSAVE
+        // FMA (12), OSXSAVE (27), AVX (28), F16C (29): the AVX-512 builds are compiled
+        // with FMA/F16C enabled and execute those instructions too
+        if (!((r[2] >> 12) & 1u) || !((r[2] >> 27) & 1u) || !((r[2] >> 28) & 1u) || !((r[2] >> 29) & 1u))
+            return false;
         const unsigned long long xcr0 = platform::xgetbv0();
         if ((xcr0 & 0xE6) != 0xE6) return false;          // the OS saves the AVX-512 state
         cpuid(7, 0);
         const unsigned ebx = r[1], ecx = r[2];
-        // F, BW, VL, VNNI, VBMI, and BMI2 (the i-quant rows' sign masks)
-        return ((ebx >> 16) & 1u) && ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u) && ((ecx >> 11) & 1u) && ((ecx >> 1) & 1u) &&
-               ((ebx >> 8) & 1u);
+        // AVX2 (5), BMI2 (8, the i-quant rows' sign masks), F (16), DQ (17, in the build
+        // flags), BW (30), VL (31), VBMI (ecx 1), VNNI (ecx 11)
+        return ((ebx >> 5) & 1u) && ((ebx >> 8) & 1u) && ((ebx >> 16) & 1u) && ((ebx >> 17) & 1u) &&
+               ((ebx >> 30) & 1u) && ((ebx >> 31) & 1u) && ((ecx >> 1) & 1u) && ((ecx >> 11) & 1u);
     }();
     return ok;
 }
@@ -138,29 +142,53 @@ std::string cpu_name() {
     return b0 == std::string::npos ? std::string("unknown") : name.substr(b0, b1 - b0 + 1);
 }
 
+CpuKernelIsa cpu_kernel_isa() {
+    return cpu_kernel_isa_for(platform::kArm64, cpu_neon_ok(), cpu_avx512_ok(), cpu_avx2_ok());
+}
+
+CpuKernelIsa cpu_kernel_isa_or_abort(const char* what) {
+    const CpuKernelIsa isa = cpu_kernel_isa();
+    if (isa == CpuKernelIsa::none) {
+        std::fprintf(stderr, "%s: this CPU runs none of the CPU expert kernels (needs AVX2+FMA on x86-64, "
+                             "NEON dot product on Arm64)\n",
+                     what);
+        std::abort();
+    }
+    return isa;
+}
+
 void q2_rows_any(const uint8_t* w, size_t row_bytes, int nblocks, const ActQ* const* a, int nt, float* const* out,
                  int r0, int r1) {
-    if constexpr (platform::kArm64) {
-        q2_0_gguf_rows_multi_neon(w, row_bytes, nblocks, a, nt, out, r0, r1);
-        return;
+    switch (cpu_kernel_isa_or_abort("q2_rows_any")) {
+        case CpuKernelIsa::neon:
+            if constexpr (platform::kArm64) q2_0_gguf_rows_multi_neon(w, row_bytes, nblocks, a, nt, out, r0, r1);
+            return;
+        case CpuKernelIsa::avx512: q2_0_gguf_rows_multi(w, row_bytes, nblocks, a, nt, out, r0, r1); return;
+        case CpuKernelIsa::avx2: q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1); return;
+        case CpuKernelIsa::none: return;   // unreachable: the selector above aborts
     }
-    if (cpu_avx512_ok()) q2_0_gguf_rows_multi(w, row_bytes, nblocks, a, nt, out, r0, r1);
-    else q2_0_gguf_rows_multi_avx2(w, row_bytes, nblocks, a, nt, out, r0, r1);
 }
 
 void act_quant_any(const float* x, int n, ActQ& a) {
-    if constexpr (platform::kArm64) {
-        act_quant_q8_1_neon(x, n, a);
-        return;
+    switch (cpu_kernel_isa_or_abort("act_quant_any")) {
+        case CpuKernelIsa::neon:
+            if constexpr (platform::kArm64) act_quant_q8_1_neon(x, n, a);
+            return;
+        case CpuKernelIsa::avx512: act_quant_q8_1(x, n, a); return;
+        case CpuKernelIsa::avx2: act_quant_q8_1_avx2(x, n, a); return;
+        case CpuKernelIsa::none: return;   // unreachable: the selector above aborts
     }
-    if (cpu_avx512_ok()) act_quant_q8_1(x, n, a);
-    else act_quant_q8_1_avx2(x, n, a);
 }
 
 
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit) {
-    if (n_layers <= 0 || n_expert <= 0) {
+    // Caps before any allocation sized by these counts: a crafted geometry/header must
+    // return an error, not throw bad_alloc or size a vector by billions (kernels-a F4).
+    // Real models are far inside them (layers in the dozens, experts in the hundreds).
+    constexpr int64_t kMaxLayers = 4096;
+    constexpr int64_t kMaxExperts = 65536;
+    if (n_layers <= 0 || n_layers > kMaxLayers || n_expert <= 0 || n_expert > kMaxExperts) {
         err = "expert layout: invalid layer or expert count";
         return false;
     }
@@ -184,28 +212,83 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
     };
     std::vector<ELine> elines;
     std::string line;
+    bool seen_data = false, seen_version = false, seen_n_expert = false;
+    // A header number: decimal digits only, value capped while parsing, so a huge
+    // literal is refused instead of overflowing atoi/atoll (undefined behaviour).
+    auto header_number = [](const std::string& text_, size_t at, int64_t cap, int64_t& value, size_t& end) {
+        if (at >= text_.size() || text_[at] < '0' || text_[at] > '9') return false;
+        int64_t v = 0;
+        size_t i = at;
+        for (; i < text_.size() && text_[i] >= '0' && text_[i] <= '9'; ++i) {
+            v = v * 10 + (text_[i] - '0');
+            if (v > cap) return false;
+        }
+        value = v;
+        end = i;
+        return true;
+    };
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') {
             if (!line.empty() && line[0] == '#') {
                 // "# experts vN: ...".  A version this engine does not know may mean columns it would misread,
                 // so it is refused rather than parsed as far as the known columns go.
                 static const char kHeader[] = "# experts v";
-                if (line.compare(0, sizeof kHeader - 1, kHeader) == 0) {
-                    L.version = std::atoi(line.c_str() + sizeof kHeader - 1);
-                    if (L.version > kExpertLayoutVersion) {
-                        err = "the expert layout is v" + std::to_string(L.version) + "; this engine reads up to v" +
-                              std::to_string(kExpertLayoutVersion) + " (the model was converted by a newer "
-                              "tools/convert/convert.py: update the engine)";
+                const bool is_version = line.compare(0, sizeof kHeader - 1, kHeader) == 0;
+                const size_t at = line.find("(n_expert ");
+                if (is_version || at != std::string::npos) {
+                    // Headers decide how every data line is read (version) and what it is
+                    // validated against (n_expert): one arriving after data lines could
+                    // shrink n_expert under already-validated per-expert lines and index
+                    // the per-expert vectors out of bounds, and a duplicate could quietly
+                    // replace the first. Both are refused.
+                    if (seen_data) {
+                        err = "expert layout: a header after the data lines: " + line;
                         return false;
                     }
+                    if (is_version) {
+                        if (seen_version) {
+                            err = "expert layout: a duplicate version header: " + line;
+                            return false;
+                        }
+                        seen_version = true;
+                        int64_t version = 0;
+                        size_t end = 0;
+                        if (!header_number(line, sizeof kHeader - 1, 999999, version, end) || version < 1 ||
+                            (end < line.size() && line[end] != ':' && line[end] != ' ' && line[end] != '\t')) {
+                            err = "expert layout: a malformed version header: " + line;
+                            return false;
+                        }
+                        L.version = (int) version;
+                        if (L.version > kExpertLayoutVersion) {
+                            err = "the expert layout is v" + std::to_string(L.version) + "; this engine reads up to v" +
+                                  std::to_string(kExpertLayoutVersion) + " (the model was converted by a newer "
+                                  "tools/convert/convert.py: update the engine)";
+                            return false;
+                        }
+                    }
+                    if (at != std::string::npos) {
+                        if (seen_n_expert || line.find("(n_expert ", at + 1) != std::string::npos) {
+                            err = "expert layout: a duplicate n_expert header: " + line;
+                            return false;
+                        }
+                        seen_n_expert = true;
+                        // the header records the expert count; a pruned model ships fewer experts than the geometry
+                        // the caller passes, which is a compile-time default, so the header wins.
+                        int64_t experts = 0;
+                        size_t end = 0;
+                        if (!header_number(line, at + 10, kMaxExperts, experts, end) || experts < 1 ||
+                            (end < line.size() && line[end] != ',' && line[end] != ')' && line[end] != ' ' &&
+                             line[end] != '\t')) {
+                            err = "expert layout: a malformed n_expert header: " + line;
+                            return false;
+                        }
+                        L.n_expert = experts;
+                    }
                 }
-                // the header records the expert count; a pruned model ships fewer experts than the geometry the
-                // caller passes, which is a compile-time default, so the header wins.
-                const size_t at = line.find("(n_expert ");
-                if (at != std::string::npos) L.n_expert = std::atoll(line.c_str() + at + 10);
             }
             continue;
         }
+        seen_data = true;
         std::istringstream ss(line);
         // v8's per-expert line starts with the literal `e`; every other line starts with the layer number
         if (L.version >= 8 && line.size() > 1 && line[0] == 'e' && (line[1] == ' ' || line[1] == '\t')) {
@@ -222,6 +305,10 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
                 return false;
             }
             elines.push_back({l, e, (int) gt, (int) dt, (int) ut, blob});
+            if (elines.size() > (size_t) n_layers * (size_t) L.n_expert) {
+                err = "expert layout: more per-expert lines than layers x experts";
+                return false;
+            }
             continue;
         }
         long long l = -1, gt = -1, dt = -1, ut = -1;
