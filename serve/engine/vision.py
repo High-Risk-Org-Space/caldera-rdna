@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import os
 import shutil
@@ -35,6 +36,31 @@ VIDEO_MAX_TOKENS = 8192                         # one video's merged tokens over
 # work that stall the server).
 PILLOW_FORMATS = ("JPEG", "PNG", "BMP", "GIF", "WEBP", "TIFF", "AVIF", "HEIF", "TGA", "PPM", "QOI")
 _decodes = threading.Semaphore(4)               # reads run outside the request turn: this bounds Pillow's memory
+VIDEO_OPTS = {"fps": (0, 60), "max_frames": (4, 768), "max_tokens": (1, 65536)}   # ENCV options: name -> (low, high)
+
+
+def video_words(opts: dict) -> str:
+    """Video options as ENCV protocol words, allowlisted and typed: an unknown key or a value that is
+    not a finite number in range is refused, so nothing a request sends can inject an option or a
+    second protocol line."""
+    words = []
+    for k in sorted(opts):
+        if k not in VIDEO_OPTS:
+            raise ValueError(f"video option {k!r} is not one of {sorted(VIDEO_OPTS)}")
+        v, (lo, hi) = opts[k], VIDEO_OPTS[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo < v <= hi:
+            raise ValueError(f"video option {k} must be a number in ({lo}, {hi}], not {v!r}")
+        words.append(f"{k}={v!r}" if isinstance(v, float) else f"{k}={v}")
+    return " ".join(words)
+
+
+def check_protocol_path(path) -> str:
+    """A path as one protocol word: whitespace or control characters would split or inject a line."""
+    text = str(path)
+    if not text or any(c.isspace() or ord(c) < 32 for c in text):
+        raise ValueError(f"the vision work folder path {text!r} cannot go on the encoder protocol line; "
+                         "use a folder without spaces")
+    return text
 
 
 def _unlink_quietly(path: Path) -> None:
@@ -204,6 +230,11 @@ class Vision:
 
     mode = "cpu"
 
+    def __new__(cls, *args, **kwargs):
+        obj = super().__new__(cls)
+        obj.encode_lock = threading.Lock()              # exists before any __init__ path runs
+        return obj
+
     def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True, owns_log: bool = False):
         """`start` false: down until the service restarts it, as an unloaded encoder is."""
         args = [cfg["vision_bin"], "--model", cfg["model"]] + (["--gpu"] if cfg.get("gpu") else [])
@@ -218,7 +249,8 @@ class Vision:
         self.stopped = False
         self.ready_s = 0.0                              # last start's time to READY
         self.proc = None
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()                    # cache/pins only, never held across an encode
+        self.encode_lock = threading.Lock()             # the encoder pipe: one ENC/ENCV at a time
         self.cache: dict[str, tuple[Path, int, int, str]] = {}  # LRU cache: file, image tokens, bytes, publish digest
         self.cache_bytes = 0
         self.media_cache = bool(cfg.get("media_cache", False))
@@ -312,7 +344,12 @@ class Vision:
 
         def read():
             try:
-                got.put(proc.stdout.readline())
+                line = proc.stdout.readline(1 << 20)
+                while line and not line.endswith("\n"):  # an over-long line: drop its rest, keep the head
+                    chunk = proc.stdout.readline(1 << 20)
+                    if not chunk:
+                        break
+                got.put(line)
             except (OSError, ValueError):               # killed under the read
                 got.put("")
 
@@ -377,10 +414,10 @@ class Vision:
                             raw_keys[rkey] = nkey
                             if len(raw_keys) > 256:
                                 raw_keys.pop(next(iter(raw_keys)))
-                total += len(data)
-                if total > IMAGE_REQUEST_BYTES:
-                    raise ValueError(f"the request's images are larger than {IMAGE_REQUEST_BYTES >> 20} MiB")
                 seen[source] = data
+            total += len(seen[source])                  # per occurrence: repeats are encoded per copy
+            if total > IMAGE_REQUEST_BYTES:
+                raise ValueError(f"the request's images are larger than {IMAGE_REQUEST_BYTES >> 20} MiB")
             out.append(seen[source])
         return out
 
@@ -512,14 +549,21 @@ class Vision:
         return combined
 
     def _encode_video(self, data: bytes, opts: dict, pins: list[str]) -> tuple[bytes, VideoRows]:
-        """One video through ENCV, cached by its bytes and the sampling asked for."""
-        words = " ".join(f"{k}={opts[k]!r}" if isinstance(opts[k], float) else f"{k}={opts[k]}" for k in sorted(opts))
+        """One video through ENCV, cached by its bytes and the sampling asked for. The cache lock is
+        held only to pin/check/publish; the encode itself runs under encode_lock, so cache reads and
+        attach() are not stalled for its duration."""
+        words = video_words(opts)
         key = hashlib.sha256(data + b"\0" + words.encode()).hexdigest()[:32]
         with self.lock:
             self._pin(key, pins)
             blob = self._read_verified(key)
             if blob is not None and key in self.videos:
                 return blob, self.videos[key]
+        with self.encode_lock:
+            with self.lock:                             # another request may have published it meanwhile
+                blob = self._read_verified(key)
+                if blob is not None and key in self.videos:
+                    return blob, self.videos[key]
             tag = uuid.uuid4().hex[:8]                                 # per attempt, as for an image
             directory = self._ensure_workdir()
             vid, part, out = directory / f"{key}-{tag}.vid", directory / f"{key}-{tag}.part", directory / f"{key}.sve"
@@ -534,8 +578,9 @@ class Vision:
                                                                      "the vision encoder stopped"))
             os.replace(part, out)                                      # published whole
             rows = video_rows(line)
-            self.videos[key] = rows
-            blob, _ = self._remember(key, out, rows.groups * rows.rows)
+            with self.lock:
+                self.videos[key] = rows
+                blob, _ = self._remember(key, out, rows.groups * rows.rows)
             return blob, rows
 
     def _encv(self, video: Path, out: Path, words: str) -> str:
@@ -544,7 +589,7 @@ class Vision:
             self.stopped = True
             return ""
         try:
-            self.proc.stdin.write(f"ENCV {video} {out} {words}\n".rstrip() + "\n")
+            self.proc.stdin.write(f"ENCV {check_protocol_path(video)} {check_protocol_path(out)} {words}\n".rstrip() + "\n")
             self.proc.stdin.flush()
         except (OSError, ValueError):                   # pipe broken: the sidecar stopped
             self.stopped = True
@@ -590,6 +635,11 @@ class Vision:
             blob = self._read_verified(key)
             if blob is not None:
                 return blob, self.cache[key][1]
+        with self.encode_lock:                          # the pipe, not the cache lock, across the encode
+            with self.lock:
+                blob = self._read_verified(key)
+                if blob is not None:
+                    return blob, self.cache[key][1]
             # the image and the encoder's answer are written under names of this attempt: the encoder holds the image
             # while it reads it, so a second attempt at the same image must not write under that open handle
             tag = uuid.uuid4().hex[:8]
@@ -605,7 +655,8 @@ class Vision:
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))
             os.replace(part, out)                                      # published whole: a reader never sees half of it
-            return self._remember(key, out, int(line.split()[1]))
+            with self.lock:
+                return self._remember(key, out, int(line.split()[1]))
 
     def _enc(self, img: Path, out: Path) -> str:
         """One ENC round trip with the sidecar: its `OK <n> ...` or `ERR ...` line."""
@@ -613,7 +664,7 @@ class Vision:
             self.stopped = True
             return ""
         try:
-            self.proc.stdin.write(f"ENC {img} {out}\n")
+            self.proc.stdin.write(f"ENC {check_protocol_path(img)} {check_protocol_path(out)}\n")
             self.proc.stdin.flush()
         except (OSError, ValueError):                   # pipe broken: the sidecar stopped
             self.stopped = True
@@ -727,7 +778,8 @@ class EngineVision(Vision):
         self.engine = None                              # set by attach() once the engine exists
         self.stopped = False
         self.ready_s = 0.0
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()                    # cache/pins only, never held across an encode
+        self.encode_lock = threading.Lock()             # the encoder pipe: one ENC/ENCV at a time
         self.cache: dict[str, tuple[Path, int, int, str]] = {}
         self.cache_bytes = 0
         self.media_cache = bool(cfg.get("media_cache", False))
@@ -804,11 +856,13 @@ class EngineVision(Vision):
             tag = uuid.uuid4().hex[:8]
             directory = self._ensure_workdir()
             jobs = [(directory / f"{k}-{tag}.img", directory / f"{k}-{tag}.part") for k in todo]
-            try:
-                for (img, _), k in zip(jobs, todo):
-                    img.write_bytes(datas[k])
-                register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
+        try:
+            for (img, _), k in zip(jobs, todo):
+                img.write_bytes(datas[k])
+            register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
+            with self.encode_lock:                      # not the cache lock, across the encode
                 lines = self.engine.encode_images(jobs, register=True) if register else self.engine.encode_images(jobs)
+            with self.lock:
                 for k, (_, part), line in zip(todo, jobs, lines):
                     n = int(line.split()[1])              # an ERR line raises here, as it did before
                     out = directory / f"{k}.sve"
@@ -817,11 +871,11 @@ class EngineVision(Vision):
                     handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
                     if register and handle:
                         self._media_handles[k] = handle
-            finally:
-                for img, part in jobs:
-                    _unlink_quietly(img)
-                    _unlink_quietly(part)
-            return [results[k] for k in keys]
+        finally:
+            for img, part in jobs:
+                _unlink_quietly(img)
+                _unlink_quietly(part)
+        return [results[k] for k in keys]
 
 
 def gpu_text(value) -> str:
