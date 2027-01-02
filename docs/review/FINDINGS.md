@@ -463,3 +463,20 @@ sweep (one shared checked-launch helper), then converter integrity, then
 test-wiring so each fix lands with a running AMD test. Dedupe copied family
 code where a validated pattern already exists in one family (deepseek41 pack
 validation, exl3_checkpoint extents, inkling2 launch checking).
+
+## Phase 6 mediums sweep
+
+Lane L01 (serve-core, 10/10 fixed; ledger `MEDIUMS-LEDGER.md` rows serve-core
+2-11): per-peer API-key failure throttle (30/60 s, then 429) with x-api-key
+fallback; own-page control routes no longer pass a rebound Host under
+`--allowed-host *` without a key; monitor request dump bounded while encoding;
+router worker exception-guarded and restartable, queue bounded at 128 with
+grants capped at slots + 32 admission allowance; handler threads bounded at
+128 with a capped refusal drain; PDF cache byte-budgeted (128 MiB) and
+single-flight; tokenizer routes semaphore- and size-bounded; media
+waiting-bytes reserved as each item is read; run accounting guarded with
+cleanup in `finally` and the totals disk write moved out of `status_lock`.
+Proof: `serve/tests/test_phase6_l01.py` (17 tests) in the serve CI suite.
+No AMD GPU here or in CI: cpu tests execute, gpu tests compile/skip only,
+nothing here is AMD-runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L01: 238 open of 261 (13 already-fixed, 10 fixed).

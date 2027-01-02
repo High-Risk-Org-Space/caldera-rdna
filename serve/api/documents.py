@@ -29,9 +29,11 @@ MIN_SCAN_PIXELS = 64 * 64           # a smaller image on a page without text is 
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 _CACHE_ENTRIES = 32
+_CACHE_BYTES = 128 << 20            # total extracted text/image characters the cache may pin
 
-_cache: OrderedDict[str, tuple] = OrderedDict()
+_cache: OrderedDict[str, tuple[int, tuple]] = OrderedDict()   # key -> (size, parsed document)
 _cache_lock = threading.Lock()
+_inflight: dict[str, threading.Event] = {}                    # key -> set when its parse finishes (single-flight)
 _request = threading.local()                # the image-source policy of the request this thread serves
 _parses = threading.Semaphore(2)            # PDFs are parsed outside the request turn: this bounds the CPU and memory
 _OFFICE_TYPES = {"application/vnd.openxmlformats-officedocument.wordprocessingml.document": "Word (.docx)",
@@ -217,17 +219,7 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         if not pdf:
             raise ValueError(f"document {name!r} is not a PDF (it does not start with %PDF-)")
         key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}"
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit is not None:
-                _cache.move_to_end(key)
-        if hit is None:
-            with _parses:
-                hit = _read_pdf(data, name, want)
-            with _cache_lock:
-                _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES:
-                    _cache.popitem(last=False)
+        hit = _cached_pdf(key, data, name, want)
         pages, read, items = hit
         return _framed(name, pages, read, context, items)
     if want is not None:
@@ -246,6 +238,58 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         return (_text_item(_wrap(name, None, context, _clean(text))),)
     raise ValueError(f"document {name!r}: media type {media!r} is not read (PDF, Word, PowerPoint, Excel and text "
                      "documents are)")
+
+
+def _items_size(value) -> int:
+    """Characters of text/image payload in a parsed document, the cache's byte-budget unit."""
+    total, stack = 0, [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (str, bytes)):
+            total += len(node)
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
+    return total
+
+
+def _cached_pdf(key: str, data: bytes, name: str, want) -> tuple:
+    """The parsed PDF for `key`, from cache or one parse shared by every concurrent caller of the
+    same document (single-flight). The cache is bounded by entries and by total extracted size;
+    a document larger than the whole budget is served but not kept."""
+    while True:
+        with _cache_lock:
+            entry = _cache.get(key)
+            if entry is not None:
+                _cache.move_to_end(key)
+                return entry[1]
+            done = _inflight.get(key)
+            if done is None:
+                done = _inflight[key] = threading.Event()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            done.wait()
+            continue                                # cache hit, or the leader failed: take its place
+        try:
+            with _parses:
+                hit = _read_pdf(data, name, want)
+        except BaseException:
+            with _cache_lock:
+                _inflight.pop(key, None)
+            done.set()
+            raise
+        size = _items_size(hit)
+        with _cache_lock:
+            _inflight.pop(key, None)
+            if size <= _CACHE_BYTES:
+                _cache[key] = (size, hit)
+                while len(_cache) > _CACHE_ENTRIES or sum(s for s, _ in _cache.values()) > _CACHE_BYTES:
+                    _cache.popitem(last=False)
+        done.set()
+        return hit
 
 
 def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:

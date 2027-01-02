@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from email.parser import BytesParser
 from email.policy import default as _email_default_policy
@@ -40,7 +40,7 @@ from serve.frontend import anthropic_to_messages, forced_call, openai_to_message
 from serve.api.openai import checked_n, checked_return_progress, checked_stream_options, finish_reason, openai_chunks, openai_collect
 from serve.api.responses import ResponsesError
 from serve.prompt import CTX_SLACK, PromptText, primed
-from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
+from serve.security import AuthThrottle, host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.router import POOL_PREFIX_CHARS, Router
@@ -115,7 +115,12 @@ HTTP_BODY_S = 60.0
 # A refusal that goes out before its body was read (a wrong key, another site's page, a body over the limit): closing
 # at once would reset the connection and the client, still sending, would never see the answer. The rest is read and
 # dropped instead, until the client closes, goes silent for the first time or has had the second (seconds).
-DRAIN_IDLE_S, DRAIN_S = 5.0, 30.0
+DRAIN_IDLE_S, DRAIN_S = 5.0, 10.0
+DRAIN_BYTES_MAX = 16 << 20      # a refused body is drained at most this far, then the connection closes
+HANDLER_THREADS_MAX = 128        # handler threads at once; further connections get 503, not a thread
+TOKENIZER_ROUTES_MAX = 4         # tokenize/detokenize/template/count running at once (CPU, outside the turn queue)
+TOKENIZER_TEXT_MAX = 4 << 20     # characters one tokenizer route reads
+TOKENIZER_TOKENS_MAX = 1 << 20   # token ids one detokenize reads
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
 V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens"}
@@ -307,9 +312,30 @@ def starting_guard(method):
     return guarded
 
 
+def _check_tokenizer_size(req) -> None:
+    """Refuse a template/count request whose strings total over TOKENIZER_TEXT_MAX characters, walking
+    the parsed body iteratively (bounded nodes) instead of rendering it first."""
+    total, seen, stack = 0, 0, [req]
+    while stack:
+        node = stack.pop()
+        seen += 1
+        if seen > 1_000_000:
+            raise ValueError("request: too many fields for a token count")
+        if isinstance(node, str):
+            total += len(node)
+            if total > TOKENIZER_TEXT_MAX:
+                raise ValueError(f"request: at most {TOKENIZER_TEXT_MAX} characters of text for a token count")
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+
+
 def make_handler(target: Service | Router):
     router = target if isinstance(target, Router) else Router([target])
     shared = router.shared                                  # the settings every model shares
+    auth_throttle = AuthThrottle()                          # wrong-key failures per peer, for this server
+    tokenizer_slots = threading.BoundedSemaphore(TOKENIZER_ROUTES_MAX)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
@@ -339,11 +365,15 @@ def make_handler(target: Service | Router):
 
         def _drop_body(self) -> None:
             end = time.monotonic() + DRAIN_S
+            drained = 0
             try:
                 self.connection.shutdown(socket.SHUT_WR)
                 self.connection.settimeout(DRAIN_IDLE_S)
-                while time.monotonic() < end and self.connection.recv(1 << 16):
-                    pass
+                while time.monotonic() < end and drained < DRAIN_BYTES_MAX:
+                    chunk = self.connection.recv(1 << 16)
+                    if not chunk:
+                        break
+                    drained += len(chunk)
             except OSError:
                 pass
 
@@ -679,10 +709,23 @@ def make_handler(target: Service | Router):
         def _authorized(self) -> bool:
             if not shared.api_key:
                 return True
+            peer = peer_of(self.client_address)
+            wait = auth_throttle.retry_after(peer)
+            if wait:
+                self._json(429, {"error": {"type": "authentication_error",
+                                            "message": "too many wrong API keys; try again shortly"}},
+                           headers={"Retry-After": str(max(1, int(wait + 0.999)))})
+                return False
             auth = self.headers.get("Authorization", "")
-            given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
-            if key_matches(given, shared.api_key):
+            candidates = [auth[7:].strip()] if auth.lower().startswith("bearer ") else []
+            candidates.append(self.headers.get("x-api-key", ""))
+            if any(key_matches(given, shared.api_key) for given in candidates if given):
+                auth_throttle.record_success(peer)
                 return True
+            failures = auth_throttle.record_failure(peer)
+            if failures == auth_throttle.limit:
+                print(f"[server] warning: {failures} wrong API keys from {peer}; "
+                      f"refusing that peer until the failures age out", flush=True)
             self._json(401, {"error": {"type": "authentication_error", "message": "missing or wrong API key"}})
             return False
 
@@ -1055,7 +1098,11 @@ def make_handler(target: Service | Router):
                         text = req.get("prompt")
                         if not isinstance(text, str):
                             raise ValueError("prompt: a string")
-                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(text, parse_special=True))}]})
+                        if len(text) > TOKENIZER_TEXT_MAX:
+                            raise ValueError(f"prompt: at most {TOKENIZER_TEXT_MAX} characters")
+                        with self._tokenizer_slot():
+                            value = len(self.svc.tok.encode(text, parse_special=True))
+                        self._json(200, {"results": [{"value": value}]})
                     elif path == "/v1/messages":
                         self._anthropic(req)
                     elif path == "/v1/messages/count_tokens":
@@ -1198,7 +1245,11 @@ def make_handler(target: Service | Router):
             if origin:
                 host = (self.headers.get("Host") or "").strip().lower()
                 scheme, sep, rest = origin.lower().partition("://")
-                same_host = bool(sep and host and scheme in ("http", "https") and rest == host)
+                # The Host header alone proves nothing when --allowed-host * disabled its check: a rebound
+                # page's Origin matches its own Host. The name must be one this server answers to, unless
+                # an API key already authorized the request (a rebound page cannot know it).
+                same_host = bool(sep and host and scheme in ("http", "https") and rest == host
+                                 and (shared.api_key or host_allowed(host, shared.host_names, False)))
                 trusted = any(origin.lower() == t.strip().rstrip("/").lower() for t in shared.trusted_origins)
                 if not same_host and not trusted:
                     self._json(403, {"error": {"message": f"{what} only from the server's own page"}})
@@ -1865,6 +1916,19 @@ def make_handler(target: Service | Router):
             except ClientGone:
                 pass
 
+        def _tokenizer_slot(self):
+            """One of TOKENIZER_ROUTES_MAX tokenizer-route places, or GpuBusy (503) when all are taken:
+            these routes take no turn, so their CPU is bounded here instead."""
+            @contextmanager
+            def slot():
+                if not tokenizer_slots.acquire(timeout=5.0):
+                    raise GpuBusy("too many tokenize requests at once; try again shortly")
+                try:
+                    yield
+                finally:
+                    tokenizer_slots.release()
+            return slot()
+
         def _tokenize(self, req):
             """llama.cpp's /tokenize: the model's token ids for `content`, special-token text read as its token unless
             `parse_special` is false."""
@@ -1873,15 +1937,21 @@ def make_handler(target: Service | Router):
                 raise ValueError("content: a string")
             if not isinstance(parse, bool):
                 raise ValueError("parse_special: true or false")
-            self._json(200, {"tokens": self.svc.tok.encode(content, parse_special=parse)})
+            if len(content) > TOKENIZER_TEXT_MAX:
+                raise ValueError(f"content: at most {TOKENIZER_TEXT_MAX} characters")
+            with self._tokenizer_slot():
+                self._json(200, {"tokens": self.svc.tok.encode(content, parse_special=parse)})
 
         def _detokenize(self, req):
             """llama.cpp's /detokenize: the text of `tokens`, a list of the model's token ids."""
             ids = req.get("tokens")
             if not isinstance(ids, list) or not all(isinstance(t, int) and not isinstance(t, bool) and t >= 0 for t in ids):
                 raise ValueError("tokens: a list of token ids")
+            if len(ids) > TOKENIZER_TOKENS_MAX:
+                raise ValueError(f"tokens: at most {TOKENIZER_TOKENS_MAX} token ids")
             try:
-                text = self.svc.tok.decode(ids)
+                with self._tokenizer_slot():
+                    text = self.svc.tok.decode(ids)
             except (IndexError, KeyError):
                 raise ValueError("tokens: an id outside the model's vocabulary") from None
             self._json(200, {"content": text})
@@ -1889,9 +1959,11 @@ def make_handler(target: Service | Router):
         def _apply_template(self, req):
             """llama.cpp's /apply-template: render the chat template for `messages` (and optional `tools`,
             `reasoning_effort`, `chat_template_kwargs`, etc.) without generating or taking a slot."""
+            _check_tokenizer_size(req)
             messages, tools, kw = openai_to_messages(req)
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)
-            prompt = self.svc.render_text(messages, tools, self.svc.thinking_kwargs(kw))[0]
+            with self._tokenizer_slot():
+                prompt = self.svc.render_text(messages, tools, self.svc.thinking_kwargs(kw))[0]
             self._json(200, {"prompt": prompt})
 
         def _count_tokens(self, req):
@@ -1899,7 +1971,10 @@ def make_handler(target: Service | Router):
             messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # same 400 as the request itself ("none": no tools)
             stop_strings(req)                                 # same 400 as the request itself
-            self._json(200, {"input_tokens": len(self.svc.encode_prompt(messages, tools, kw))})
+            _check_tokenizer_size(req)
+            with self._tokenizer_slot():
+                count = len(self.svc.encode_prompt(messages, tools, kw))
+            self._json(200, {"input_tokens": count})
 
         def _anthropic(self, req):
             messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked)
@@ -1958,14 +2033,39 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 256      # socketserver's backlog of 5 resets some clients of a burst of simultaneous connections
 
     router: Router | None = None
+    handler_threads_max = HANDLER_THREADS_MAX
 
     def __init__(self, server_address, request_handler_cls, *args, **kwargs):
+        self._handler_slots = threading.BoundedSemaphore(self.handler_threads_max)
         # socketserver only knows AF_INET; an IPv6 literal needs the other family, or the
         # bind fails with getaddrinfo and the port probe blames a port that is free
         if ":" in server_address[0]:
             self.address_family = socket.AF_INET6
         self.log_stop = threading.Event()
         super().__init__(server_address, request_handler_cls, *args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._handler_slots.acquire(blocking=False):
+            try:
+                body = b'{"error": {"type": "server_error", "message": "too many connections; try again shortly"}}'
+                request.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\n"
+                                b"Retry-After: 1\r\nContent-Length: " + str(len(body)).encode()
+                                + b"\r\n\r\n" + body)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._handler_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._handler_slots.release()
 
     def server_bind(self):
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):

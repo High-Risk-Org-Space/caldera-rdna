@@ -1,9 +1,12 @@
 """Host and origin checks, the allowed names, and the exposure test for a server without an API key."""
 from __future__ import annotations
 
+import collections
 import hmac
 import ipaddress
 import socket
+import threading
+import time
 
 
 LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
@@ -56,6 +59,59 @@ def key_matches(given: str, key: str) -> bool:
     except UnicodeEncodeError:
         pass
     return ok
+
+AUTH_FAILURE_LIMIT = 30        # wrong keys from one peer inside the window before it is refused outright
+AUTH_FAILURE_WINDOW_S = 60.0
+AUTH_PEERS_MAX = 1024          # peers remembered; the oldest failure history is dropped past this
+
+
+class AuthThrottle:
+    """Per-peer wrong-key throttle: after AUTH_FAILURE_LIMIT failures inside the window the peer is
+    refused (429) until its oldest failure leaves the window, so online guessing is bounded by the
+    window, not by connection capacity. A correct key clears the peer's history."""
+
+    def __init__(self, limit=AUTH_FAILURE_LIMIT, window_s=AUTH_FAILURE_WINDOW_S):
+        self.limit, self.window_s = limit, window_s
+        self._failures: collections.OrderedDict[str, collections.deque] = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def _prune(self, peer: str, now: float):
+        hits = self._failures.get(peer)
+        if hits is None:
+            return None
+        while hits and hits[0] <= now - self.window_s:
+            hits.popleft()
+        if not hits:
+            del self._failures[peer]
+            return None
+        return hits
+
+    def retry_after(self, peer: str, now: float | None = None) -> float:
+        """Seconds until `peer` may try again, 0 when it is not throttled."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            hits = self._prune(peer, now)
+            if hits is None or len(hits) < self.limit:
+                return 0.0
+            return max(0.0, hits[0] + self.window_s - now)
+
+    def record_failure(self, peer: str, now: float | None = None) -> int:
+        """Note a wrong key; returns the peer's failure count inside the window."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            hits = self._prune(peer, now)
+            if hits is None:
+                hits = self._failures[peer] = collections.deque()
+                while len(self._failures) > AUTH_PEERS_MAX:
+                    self._failures.popitem(last=False)
+            else:
+                self._failures.move_to_end(peer)
+            hits.append(now)
+            return len(hits)
+
+    def record_success(self, peer: str) -> None:
+        with self._lock:
+            self._failures.pop(peer, None)
 
 
 def lan_addresses() -> list[str]:
