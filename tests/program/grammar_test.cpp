@@ -1226,7 +1226,7 @@ static void test_forced_prefix_and_longest_match() {
 static void test_arena_budget_and_vocab_caps() {
     // Right-recursive grammar mints a stack node per token: the arena budget disables
     // the grammar (logged) instead of growing without bound (F-12).
-    auto g = parse("root ::= \"a\" root | \"b\"");
+    auto g = parse("root ::= \"a\" root \"c\" | \"b\"");
     CHECK(g);
     GrammarState st(g);
     bool all = true;
