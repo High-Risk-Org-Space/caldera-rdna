@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 24 |
-| Open now | 224 |
+| Fixed in phase 6 so far | 36 |
+| Open now | 212 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 224 open + 13 already-fixed + 24 fixed | 261 |
+| Check: 212 open + 13 already-fixed + 36 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/3; convert-b 10/9; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -64,7 +64,7 @@ already fixed), then fixes what remains item by item.
 |---|---:|---|
 | L01 | 0 | serve-core (serve/api, router, monitor) — done, 10 fixed |
 | L02 | 0 | serve-engine-models (serve/engine, serve/models) — done, 14 fixed |
-| L03 | 12 | convert-a + convert-b remaining (tools/convert) |
+| L03 | 0 | convert-a + convert-b remaining (tools/convert) — done, 12 fixed |
 | L04 | 8 | native-parsing: GGUF/pack_json/tokenizer/grammar arena |
 | L05 | 8 | native-parsing: schema/planner/bench/serve contracts |
 | L06 | 13 | engine-core 33-45 (HIP shim, conversation store, trace, platform) |
@@ -86,7 +86,7 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **224** | |
+| **Total open** | **212** | |
 
 ## serve-core (10 deduped, 0 open)
 
@@ -122,32 +122,32 @@ already fixed), then fixes what remains item by item.
 | serve-engine-models F13 | correctness-robustness | [memory-safety] parse_l3 expands ranges without bound | batch1/serve-engine-models-findings.md:371 | fixed | fixed L02: parse_l3 range/total expansion capped (8192), lo<=hi; parse_cards rejects negative/non-finite/empty-bus entries; serve/tests/test_phase6_l02.py |
 | serve-engine-models F14 | correctness-robustness | [performance] Start-failure log reads are unbounded; narrator re-reads a newline-less log every 50 ms | batch1/serve-engine-models-findings.md:397 | fixed | fixed L02: start hint/error log reads bounded to 1MiB tail; narrator chunk-capped, truncation resets position, huge newline-less line skipped; serve/tests/test_phase6_l02.py |
 
-## convert-a (7 deduped, 3 open)
+## convert-a (7 deduped, 0 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
 | convert-a F-02 | pack-parsing | MTP manifest / undo state path traversal and index injection | batch2/convert-a-findings.md:18 | already-fixed: phase 3 stage 3 converter integrity: path_guard containment at MTP manifest/undo joins; FINDINGS theme 7 (9/9), tools/convert/path_guard.py + test_converter_integrity.py in tree | — (closed) |
-| convert-a F-03 | pack-parsing | safetensors header validation does not tie shape/dtype to byte extent (most loaders) | batch2/convert-a-findings.md:31 | open | L03 |
+| convert-a F-03 | pack-parsing | safetensors header validation does not tie shape/dtype to byte extent (most loaders) | batch2/convert-a-findings.md:31 | fixed | fixed L03: validate_safetensors_header ties dtype/shape to exact byte extent, non-overlap, in-file bounds; central reader plus flux/kokoro/qwen3_tts/glm5next use it; tools/convert/test_converter_integrity.py |
 | convert-a F-04 | correctness-robustness | mtp_fetch: remote index controls local filenames and URLs | batch2/convert-a-findings.md:49 | already-fixed: phase 3 stage 3: mtp_fetch validates remote names/URLs, https off localhost; FINDINGS theme 7, test_mtp_fetch.py in tree | — (closed) |
 | convert-a F-05 | silent-fallback | mtp_fetch silently drops hash verification when pinned revision 404s (refines SECURITY-REVIEW.md) | batch2/convert-a-findings.md:62 | already-fixed: phase 3 stage 3: mtp_fetch fails closed on pinned-revision 404 (--allow-unpinned opt-in only); verified tools/convert/mtp_fetch.py:169-183 | — (closed) |
 | convert-a F-06 | correctness-robustness | mtp_fetch reads unbounded response bodies into memory | batch2/convert-a-findings.md:76 | already-fixed: phase 3 stage 3: mtp_fetch bounds response reads; FINDINGS theme 7, test_mtp_fetch.py in tree | — (closed) |
-| convert-a F-08 | hip-arch | fp4q_cuda: unchecked dimensions reach ctypes/CUDA; kernel-side overflow and freed-pointer reuse | batch2/convert-a-findings.md:104 | open | L03 |
-| convert-a F-13 | pack-parsing | llama_qwen3 / qwen3_moe / nemotron_h / flux-family: unmapped and duplicate tensors silently dropped or overwritten, no completeness check | batch2/convert-a-findings.md:177 | open | L03 |
+| convert-a F-08 | hip-arch | fp4q_cuda: unchecked dimensions reach ctypes/CUDA; kernel-side overflow and freed-pointer reuse | batch2/convert-a-findings.md:104 | fixed | fixed L03: fp4q rows/cols/size/gs validated in Python before ctypes; CUDA side overflow/grid checks, pointers+cap reset on alloc failure (GPU runtime unproven, no CUDA here); tools/convert/test_converter_integrity.py |
+| convert-a F-13 | pack-parsing | llama_qwen3 / qwen3_moe / nemotron_h / flux-family: unmapped and duplicate tensors silently dropped or overwritten, no completeness check | batch2/convert-a-findings.md:177 | fixed | fixed L03: llama_qwen3/qwen3_moe/nemotron_h refuse unmapped tensors (rotary inv_freq allowlisted), duplicate mapped/GGUF names refused, token_embd/output_norm/layer completeness; nemotron staged publish, F16 preserved, meta type name+id; flux-family collect-all with duplicate refusal; tools/convert/test_converter_integrity.py |
 
-## convert-b (10 deduped, 9 open)
+## convert-b (10 deduped, 0 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
-| convert-b B-02 | pack-parsing | silent corruption — zimage drops unmapped tensors, no completeness check | batch2/convert-b-findings.md:28 | open | L03 |
+| convert-b B-02 | pack-parsing | silent corruption — zimage drops unmapped tensors, no completeness check | batch2/convert-b-findings.md:28 | fixed | fixed L03: zimage refuses unmapped DiT/VAE tensors (VAE encoder/quant_conv explicit drop), completeness needs x_emb/final_proj/conv_in/conv_out; tools/convert/test_converter_integrity.py |
 | convert-b B-03 | pack-parsing | path traversal — checkpoint `weight_map` paths escape the component/checkpoint directory | batch2/convert-b-findings.md:39 | already-fixed: phase 3 stage 3: weight_map paths contained via path_guard at every converter loader; verified imports/calls in tools/convert/checkpoint*.py | — (closed) |
-| convert-b B-04 | pack-parsing | pack writing — stq_pack verifies after publishing; base sections copied without SHA check | batch2/convert-b-findings.md:55 | open | L03 |
-| convert-b B-05 | pack-parsing | silent corruption — engram tensor entry copied without validating offset/bytes/section | batch2/convert-b-findings.md:72 | open | L03 |
-| convert-b B-06 | pack-parsing | verifier soundness — verify_pack negative offsets wrap instead of failing | batch2/convert-b-findings.md:85 | open | L03 |
-| convert-b B-07 | pack-parsing | robustness — verify_pack parsers crash on malformed layout/index; v8 layout lines unparseable | batch2/convert-b-findings.md:103 | open | L03 |
-| convert-b B-08 | bounds-overflow | unchecked shapes — qwen4moe_spec validation gaps | batch2/convert-b-findings.md:118 | open | L03 |
-| convert-b B-09 | silent-fallback | silent corruption — stq rate/window unchecked, wraps to wrong codebook row | batch2/convert-b-findings.md:137 | open | L03 |
-| convert-b B-10 | silent-fallback | silent corruption — router matching has no margin; bias_vl check skippable | batch2/convert-b-findings.md:152 | open | L03 |
-| convert-b B-11 | pack-parsing | unchecked offsets — parse_stq_layer aliasing/negative offsets; plan geometry unchecked | batch2/convert-b-findings.md:166 | open | L03 |
+| convert-b B-04 | pack-parsing | pack writing — stq_pack verifies after publishing; base sections copied without SHA check | batch2/convert-b-findings.md:55 | fixed | fixed L03: stq_pack verifies staged partial before publish; every copied base section SHA-checked against base header; tools/convert/test_converter_integrity.py |
+| convert-b B-05 | pack-parsing | silent corruption — engram tensor entry copied without validating offset/bytes/section | batch2/convert-b-findings.md:72 | fixed | fixed L03: engram tensor entry validated section=engram, offset/bytes inside section, shape sane, before writing; tools/convert/test_converter_integrity.py |
+| convert-b B-06 | pack-parsing | verifier soundness — verify_pack negative offsets wrap instead of failing | batch2/convert-b-findings.md:85 | fixed | fixed L03: verify_pack bounds-checks dense/meta/mtp placements (section exists, integer non-negative offset/bytes, inside section) via bad() before slicing; tools/convert/test_converter_integrity.py |
+| convert-b B-07 | pack-parsing | robustness — verify_pack parsers crash on malformed layout/index; v8 layout lines unparseable | batch2/convert-b-findings.md:103 | fixed | fixed L03: parse_layout/parse_index defensive (empty/short/duplicate/negative rows are problems); v8 e-rows parsed and reported not GGUF-verifiable instead of crashing; tools/convert/test_converter_integrity.py |
+| convert-b B-08 | bounds-overflow | unchecked shapes — qwen4moe_spec validation gaps | batch2/convert-b-findings.md:118 | fixed | fixed L03: qwen4moe_spec typed int/float parsing (no bool/truncation/NaN), positivity before division, layer_types/ple ids typed+unique, ple rows split over parts, is_qsa/mixer kind bounds; tools/convert/test_converter_integrity.py |
+| convert-b B-09 | silent-fallback | silent corruption — stq rate/window unchecked, wraps to wrong codebook row | batch2/convert-b-findings.md:137 | fixed | fixed L03: stq pair/spec1 rate and window validated (StqError), no codebook wrap; tools/convert/test_converter_integrity.py |
+| convert-b B-10 | silent-fallback | silent corruption — router matching has no margin; bias_vl check skippable | batch2/convert-b-findings.md:152 | fixed | fixed L03: router match requires best/second-best cosine margin; bias/bias_vl presence mismatch refuses instead of skipping; tools/convert/test_converter_integrity.py |
+| convert-b B-11 | pack-parsing | unchecked offsets — parse_stq_layer aliasing/negative offsets; plan geometry unchecked | batch2/convert-b-findings.md:166 | fixed | fixed L03: parse_stq_layer slice bounds + pairwise non-overlap, missing tensors named, rate/geometry positivity, coda split validated against layer count; tools/convert/test_converter_integrity.py |
 
 ## native-parsing (17 deduped, 16 open)
 

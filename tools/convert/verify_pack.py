@@ -42,25 +42,64 @@ def sha(view: np.ndarray) -> str:
 
 
 def parse_layout(text: bytes):
-    """-> {layer: (gate_type, up_type, down_type, offset, blob)}, n_expert, total"""
-    lines = text.decode("utf-8").splitlines()
+    """-> ({layer: (gate_type, up_type, down_type, offset, blob)}, n_expert, total, per_expert).
+    per_expert is {(layer, expert): (gu_type, d_type, up_type, blob)} for a v8 layout, else {}.
+    Malformed input is a ValueError naming the line, never a crash or a silent overwrite."""
+    try:
+        lines = text.decode("utf-8").splitlines()
+    except UnicodeDecodeError as e:
+        raise ValueError(f"experts.layout is not utf-8: {e}") from e
+    if not lines:
+        raise ValueError("experts.layout is empty")
     m = re.search(r"\(n_expert (\d+), total (\d+)\)", lines[0])
-    layers = {}
+    if not m:
+        raise ValueError(f"experts.layout header has no (n_expert N, total T): {lines[0]!r}")
+    layers, per_expert = {}, {}
     for line in lines[1:]:
-        if line.strip() and not line.startswith("#"):
-            f = [int(x) for x in line.split()]
-            ut = f[5] if len(f) >= 6 else f[1]
-            layers[f[0]] = (f[1], ut, f[2], f[3], f[4])
-    return layers, int(m.group(1)), int(m.group(2))
+        if not line.strip() or line.startswith("#"):
+            continue
+        f = line.split()
+        try:
+            if f[0] == "e":                         # v8: e layer expert gu_type d_type up_type blob
+                if len(f) != 7:
+                    raise ValueError("short v8 expert row")
+                layer, expert, gu, d, up, blob = (int(x) for x in f[1:])
+                if layer < 0 or expert < 0 or blob < 0 or min(gu, d, up) < 0:
+                    raise ValueError("negative v8 expert row")
+                if (layer, expert) in per_expert:
+                    raise ValueError(f"duplicate v8 expert row {layer}/{expert}")
+                per_expert[(layer, expert)] = (gu, d, up, blob)
+                continue
+            nums = [int(x) for x in f]
+        except ValueError as e:
+            raise ValueError(f"experts.layout line {line!r}: {e}") from e
+        if len(nums) not in (5, 6):
+            raise ValueError(f"experts.layout line {line!r}: {len(nums)} fields, expected 5 or 6")
+        if nums[0] < 0 or min(nums[1:]) < 0:
+            raise ValueError(f"experts.layout line {line!r}: negative layer/type/offset/blob")
+        if nums[0] in layers:
+            raise ValueError(f"experts.layout: duplicate layer {nums[0]}")
+        ut = nums[5] if len(nums) >= 6 else nums[1]
+        layers[nums[0]] = (nums[1], ut, nums[2], nums[3], nums[4])
+    return layers, int(m.group(1)), int(m.group(2)), per_expert
 
 
 def parse_index(text: bytes) -> dict:
-    """dense.index -> {name: row} for the tensors the pool holds (the others are served from `gguf`)."""
+    """dense.index -> {name: row} for the tensors the pool holds (the others are served from `gguf`).
+    A short or duplicate row is a ValueError, not a crash or a silent overwrite."""
     out = {}
-    for line in text.decode("utf-8").splitlines():
+    try:
+        lines = text.decode("utf-8").splitlines()
+    except UnicodeDecodeError as e:
+        raise ValueError(f"dense.index is not utf-8: {e}") from e
+    for line in lines:
         if line.startswith("#") or not line.strip():
             continue
         r = line.split()
+        if len(r) < 5:
+            raise ValueError(f"dense.index row {line!r}: {len(r)} fields, expected at least 5")
+        if r[0] in out:
+            raise ValueError(f"dense.index: duplicate row for {r[0]}")
         out[r[0]] = r
     return out
 
@@ -133,7 +172,15 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
 
     for pre in ("", "mtp/"):
         if pre + "experts.layout" in m.sections:
-            layers, n_exp, total = parse_layout(m.read(pre + "experts.layout"))
+            try:
+                layers, n_exp, total, per_expert = parse_layout(m.read(pre + "experts.layout"))
+            except ValueError as e:
+                bad(f"{pre}experts.layout: {e}")
+                continue
+            if per_expert:
+                bad(f"{pre}experts.layout is a v8 per-expert (STQ) layout; its expert bytes are "
+                    "not the GGUF source bytes and cannot be verified here")
+                continue
             if total != m.section(pre + "experts")[1]:
                 bad(f"{pre}experts.layout totals {total} bytes, the section is {m.section(pre + 'experts')[1]}")
             for l, (gt, ut, dt, off, blob) in layers.items():
@@ -166,16 +213,52 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
                     if len(r) != 6:
                         bad(f"mtp/dense.index: malformed row {line!r}")
                         continue
-                    off, ln = int(r[4]), int(r[5])
+                    try:
+                        off, ln = int(r[4]), int(r[5])
+                    except ValueError:
+                        bad(f"mtp/dense.index: malformed row {line!r}")
+                        continue
                     if off < 0 or ln < 0 or off + ln > sec_size:
                         bad(f"mtp/dense.index: {r[0]} ({off}+{ln}) lies outside mtp/dense ({sec_size} bytes)")
                 continue
-            for name, r in parse_index(raw_idx).items():
+            try:
+                index = parse_index(raw_idx)
+            except ValueError as e:
+                bad(f"{pre}dense.index: {e}")
+                continue
+            sec_size = m.section(pre + "dense")[1] if pre + "dense" in m.sections else -1
+            for name, r in index.items():
                 if r[2] == "0" and r[4] == "0":
                     continue           # served from `gguf`; meta.tensors places it
-                place(name, (pre + "dense", int(r[3]), int(r[4]), r[2]))
-    for name, e in meta["tensors"].items():
-        place(name, (e.get("section", "gguf"), e["offset"], e["bytes"], e))
+                try:
+                    off, ln = int(r[3]), int(r[4])
+                except ValueError:
+                    bad(f"{pre}dense.index: {name} has non-integer offset/length {r[3]}/{r[4]}")
+                    continue
+                if off < 0 or ln < 0 or off + ln > sec_size:
+                    bad(f"{pre}dense.index: {name} ({off}+{ln}) lies outside {pre}dense ({sec_size} bytes)")
+                    continue
+                place(name, (pre + "dense", off, ln, r[2]))
+    tensors_meta = meta.get("tensors")
+    if not isinstance(tensors_meta, dict):
+        bad("meta.tensors is missing or not an object")
+        tensors_meta = {}
+    for name, e in tensors_meta.items():
+        if not isinstance(e, dict):
+            bad(f"meta.tensors {name}: entry is not an object")
+            continue
+        section = e.get("section", "gguf")
+        off, ln = e.get("offset"), e.get("bytes")
+        if section not in m.sections:
+            bad(f"meta.tensors {name}: section {section!r} is not in the pack")
+            continue
+        if (isinstance(off, bool) or isinstance(ln, bool) or not isinstance(off, int)
+                or not isinstance(ln, int) or off < 0 or ln < 0
+                or off + ln > m.section(section)[1]):
+            bad(f"meta.tensors {name}: ({off!r}+{ln!r}) lies outside {section} "
+                f"({m.section(section)[1]} bytes)")
+            continue
+        place(name, (section, off, ln, e))
     missing = [n for n in src.where if n not in where]
     if missing:
         bad(f"{len(missing)} source tensors are nowhere in the pack: {missing[:6]}")
@@ -202,8 +285,12 @@ def verify(pack: str, first_gguf, workers: int = 16) -> bool:
             pass
         else:
             e = loc[3]
-            if e["bytes"] != nb or e["type_id"] != t.type_id or [int(x) for x in e["shape"]] != [int(x) for x in t.shape]:
-                bad(f"{name}: meta.tensors says {e['type']} {e['shape']} {e['bytes']} bytes, the source {t.type_name} {list(t.shape)} {nb}")
+            shape = e.get("shape")
+            if e.get("bytes") != nb or e.get("type_id") != t.type_id or not isinstance(shape, list) \
+                    or [x for x in shape if isinstance(x, int) and not isinstance(x, bool)] != list(t.shape) \
+                    or len(shape) != len(t.shape):
+                bad(f"{name}: meta.tensors says {e.get('type')} {shape} {e.get('bytes')} bytes, "
+                    f"the source {t.type_name} {list(t.shape)} {nb}")
             if loc[0] == "gguf" and loc[1] % TENSOR_ALIGN:
                 bad(f"{name}: offset {loc[1]} in gguf is not 4096 aligned")
 

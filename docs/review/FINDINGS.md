@@ -502,3 +502,24 @@ Proof: `serve/tests/test_phase6_l02.py` (23 tests) in the serve CI suite.
 No AMD GPU here or in CI: cpu tests execute, gpu tests compile/skip only,
 nothing here is AMD-runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L02: 224 open of 261 (13 already-fixed, 24 fixed).
+
+Lane L03 (convert remaining, 12/12 fixed; ledger rows convert-a
+F-03/F-08/F-13 and convert-b B-02/B-04-B-11): safetensors headers
+validated centrally (known dtype, non-negative shape, exact byte
+extent, non-overlap, in-file) and used by the flux/kokoro/qwen3-tts/
+glm5next readers; fp4q dimensions/scale validated before ctypes with
+CUDA-side overflow/grid/alloc-failure hardening; llama/qwen3-moe/
+nemotron/zimage refuse unmapped tensors (explicit allowlists only),
+duplicate mapped names, and incomplete mapped sets, with nemotron
+staged-then-published and F16 preserved; stq_pack verifies the staged
+pack before publishing, SHA-checks copied base sections, validates
+the engram tensor entry, requires a router-match margin and bias
+presence, and bounds/non-overlaps STQ slices with geometry checks;
+verify_pack bounds-checks every placement and parses layout/index
+defensively (v8 per-expert rows parsed and reported); qwen4moe_spec
+typed/positive/finite validation; stq rate/window validation.
+Proof: `tools/convert/test_converter_integrity.py` (28 tests, 3
+safetensors-gated) in CI. No AMD GPU here or in CI and no CUDA
+runtime: cpu tests execute, gpu tests compile/skip only, fp4q CUDA
+path is not runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L03: 212 open of 261 (13 already-fixed, 36 fixed).

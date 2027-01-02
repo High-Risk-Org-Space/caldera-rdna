@@ -21,6 +21,7 @@ if str(TOOLS_DIR) not in sys.path:
 from model_file import ModelFile, ModelWriter, Stream, TENSOR_ALIGN  # noqa: E402
 sys.path.insert(0, str(HERE))
 import path_guard  # noqa: E402
+import model_sections as _S  # noqa: E402
 
 COPY_CHUNK = 16 << 20
 SAFETENSORS_HEADER_MAX = 64 << 20
@@ -66,6 +67,8 @@ def read_safetensors_header(path: pathlib.Path) -> tuple[dict, int]:
         raise Qwen3TtsConvertError(f"{path}: invalid JSON header: {e}") from e
     if not isinstance(hdr, dict):
         raise Qwen3TtsConvertError(f"{path}: safetensors header must be a JSON object")
+    _S.validate_safetensors_header(hdr, path, data_len=path.stat().st_size - 8 - header_len,
+                                   error=Qwen3TtsConvertError)
     return hdr, 8 + header_len
 
 

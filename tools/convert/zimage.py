@@ -226,6 +226,11 @@ def convert_zimage(hf_dir: pathlib.Path, out: pathlib.Path, name: str | None, fo
         parts: list[bytes] = []
         tens_meta: dict[str, dict[str, Any]] = {}
 
+        S.refuse_unmapped([n for n in dit_map if _map_dit_name(n) is None],
+                          what="zimage transformer")
+        # the VAE encoder half is not used by the decoder pack: an explicit, named drop
+        S.refuse_unmapped([n for n in vae_map if _map_vae_name(n) is None],
+                          allowed=("encoder.", "quant_conv."), what="zimage vae")
         for hf_name, shard in dit_map.items():
             cname = _map_dit_name(hf_name)
             if cname is None:
@@ -248,6 +253,9 @@ def convert_zimage(hf_dir: pathlib.Path, out: pathlib.Path, name: str | None, fo
             parts.append(raw)
             tens_meta[cname] = {"type": dtype, "shape": [int(d) for d in arr.shape], "bytes": len(raw)}
 
+        for need in ("dit.x_emb_w", "dit.final_proj_w", "vae.conv_in_w", "vae.conv_out_w"):
+            if need not in tens_meta:
+                raise S.ConvertError(f"zimage checkpoint is missing {need} (mapped set incomplete)")
         offs = w.add_parts("weights", parts, TENSOR_ALIGN)
         for tname, off in zip(tens_meta, offs):
             tens_meta[tname]["offset"] = off

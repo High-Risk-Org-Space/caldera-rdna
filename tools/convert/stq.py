@@ -133,8 +133,14 @@ def half_sum_scaled(h: np.ndarray) -> np.ndarray:
     return s.astype(np.float16).view("<u2")
 
 
+def _check_rate(n: int, lo: int, hi: int, what: str) -> None:
+    if isinstance(n, bool) or not isinstance(n, int) or n % 2 or not lo <= n <= hi:
+        raise StqError(f"{what} rate n={n!r} is not an even rate in {lo}..{hi}")
+
+
 def pair_decode(cw: np.ndarray, n: int) -> np.ndarray:
     """The two fp16 bits of every PAIR1 codeword of rate n, uint16 [..., 2] (w0, w1)."""
+    _check_rate(n, PAIR_N_LO, PAIR_N_HI, "PAIR1")
     mult, rot, mask0, mask1 = PAIR_ROWS[(n - PAIR_N_LO) // 2]
     product = (np.ascontiguousarray(cw, dtype=np.uint32) * np.uint32(mult)).astype(np.uint32)
     rotl = ((product << np.uint32(rot)) | (product >> np.uint32(32 - rot))).astype(np.uint32)
@@ -143,8 +149,11 @@ def pair_decode(cw: np.ndarray, n: int) -> np.ndarray:
 
 def spec1_decode(cw: np.ndarray, n: int, window: int) -> np.ndarray:
     """The fp16 bits of every SPEC1 codeword of rate n at `window` (a codeword is masked to the window)."""
+    if window not in (15, 16):
+        raise StqError(f"SPEC1 window {window!r} is not 15 or 16")
     name = "spec1-w15" if window == 15 else "spec1-w16"
     _, _, n_lo, rows, _ = table(name)
+    _check_rate(n, n_lo, n_lo + 2 * (len(rows) - 1), "SPEC1")
     mult, mask = rows[(n - n_lo) // 2]
     cw = np.ascontiguousarray(cw, dtype=np.uint32) & np.uint32((1 << window) - 1)
     return half_sum_scaled((cw * np.uint32(mult)) & np.uint32(mask))
@@ -158,6 +167,7 @@ def step_ends(n: int) -> np.ndarray:
 def tile_codewords(tiles: np.ndarray, n: int) -> np.ndarray:
     """uint16 [T, n] PAIR1 tiles -> the 16-bit codeword of every pair, uint16 [T, 128]: pair j's window ends at
     bit ((2j + 2) n) >> 4, read most significant bit first from little-endian uint32 words, tail-biting."""
+    _check_rate(n, PAIR_N_LO, PAIR_N_HI, "PAIR1")
     tiles = np.ascontiguousarray(tiles, dtype="<u2")
     if tiles.shape[-1] != n:
         raise StqError(f"a PAIR1 tile of {tiles.shape[-1]} uint16 is not rate {n}")

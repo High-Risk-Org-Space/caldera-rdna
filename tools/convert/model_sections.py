@@ -812,8 +812,55 @@ def _ple_job(args):
     return fp8_rows_to_iq4_nl(raw, scale) if quant == "iq4_nl" else fp8_rows_to_q8_0(raw, scale)
 
 
+SAFETENSORS_ITEMSIZE = {"F64": 8, "F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "I16": 2, "I8": 1,
+                        "U64": 8, "U32": 4, "U16": 2, "U8": 1, "BOOL": 1, "F8_E4M3": 1, "F8_E5M2": 1,
+                        "F8_E8M0": 1, "C64": 8}   # safetensors dtypes -> bytes per value
+
+
+def validate_safetensors_header(head, path, data_len: int | None = None, error=ConvertError) -> int:
+    """Check a safetensors header ties every tensor's shape/dtype to its byte extent: known dtype,
+    non-negative integer shape, exact extent, non-overlapping ranges inside the data section.
+    Returns the data end. `data_len` bounds ranges when the file size is known."""
+    if not isinstance(head, dict):
+        raise error(f"{path}: safetensors header must be a JSON object")
+    ranges, end = [], 0
+    for k, v in head.items():
+        if k == "__metadata__":
+            continue
+        if not isinstance(v, dict):
+            raise error(f"{path}: {k} header entry is not an object")
+        size = SAFETENSORS_ITEMSIZE.get(v.get("dtype"))
+        if size is None:
+            raise error(f"{path}: {k} has unknown dtype {v.get('dtype')!r}")
+        shape = v.get("shape")
+        if not isinstance(shape, list) or any(isinstance(d, bool) or not isinstance(d, int) or d < 0
+                                              for d in shape):
+            raise error(f"{path}: {k} has bad shape {shape!r}")
+        offs = v.get("data_offsets")
+        if (not isinstance(offs, list) or len(offs) != 2
+                or any(isinstance(x, bool) or not isinstance(x, int) for x in offs)):
+            raise error(f"{path}: {k} has bad data offsets {offs!r}")
+        a, b = offs
+        count = 1
+        for d in shape:
+            count *= d
+        if not 0 <= a <= b or b - a != count * size:
+            raise error(f"{path}: {k} holds {b - a} bytes at {a}..{b}, but {v['dtype']} {shape} "
+                        f"is {count * size}")
+        if data_len is not None and b > data_len:
+            raise error(f"{path}: {k} ends at {b}, past the {data_len} data bytes")
+        ranges.append((a, b, k))
+        end = max(end, b)
+    ranges.sort()
+    for (a1, b1, k1), (a2, b2, k2) in zip(ranges, ranges[1:]):
+        if a2 < b1:
+            raise error(f"{path}: {k1} ({a1}..{b1}) and {k2} ({a2}..{b2}) overlap")
+    return end
+
+
 def read_safetensors_header(path):
-    """(header, offset of the data) of a safetensors file; refuses a file shorter than its header says."""
+    """(header, offset of the data) of a safetensors file; refuses a file shorter than its header
+    says and any tensor whose shape/dtype does not match its byte extent."""
     size = os.path.getsize(path)
     with open(path, "rb") as f:
         raw = f.read(8)
@@ -822,18 +869,22 @@ def read_safetensors_header(path):
         n = struct.unpack("<Q", raw)[0]
         if 8 + n > size:
             raise ConvertError(f"{path}: truncated, the header alone ({n} bytes) is past the end of the file")
-        head = json.loads(f.read(n))
-    end = 0
-    for k, v in head.items():
-        if k == "__metadata__":
-            continue
-        a, b = v["data_offsets"]
-        if not 0 <= a <= b:
-            raise ConvertError(f"{path}: {k} has bad data offsets {a}..{b}")
-        end = max(end, b)
-    if 8 + n + end > size:
-        raise ConvertError(f"{path}: truncated, its header covers {8 + n + end} bytes but the file has {size}")
+        try:
+            head = json.loads(f.read(n))
+        except ValueError as e:
+            raise ConvertError(f"{path}: invalid JSON header: {e}") from e
+    validate_safetensors_header(head, path, data_len=size - 8 - n)
     return head, 8 + n
+
+
+def refuse_unmapped(names, allowed=(), what: str = "checkpoint") -> None:
+    """Refuse tensors a converter has no mapping for (silently dropping one corrupts the pack);
+    `allowed` names/prefixes are the explicit, documented drops."""
+    bad = [n for n in names if n not in allowed
+           and not any(n.startswith(a) for a in allowed if a.endswith("."))]
+    if bad:
+        raise ConvertError(f"{what}: {len(bad)} tensor(s) have no mapping and would be dropped: "
+                           f"{sorted(bad)[:8]}")
 
 
 def bounded_imap(pool, fn, jobs, depth: int):

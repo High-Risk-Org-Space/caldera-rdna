@@ -5,6 +5,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <cinttypes>
 
 namespace {
 
@@ -90,20 +91,32 @@ __declspec(dllexport) int fp4q_init(const float* ue) {
 
 // rows x cols BF16 (host) -> codes [rows, cols / 2] and scales [rows, cols / 16] (host). 0 on success.
 __declspec(dllexport) int fp4q_rows(const uint16_t* w, int64_t rows, int64_t cols, float gs, uint8_t* codes, uint8_t* scales) {
+    if (!w || !codes || !scales || rows <= 0 || cols <= 0 || cols % 16 || !(gs > 0.0f) || gs != gs) return 2;
+    if (rows > INT64_MAX / cols) return 2;              // n = rows * cols must not overflow
     const int64_t n = rows * cols, groups = n / 16;
-    if (cols % 16 || n <= 0) return 2;
+    if (n > INT64_MAX / 2) return 2;                    // byte counts n * 2 must not overflow
+    const int64_t blocks = (groups + 127) / 128;
+    if (blocks > 2147483647LL) return 2;                // grid x dimension limit
     if (n > cap) {
         // Cleanup before realloc, in a C-ABI entry point that reports by return code (no throwing
         // checked-launch helper here): a failed free only leaks the old buffer, and the checked
-        // mallocs below report the failure that matters.
+        // mallocs below report the failure that matters. Pointers and cap are reset first, so a
+        // failed malloc never leaves a freed pointer or a stale cap for the next call.
         if (cudaFree(d_w) != cudaSuccess || cudaFree(d_codes) != cudaSuccess || cudaFree(d_scales) != cudaSuccess) {
             // leak only; see above
         }
-        if (cudaMalloc(&d_w, n * 2) || cudaMalloc(&d_codes, n / 2) || cudaMalloc(&d_scales, groups)) return 3;
+        d_w = nullptr; d_codes = nullptr; d_scales = nullptr; cap = 0;
+        if (cudaMalloc(&d_w, n * 2) || cudaMalloc(&d_codes, n / 2) || cudaMalloc(&d_scales, groups)) {
+            if (d_w) cudaFree(d_w);
+            if (d_codes) cudaFree(d_codes);
+            if (d_scales) cudaFree(d_scales);
+            d_w = nullptr; d_codes = nullptr; d_scales = nullptr; cap = 0;
+            return 3;
+        }
         cap = n;
     }
     if (cudaMemcpy(d_w, w, n * 2, cudaMemcpyHostToDevice)) return 4;
-    fp4q_kernel<<<(unsigned) ((groups + 127) / 128), 128>>>(d_w, groups, gs, d_codes, d_scales);
+    fp4q_kernel<<<(unsigned) blocks, 128>>>(d_w, groups, gs, d_codes, d_scales);
     if (cudaGetLastError()) return 5;
     if (cudaMemcpy(codes, d_codes, n / 2, cudaMemcpyDeviceToHost) || cudaMemcpy(scales, d_scales, groups, cudaMemcpyDeviceToHost)) return 6;
     return 0;

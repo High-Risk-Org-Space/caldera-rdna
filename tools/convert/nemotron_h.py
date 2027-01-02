@@ -123,6 +123,8 @@ def _load_hf_tensors(ckpt_dir: pathlib.Path):
             if k == "__metadata__":
                 continue
             a, b = v["data_offsets"]
+            if k in index:
+                raise S.ConvertError(f"duplicate tensor {k} across shards")
             index[k] = (p, base + a, v["dtype"], list(v["shape"]), b - a)
     return index
 
@@ -137,17 +139,21 @@ def convert_checkpoint(ckpt_dir: pathlib.Path, out_path: pathlib.Path, name: str
     kv = build_kv_from_hf(cfg, name=name)
     index = _load_hf_tensors(ckpt_dir)
 
+    S.refuse_unmapped([n for n in index if map_hf_tensor_name(n) is None
+                       and not n.endswith("rotary_emb.inv_freq")], what="nemotron-h checkpoint")
     gw = GGUFWriter()
     for k, v in kv.items():
         gw.add_kv(k, v)
 
     tensors_meta = {}
-    stream = Stream(out_path)
+    payloads = []                       # (gname, payload) in pack order; written staged below
     gguf_offset = 0
     for hf_name, (p, off, dt, shape, nbytes) in index.items():
         gname = map_hf_tensor_name(hf_name)
         if gname is None:
             continue
+        if gname in tensors_meta:
+            raise S.ConvertError(f"two checkpoint tensors map to {gname}")
         raw = np.fromfile(p, dtype=np.uint8, count=nbytes, offset=off)
         if dt == "F32":
             tid, payload = TYPE_ID["F32"], raw.tobytes()
@@ -158,8 +164,7 @@ def convert_checkpoint(ckpt_dir: pathlib.Path, out_path: pathlib.Path, name: str
             else:
                 tid, payload = TYPE_ID["BF16"], raw.tobytes()
         elif dt == "F16":
-            arr = raw.view("<f2").astype(np.float32)
-            tid, payload = TYPE_ID["F32"], arr.astype("<f4").tobytes()
+            tid, payload = TYPE_ID["F16"], raw.tobytes()   # keep F16; do not silently widen
         elif dt == "F8_E4M3":
             tid, payload = TYPE_ID["F8_E4M3"], raw.tobytes()
         else:
@@ -169,12 +174,38 @@ def convert_checkpoint(ckpt_dir: pathlib.Path, out_path: pathlib.Path, name: str
         aligned = (gguf_offset + TENSOR_ALIGN - 1) & ~(TENSOR_ALIGN - 1)
         gguf_offset = aligned
         gw.add_tensor(gname, ne, tid, gguf_offset)
-        tensors_meta[gname] = {"type": tid, "shape": ne, "offset": gguf_offset, "bytes": len(payload)}
+        tname = next(k for k, v in TYPE_ID.items() if v == tid)
+        tensors_meta[gname] = {"type": tname, "type_id": tid, "shape": ne,
+                               "offset": gguf_offset, "bytes": len(payload)}
         gguf_offset += len(payload)
-        stream.write_tensor_bytes(gname, payload)
+        payloads.append(payload)
 
+    for need in ("token_embd.weight", "output_norm.weight"):
+        if need not in tensors_meta:
+            raise S.ConvertError(f"checkpoint is missing {need}")
+    n_layers = int(cfg["num_hidden_layers"])
+    have_layers = {int(n.split(".")[1]) for n in tensors_meta if n.startswith("blk.")}
+    if have_layers != set(range(n_layers)):
+        raise S.ConvertError(f"checkpoint layers {sorted(have_layers)} do not cover 0..{n_layers - 1}")
     meta = {"arch": ARCH, "gguf_kv": kv, "tensors": tensors_meta}
-    stream.finish(meta, gw.build_header())
+    partial, w = S.stage_pack(out_path)
+    ok = False
+    try:
+        w.add_bytes("gguf_header", gw.build_header())
+        offs = w.add_parts("gguf", payloads, TENSOR_ALIGN)
+        for (gname, entry), off in zip(tensors_meta.items(), offs):
+            entry["offset"] = off
+        w.add_bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        w.close()
+        S.publish_pack(partial, out_path, force)
+        ok = True
+    finally:
+        if not ok:
+            try:
+                w.f.close()
+            except OSError:
+                pass
+            partial.unlink(missing_ok=True)
 
 
 def convert_gguf(gguf_path: pathlib.Path, out_path: pathlib.Path, name: str | None = None, force: bool = False):
