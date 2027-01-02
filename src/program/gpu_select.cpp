@@ -373,13 +373,22 @@ std::string check_gpu_modes(const GpuChoice& c, const std::string& model, const 
 }
 
 std::vector<GpuCard> visible_gpus(bool& known) {
+    // Snapshot the visible-devices list before touching the runtime: its
+    // init consumes the variable on some stacks (GPU-less HIP CI: a set
+    // HIP_VISIBLE_DEVICES read back as unset after hipGetDeviceCount), and
+    // the list the user set is the one that must be honoured either way.
+#if defined(BASALT_BACKEND_HIP)
+    const char* raw = std::getenv("HIP_VISIBLE_DEVICES");
+    if (raw == nullptr) raw = std::getenv("ROCR_VISIBLE_DEVICES");
+#else
+    const char* raw = std::getenv("CUDA_VISIBLE_DEVICES");
+#endif
+    const std::string env_copy = raw != nullptr ? raw : "";
+    const char* env = raw != nullptr ? env_copy.c_str() : nullptr;
 #if defined(BASALT_BACKEND_HIP)
     const NvmlCards nv = read_hip();
-    const char* env = std::getenv("HIP_VISIBLE_DEVICES");
-    if (env == nullptr) env = std::getenv("ROCR_VISIBLE_DEVICES");
 #else
     const NvmlCards nv = read_nvml();
-    const char* env = std::getenv("CUDA_VISIBLE_DEVICES");
 #endif
     if (env == nullptr) {
         known = nv.ok;
