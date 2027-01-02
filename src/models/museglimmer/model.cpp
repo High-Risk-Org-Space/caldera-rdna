@@ -594,14 +594,14 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     for (const auto& [name, t] : pack.tensors) {
         if (name.starts_with("dflash.") || name.starts_with("v.") || name == "token_embd.weight") continue;   // drafter below; vision & embd in RAM
         if (t.type == kTypeBF16) {   // a norm: its fp32 factors
-            c.weights += core::cuda_malloc_bytes(t.bytes * 2);
+            c.weights = core::sat_add_bytes(c.weights, core::device_malloc_bytes(core::sat_mul_bytes(t.bytes, 2)));
             continue;
         }
         if (name.ends_with(".ffn_up.input_scale")) continue;   // the prompt path reads gate's for both
-        c.weights += core::cuda_malloc_bytes(t.bytes);
+        c.weights = core::sat_add_bytes(c.weights, core::device_malloc_bytes(t.bytes));
     }
     if (req.draft) c.weights += drafter_card_bytes(pack);
-    c.weights += core::cuda_malloc_bytes((uint64_t) rope_lo_floats(g.hd) * 4) + core::cuda_malloc_bytes((uint64_t) rope_hi_floats(g.hd, want) * 4);
+    c.weights = core::sat_add_bytes(c.weights, core::sat_add_bytes(core::device_malloc_bytes(core::sat_mul_bytes((uint64_t) rope_lo_floats(g.hd), 4)), core::device_malloc_bytes(core::sat_mul_bytes((uint64_t) rope_hi_floats(g.hd, want), 4))));
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMuseglimmerReserve.mib, 0);
     const bool drafter = req.draft && g.draft.layers > 0;
@@ -648,7 +648,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 uint64_t drafter_card_bytes(const Pack& pack) {
     uint64_t n = 0;
     for (const auto& [name, t] : pack.tensors)
-        if (name.starts_with("dflash.")) n += core::cuda_malloc_bytes(t.type == kTypeBF16 && t.shape.size() != 2 ? t.bytes * 2 : t.bytes);
+        if (name.starts_with("dflash.")) n = core::sat_add_bytes(n, core::device_malloc_bytes(t.type == kTypeBF16 && t.shape.size() != 2 ? core::sat_mul_bytes(t.bytes, 2) : t.bytes));
     return n;
 }
 

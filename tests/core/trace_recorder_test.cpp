@@ -77,6 +77,10 @@ void json_text() {
     CHECK(s.find("\"otherData\":{\"reason\":\"test\",\"window_s\":1.500,\"dropped\":9,\"events\":2}")
           != std::string::npos);
     CHECK(s.find("\"lane 0\"") == std::string::npos);   // only the lanes with events are named
+    // engine-core 41: a reason with quotes/backslash/control characters is
+    // escaped, so the JSON stays parseable whatever a caller passes.
+    const std::string evil = chrome_json(ev, 2, 4242, "a\"b\\c\nd\u0001e", 1.5, 9);
+    CHECK(evil.find("\"reason\":\"a\\\"b\\\\c\\nd\\u0001e\"") != std::string::npos);
     const size_t xr = s.find("\"ph\":\"X\""), xi = s.find("\"ph\":\"i\""), xm = s.rfind("\"ph\":\"M\"");
     CHECK(xr != std::string::npos && xi != std::string::npos && xm != std::string::npos);
     CHECK(xm < xr && xr < xi);   // metadata first, the events by start time (the range before the mark)

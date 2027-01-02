@@ -1,8 +1,8 @@
 // include/basalt/platform/mapped_file.hpp - a read-only view of a file, and the hints that go with one.
 //
 // The engine reads its model, expert and projector files through a view: the pages arrive as they are touched and
-// nothing writes to them. Linux takes the view with mmap; Windows takes a file mapping and maps all of it, because
-// a view may only start at the allocation granularity, and moves the pointer by the requested offset. Either way the
+// nothing writes to them. Linux takes the view with mmap; Windows takes a file mapping and maps the requested window at
+// allocation granularity, moving the pointer by the offset inside it. Either way the
 // bytes at `data()` are `[offset, offset + size())` of the file and the address is stable until the object is reset
 // or destroyed.
 #pragma once
@@ -40,18 +40,24 @@ public:
     uint64_t size() const { return size_; }
     /// The size of the whole file when it was mapped (`size()` is the exposed part of it).
     uint64_t file_size() const { return file_size_; }
+    /// Bytes of address space the view occupies: the exposed range plus at
+    /// most one allocation-granularity/page of alignment before it, never
+    /// the whole file for a section view (engine-core 44).
+    uint64_t region_bytes() const { return region_bytes_; }
     explicit operator bool() const { return data_ != nullptr; }
 
     /// Unmaps; the object is empty afterwards. Safe on an empty one.
     void reset();
 
     /// Asks the OS to start bringing the whole pages covering [off, off + len) of the view into memory. A hint.
-    /// Windows asks nothing here; see `advise_willneed` in memory.hpp for the ranged prefetch it does have.
+    /// Windows asks through PrefetchVirtualMemory (advise_willneed in memory.hpp).
     void prefetch(uint64_t off, uint64_t len) const;
 
     /// Takes the whole pages inside [off, off + len) out of this process, which are re-read from the file when
-    /// touched again. Returns the bytes released: 0 when the OS refused, and always 0 on Windows, whose view has
-    /// no per-range release (its clean pages go back on pressure by themselves).
+    /// touched again. Returns the whole-page bytes released: 0 when the OS
+    /// refused. On Windows the pages leave the working set (standby list,
+    /// counted available) rather than being unmapped as on Linux; the
+    /// returned count is the same whole-page figure either way.
     uint64_t release(uint64_t off, uint64_t len) const;
 
 private:

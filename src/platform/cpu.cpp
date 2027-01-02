@@ -555,7 +555,11 @@ std::vector<std::vector<int>> cpu_l3_groups() {
 }
 
 bool pin_thread_to_cpus(std::thread& th, const std::vector<int>& cpus) {
-    if (cpus.empty()) return false;
+    // CPU_SET outside [0, CPU_SETSIZE) is undefined behaviour
+    // (engine-core 42): refuse the whole set instead.
+    if (!th.joinable() || cpus.empty()) return false;
+    for (int c : cpus)
+        if (c < 0 || c >= CPU_SETSIZE) return false;
     cpu_set_t set;
     CPU_ZERO(&set);
     for (int c : cpus) CPU_SET(c, &set);

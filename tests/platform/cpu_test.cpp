@@ -8,6 +8,9 @@
 #include <thread>
 #include <vector>
 
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #if defined(_WIN32)
 #include "basalt/platform/win.hpp"
 #include <future>
@@ -103,6 +106,16 @@ int main() {
 #endif
 
 #if defined(__linux__)
+    {   // engine-core 42: out-of-range CPUs are refused, never CPU_SET
+        std::thread worker([] {});
+        check(!pin_thread_to_cpus(worker, {-1}), "Linux rejects a negative cpu");
+        check(!pin_thread_to_cpus(worker, {CPU_SETSIZE}), "Linux rejects a cpu at CPU_SETSIZE");
+        check(!pin_thread_to_cpus(worker, {0, -1}), "Linux rejects a set with a bad cpu");
+        check(!pin_thread_to_cpus(worker, {}), "Linux rejects an empty set");
+        worker.join();
+        std::thread done;
+        check(!pin_thread_to_cpus(done, {0}), "Linux rejects a non-joinable thread");
+    }
     if (all.is_hybrid) {
         check(all.p_cores > 0 && all.e_cores > 0, "a hybrid processor has cores of both classes");
         check(all.p_cores + all.e_cores == (int) all.worker_cores.size(), "and the two classes add up to its cores");

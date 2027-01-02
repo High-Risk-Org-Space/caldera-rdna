@@ -53,6 +53,7 @@ inline constexpr const char* kBackendName = "CUDA";
 
 
 #include "basalt/gpu/arch_guard.hpp"
+#include "basalt/gpu/directed_rounding.hpp"
 #include "basalt/gpu/host_alias.hpp"
 
 #if defined(__HIP_DEVICE_COMPILE__)
@@ -77,6 +78,7 @@ inline constexpr const char* kBackendName = "CUDA";
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 namespace basalt::gpu {
 inline constexpr bool kIsHip = true;
@@ -345,9 +347,16 @@ inline cudaError_t cudaStreamCreateWithFlags(cudaStream_t* pStream, unsigned int
     return hipStreamCreateWithFlags(pStream, flags);
 }
 inline cudaError_t cudaStreamCreateWithPriority(cudaStream_t* pStream, unsigned int flags, int priority) {
-    // Avoid high-priority HSA queues (priority < 0) on HIP: on RDNA3 / ROCm 7.1,
-    // creating a high-priority queue alongside normal compute queues leaves GFX
-    // stuck at 100% utilization and max clock while idle.
+    // DIVERGENCE (engine-core 33), deliberate and documented: a request for a
+    // high-priority stream (priority < 0) is downgraded to a normal-priority
+    // stream on HIP. Avoiding high-priority HSA queues: on RDNA3 / ROCm 7.1,
+    // creating one alongside normal compute queues leaves GFX stuck at 100%
+    // utilization and max clock while idle. Scheduling order between the
+    // engine's streams therefore differs from CUDA; correctness must not
+    // depend on stream priority (events/waits order the work), and no
+    // caller may assume a high-priority stream preempts. Re-enable only
+    // with AMD runtime evidence the idle-clock fault is gone
+    // (docs/testing-amd.md).
     if (priority < 0) return hipStreamCreateWithFlags(pStream, flags);
     return hipStreamCreateWithPriority(pStream, flags, priority);
 }
@@ -479,13 +488,110 @@ __host__ __device__ __forceinline__ __half2_raw __nv_cvt_fp8x2_to_halfraw2(__nv_
 }
 
 
+// Cache hints (engine-core 33). __ldcs/__stcs are streaming: nontemporal
+// load/store, evict-first, matching CUDA's .cs. __ldcg/__ldcv must see
+// other blocks'/the host's writes: a volatile load, the freshness mechanism
+// the peer/doorbell code already relies on, instead of a plain load the
+// compiler could cache in a register or L1. Values are the same either way;
+// what changes is that the hint is no longer silently dropped.
+namespace basalt_hip_cache {
+template <typename T>
+__device__ __forceinline__ T nontemporal_load(const T* ptr) {
+    T out;
+    if constexpr (sizeof(T) == 1) {
+        const uint8_t v = __builtin_nontemporal_load(reinterpret_cast<const uint8_t*>(ptr));
+        __builtin_memcpy(&out, &v, 1);
+    } else if constexpr (sizeof(T) == 2) {
+        const uint16_t v = __builtin_nontemporal_load(reinterpret_cast<const uint16_t*>(ptr));
+        __builtin_memcpy(&out, &v, 2);
+    } else if constexpr (sizeof(T) == 4) {
+        const uint32_t v = __builtin_nontemporal_load(reinterpret_cast<const uint32_t*>(ptr));
+        __builtin_memcpy(&out, &v, 4);
+    } else if constexpr (sizeof(T) == 8) {
+        const uint64_t v = __builtin_nontemporal_load(reinterpret_cast<const uint64_t*>(ptr));
+        __builtin_memcpy(&out, &v, 8);
+    } else if constexpr (sizeof(T) == 16) {
+#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
+        using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
+        const v4u32 v = __builtin_nontemporal_load(reinterpret_cast<const v4u32*>(ptr));
+        __builtin_memcpy(&out, &v, 16);
+#else
+        const uint32_t* q = reinterpret_cast<const uint32_t*>(ptr);
+        uint32_t v[4] = {__builtin_nontemporal_load(q), __builtin_nontemporal_load(q + 1),
+                         __builtin_nontemporal_load(q + 2), __builtin_nontemporal_load(q + 3)};
+        __builtin_memcpy(&out, v, 16);
+#endif
+    } else {
+        out = *ptr;
+    }
+    return out;
+}
+template <typename T>
+__device__ __forceinline__ void nontemporal_store(T* ptr, T val) {
+    if constexpr (sizeof(T) == 1) {
+        uint8_t v;
+        __builtin_memcpy(&v, &val, 1);
+        __builtin_nontemporal_store(v, reinterpret_cast<uint8_t*>(ptr));
+    } else if constexpr (sizeof(T) == 2) {
+        uint16_t v;
+        __builtin_memcpy(&v, &val, 2);
+        __builtin_nontemporal_store(v, reinterpret_cast<uint16_t*>(ptr));
+    } else if constexpr (sizeof(T) == 4) {
+        uint32_t v;
+        __builtin_memcpy(&v, &val, 4);
+        __builtin_nontemporal_store(v, reinterpret_cast<uint32_t*>(ptr));
+    } else if constexpr (sizeof(T) == 8) {
+        uint64_t v;
+        __builtin_memcpy(&v, &val, 8);
+        __builtin_nontemporal_store(v, reinterpret_cast<uint64_t*>(ptr));
+    } else if constexpr (sizeof(T) == 16) {
+#if defined(BASALT_HIP_GFX11) || defined(BASALT_HIP_GFX12)
+        using v4u32 = unsigned int __attribute__((ext_vector_type(4)));
+        v4u32 v;
+        __builtin_memcpy(&v, &val, 16);
+        __builtin_nontemporal_store(v, reinterpret_cast<v4u32*>(ptr));
+#else
+        uint32_t v[4];
+        __builtin_memcpy(v, &val, 16);
+        uint32_t* q = reinterpret_cast<uint32_t*>(ptr);
+        for (int i = 0; i < 4; ++i) __builtin_nontemporal_store(v[i], q + i);
+#endif
+    } else {
+        *ptr = val;
+    }
+}
+template <typename T>
+__device__ __forceinline__ T volatile_load(const T* ptr) {
+    T out;
+    if constexpr (sizeof(T) == 1) {
+        const uint8_t v = *reinterpret_cast<const volatile uint8_t*>(ptr);
+        __builtin_memcpy(&out, &v, 1);
+    } else if constexpr (sizeof(T) == 2) {
+        const uint16_t v = *reinterpret_cast<const volatile uint16_t*>(ptr);
+        __builtin_memcpy(&out, &v, 2);
+    } else if constexpr (sizeof(T) == 4) {
+        const uint32_t v = *reinterpret_cast<const volatile uint32_t*>(ptr);
+        __builtin_memcpy(&out, &v, 4);
+    } else if constexpr (sizeof(T) == 8) {
+        const uint64_t v = *reinterpret_cast<const volatile uint64_t*>(ptr);
+        __builtin_memcpy(&out, &v, 8);
+    } else if constexpr (sizeof(T) == 16) {
+        const volatile uint32_t* q = reinterpret_cast<const volatile uint32_t*>(ptr);
+        uint32_t v[4] = {q[0], q[1], q[2], q[3]};
+        __builtin_memcpy(&out, v, 16);
+    } else {
+        out = *ptr;
+    }
+    return out;
+}
+}  // namespace basalt_hip_cache
 template <typename T>
 __device__ __forceinline__ T __ldcs(const T* ptr) {
-    return *ptr;
+    return basalt_hip_cache::nontemporal_load(ptr);
 }
 template <typename T>
 __device__ __forceinline__ T __ldcg(const T* ptr) {
-    return *ptr;
+    return basalt_hip_cache::volatile_load(ptr);
 }
 
 __device__ __forceinline__ int __vsubss4(int a, int b) {
@@ -536,17 +642,22 @@ __device__ __forceinline__ unsigned int __vsub4(unsigned int a, unsigned int b) 
 // ROCm HIP's *_sync warp primitives require a 64-bit mask (uint64_t), whereas CUDA code passes 32-bit 0xFFFFFFFFu.
 // Promote any integer mask to uint64_t so all Wave32 kernels work unchanged.
 namespace basalt_hip_warp {
+// CUDA widths are powers of two up to the warp size; anything else is
+// undefined there, so clamp to the full wave rather than forward it.
+__device__ __forceinline__ int valid_width(int width) {
+    return (width == 1 || width == 2 || width == 4 || width == 8 || width == 16 || width == 32) ? width : 32;
+}
 template <typename T>
 __device__ __forceinline__ T shfl_sync(uint64_t mask, T var, int srcLane, int width = 32) {
-    return ::__shfl_sync(mask, var, srcLane, width);
+    return ::__shfl_sync(mask, var, srcLane, valid_width(width));
 }
 template <typename T>
 __device__ __forceinline__ T shfl_down_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
-    return ::__shfl_down_sync(mask, var, delta, width);
+    return ::__shfl_down_sync(mask, var, delta, valid_width(width));
 }
 template <typename T>
 __device__ __forceinline__ T shfl_up_sync(uint64_t mask, T var, unsigned int delta, int width = 32) {
-    return ::__shfl_up_sync(mask, var, delta, width);
+    return ::__shfl_up_sync(mask, var, delta, valid_width(width));
 }
 #if defined(__HIP_DEVICE_COMPILE__) && (defined(__GFX10__) || defined(__GFX11__) || defined(__GFX12__))
 __device__ __forceinline__ uint32_t dpp_xor32(uint32_t bits, int laneMask) {
@@ -577,7 +688,7 @@ __device__ __forceinline__ T shfl_xor_sync(uint64_t mask, T var, int laneMask, i
         }
     }
 #endif
-    return ::__shfl_xor_sync(mask, var, laneMask, width);
+    return ::__shfl_xor_sync(mask, var, laneMask, valid_width(width));
 }
 __device__ __forceinline__ uint64_t ballot_sync(uint64_t mask, int predicate) {
     return ::__ballot_sync(mask, predicate);
@@ -592,57 +703,54 @@ template <typename T>
 __device__ __forceinline__ uint64_t match_any_sync(uint64_t mask, T value) {
     return ::__match_any_sync(mask, value);
 }
+// Mask-correct reductions (engine-core 34): the xor tree is only the
+// full-mask case. A partial mask must reduce over exactly the mask lanes;
+// non-participating lanes may be diverged with stale registers, so the
+// partial path reads each mask lane's value directly instead of folding
+// identities through lanes that never execute the fold.
+template <typename T, typename Combine>
+__device__ __forceinline__ T reduce_sync(uint64_t mask, T value, T identity, Combine combine) {
+    if ((mask & 0xFFFFFFFFull) == 0xFFFFFFFFull) {
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1) value = combine(value, shfl_xor_sync(mask, value, off, 32));
+        return value;
+    }
+    T acc = identity;
+#pragma unroll
+    for (int lane = 0; lane < 32; ++lane)
+        if (mask & (1ull << lane)) acc = combine(acc, shfl_sync(0xFFFFFFFFull, value, lane, 32));
+    return acc;
+}
 template <typename T>
 __device__ __forceinline__ T reduce_add_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        value += shfl_xor_sync(mask, value, off, 32);
-    }
-    return value;
+    return reduce_sync(mask, value, T(0), [](T a, T b) { return a + b; });
 }
 template <typename T>
 __device__ __forceinline__ T reduce_max_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        const T other = shfl_xor_sync(mask, value, off, 32);
-        value = other > value ? other : value;
-    }
-    return value;
+    return reduce_sync(mask, value, std::numeric_limits<T>::lowest(), [](T a, T b) { return b > a ? b : a; });
 }
 template <typename T>
 __device__ __forceinline__ T reduce_min_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        const T other = shfl_xor_sync(mask, value, off, 32);
-        value = other < value ? other : value;
-    }
-    return value;
+    return reduce_sync(mask, value, std::numeric_limits<T>::max(), [](T a, T b) { return b < a ? b : a; });
 }
 template <typename T>
 __device__ __forceinline__ T reduce_and_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        value &= shfl_xor_sync(mask, value, off, 32);
-    }
-    return value;
+    return reduce_sync(mask, value, static_cast<T>(~T(0)), [](T a, T b) { return a & b; });
 }
 template <typename T>
 __device__ __forceinline__ T reduce_or_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        value |= shfl_xor_sync(mask, value, off, 32);
-    }
-    return value;
+    return reduce_sync(mask, value, T(0), [](T a, T b) { return a | b; });
 }
 template <typename T>
 __device__ __forceinline__ T reduce_xor_sync(uint64_t mask, T value) {
-#pragma unroll
-    for (int off = 16; off > 0; off >>= 1) {
-        value ^= shfl_xor_sync(mask, value, off, 32);
-    }
-    return value;
+    return reduce_sync(mask, value, T(0), [](T a, T b) { return a ^ b; });
 }
 __device__ __forceinline__ void syncwarp(uint64_t = 0xFFFFFFFFull) {
+    // Stronger than CUDA's partial-mask sync: a whole-wave barrier. On
+    // AMD the barrier is executed by the active lanes only, so a diverged
+    // subset does not wait for lanes in another branch; what it does not
+    // give is CUDA's guarantee that only the mask lanes reconverge, so
+    // callers must not use it to order work against lanes outside the mask.
     __builtin_amdgcn_wave_barrier();
 }
 // ROCm's __byte_perm lowers a runtime selector to a local byte[8] array promoted to 16 KiB LDS
@@ -849,23 +957,31 @@ __device__ __forceinline__ __half2 __hmin2(__half2 a, __half2 b) {
     return __halves2half2(__hmin(__low2half(a), __low2half(b)), __hmin(__high2half(a), __high2half(b)));
 }
 __device__ __forceinline__ void __nanosleep(unsigned int ns) {
-    (void) ns;
-    __builtin_amdgcn_s_sleep(1);
+    // s_sleep(1) sleeps roughly 64 cycles; scale the count with the
+    // request (capped, so a crafted huge ns cannot park a wave) instead
+    // of ignoring it. Spin-wait correctness must not depend on the exact
+    // duration; this only sets how hard the poll hammers the flag.
+    unsigned int steps = ns / 64;
+    if (steps == 0) steps = 1;
+    if (steps > 1024) steps = 1024;
+    for (unsigned int i = 0; i < steps; ++i) __builtin_amdgcn_s_sleep(1);
 }
 template <typename T>
 __device__ __forceinline__ T __ldcv(const T* ptr) {
-    return *ptr;
+    return basalt_hip_cache::volatile_load(ptr);
 }
 template <typename T>
 __device__ __forceinline__ void __stcs(T* ptr, T val) {
-    *ptr = val;
+    basalt_hip_cache::nontemporal_store(ptr, val);
 }
-__device__ __forceinline__ float __fmaf_ru(float a, float b, float c) { return __fmaf_rn(a, b, c); }
-__device__ __forceinline__ float __fsub_rd(float a, float b) { return __fsub_rn(a, b); }
-__device__ __forceinline__ float __fadd_ru(float a, float b) { return __fadd_rn(a, b); }
-__device__ __forceinline__ double __dmul_ru(double a, double b) { return __dmul_rn(a, b); }
-__device__ __forceinline__ double __dadd_ru(double a, double b) { return __dadd_rn(a, b); }
-__device__ __forceinline__ double __dsqrt_ru(double a) { return __dsqrt_rn(a); }
+// Directed rounding is real now (directed_rounding.hpp), not nearest:
+// the qsa_select interval bounds are only bounds if these round outward.
+__device__ __forceinline__ float __fmaf_ru(float a, float b, float c) { return basalt::gpu::directed::fmaf_ru(a, b, c); }
+__device__ __forceinline__ float __fsub_rd(float a, float b) { return basalt::gpu::directed::fsub_rd(a, b); }
+__device__ __forceinline__ float __fadd_ru(float a, float b) { return basalt::gpu::directed::fadd_ru(a, b); }
+__device__ __forceinline__ double __dmul_ru(double a, double b) { return basalt::gpu::directed::dmul_ru(a, b); }
+__device__ __forceinline__ double __dadd_ru(double a, double b) { return basalt::gpu::directed::dadd_ru(a, b); }
+__device__ __forceinline__ double __dsqrt_ru(double a) { return basalt::gpu::directed::dsqrt_ru(a); }
 __device__ __forceinline__ int __vadd4(int a, int b) {
     const unsigned int ua = static_cast<unsigned int>(a);
     const unsigned int ub = static_cast<unsigned int>(b);

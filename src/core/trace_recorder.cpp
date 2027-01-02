@@ -5,6 +5,7 @@
 #include "basalt/core/trace_recorder.hpp"
 
 #include "basalt/core/trace.hpp"
+#include "basalt/platform/file.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <random>
 
 namespace basalt::core::trace {
 
@@ -39,6 +41,35 @@ std::string dump_reason(const std::string& name) {
     return name.substr(pos, name.size() - 5 - pos);
 }
 
+/// JSON string escaping for every name/reason chrome_json emits
+/// (engine-core 41): quotes, backslashes and control characters cannot
+/// break out of the string, whatever a future caller passes.
+std::string json_escape(const char* text) {
+    std::string out;
+    if (text == nullptr) return out;
+    for (const unsigned char c : std::string(text)) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    std::snprintf(b, sizeof b, "\\u%04x", c);
+                    out += b;
+                } else {
+                    out += (char) c;
+                }
+        }
+    }
+    return out;
+}
+std::string json_escape(const std::string& text) { return json_escape(text.c_str()); }
+
 }  // namespace
 
 std::string chrome_json(const Event* ev, size_t n, int pid, const char* reason, double window_s, uint64_t dropped) {
@@ -56,12 +87,12 @@ std::string chrome_json(const Event* ev, size_t n, int pid, const char* reason, 
         if (!lane_used[lane]) continue;
         const std::string tname = lane == 0 ? "command" : "lane " + std::to_string(lane);
         out += ",{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":" + pid_s + ",\"tid\":" + std::to_string(lane) +
-               ",\"args\":{\"name\":\"" + tname + "\"}}";
+               ",\"args\":{\"name\":\"" + json_escape(tname) + "\"}}";
     }
     for (const size_t i : order) {   // merged over the lanes by start time
         const Event& e = ev[i];
         out += ",{\"name\":\"";
-        out += site_name((Site) e.site);
+        out += json_escape(site_name((Site) e.site));
         out += e.kind == 1 ? "\",\"ph\":\"i\",\"s\":\"t\",\"pid\":" : "\",\"ph\":\"X\",\"pid\":";
         out += pid_s;
         out += ",\"tid\":";
@@ -82,7 +113,7 @@ std::string chrome_json(const Event* ev, size_t n, int pid, const char* reason, 
     char w[64];   // %.3f of a finite double fits
     std::snprintf(w, sizeof w, "%.3f", window_s);
     out += "],\"otherData\":{\"reason\":\"";
-    out += reason != nullptr ? reason : "";
+    out += json_escape(reason);
     out += "\",\"window_s\":";
     out += w;
     out += ",\"dropped\":";
@@ -284,27 +315,38 @@ void Recorder::write_dump(const std::string& reason, std::string& path, std::str
     const std::string dump_name = std::string("basalt-trace-") + stamp + "-" + std::to_string(pid) + "-" +
                                   std::to_string(++dump_seq_) + "-" + reason + ".json";
     path = dir_ + "/" + dump_name;
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) { err = "cannot open " + tmp + " for writing"; return; }
-        f.write(json.data(), (std::streamsize) json.size());
-        f.close();
-        if (!f) {
-            err = "writing " + tmp + " failed";
-            std::error_code e2;
-            fs::remove(tmp, e2);
-            return;
-        }
+    // The tmp name is random and created exclusively (engine-core 41): a
+    // pre-planted file or symlink at a predictable name is never followed
+    // or truncated. The file is synced before the rename, the directory
+    // after it, so the dump that appears is whole even across a crash.
+    std::string tmp;
+    int fd = -1;
+    std::random_device rng;
+    for (int attempt = 0; attempt < 64 && fd < 0; ++attempt) {
+        char suffix[32];
+        std::snprintf(suffix, sizeof suffix, ".tmp-%08x%08x", rng(), rng());
+        tmp = path + suffix;
+        fd = basalt::platform::open_write_exclusive_utf8(tmp);
     }
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        err = "cannot move the dump into place: " + ec.message();
+    if (fd < 0) { err = "cannot open a temporary file beside " + path + " for writing"; path.clear(); return; }
+    const bool wrote = basalt::platform::pwrite_all(fd, json.data(), json.size(), 0) &&
+                       basalt::platform::sync_fd(fd);
+    basalt::platform::close_fd(fd);
+    if (!wrote) {
+        err = "writing " + tmp + " failed";
         std::error_code e2;
         fs::remove(tmp, e2);
         path.clear();
         return;
     }
+    if (!basalt::platform::rename_replace(tmp, path)) {
+        err = "cannot move the dump into place";
+        std::error_code e2;
+        fs::remove(tmp, e2);
+        path.clear();
+        return;
+    }
+    (void) basalt::platform::sync_dir(dir_);
     std::vector<std::string> names;
     for (fs::directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();

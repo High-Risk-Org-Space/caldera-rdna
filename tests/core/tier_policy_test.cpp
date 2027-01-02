@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <vector>
 
 using namespace basalt::core::policy;
@@ -679,6 +680,54 @@ int main() {
                 CHECK(ram_room(rem_less, ram_res) < (uint64_t) (w + 1) * one_ds);   // minimal carve, never off by one
             }
         }
+    }
+
+    // engine-core 45: negative/overflow inputs to the policy helpers are
+    // clamped or saturate, never wrap into a small/negative plan.
+    {
+        uint16_t uses = 65534;
+        CHECK(count_use(uses, 100000));            // threshold past uint16 range still admits
+        uses = 0;
+        CHECK(count_use(uses, 0) && count_use(uses, -5));
+        CHECK(crosses(UINT64_MAX - 10, 20, 128));  // token + n wraps, the crossing does not
+        CHECK(!crosses(128, 0, 128) && crosses(127, 1, 128));
+        CHECK(!repeat_miss(100, 50, 64));          // a miss from the future
+        CHECK(!repeat_miss(10, 100, -1));          // negative window
+        CHECK(repeat_miss(UINT64_MAX, UINT64_MAX - 1, 64));
+        CHECK(unified_ram_available(1000, INT32_MAX, UINT64_MAX / 2, 0) == 0);
+        CHECK(unified_file_cache_slots(-1, -1, -1, INT32_MAX) == 0);
+        CHECK(unified_carve_homes(0, 100, 1, UINT64_MAX / 2, 0, 0, INT32_MAX, -5) == 100);
+        Homes bad{-5, INT32_MAX, INT32_MAX, 0};
+        CHECK(place_of_rank(bad, -1, -1) == Place::File);
+        CHECK(place_of_rank(bad, 0, 10) == Place::Peer);
+        CHECK(split_layers(10, 0).lo.empty());
+        CHECK(split_layers(-5, 3).lo.size() == 3);
+        PeerBlocks mismatched{{0, 5}, {5}};
+        CHECK(owner_of(mismatched, 7) == -1);
+        CHECK(uniform_peer_slots({}, {}, 0, 384) == 0);
+        int homes = -1;
+        split_by_bytes(std::vector<uint64_t>(200000, 1), {1000}, 0, 384, homes);
+        CHECK(homes == 0);
+        CHECK(local_slot(mismatched, 4, 99, 0) == -1);
+        CHECK(layer_slots(-5, {1, 1}, 0, 10) == std::vector<int64_t>({0, 0}));
+        CHECK(layer_slots(10, {std::numeric_limits<float>::quiet_NaN(), 1}, 0, 100) ==
+              std::vector<int64_t>({0, 20}));
+        CHECK(layer_slots(10, {1, 1}, 50, 10) == std::vector<int64_t>({50, 50}));   // lo > hi clamps
+        const auto huge = layer_slots(INT64_MAX / 4, {1, 1, 1}, 0, INT64_MAX / 4);
+        CHECK(huge.size() == 3 && huge[0] > 0);    // bulk distribution terminates
+        CHECK(bus_count(-5, -5) == 0 && bus_count(INT32_MAX, INT32_MAX) <= INT32_MAX);
+        CHECK(adaptive_peer_bus_count(10, std::numeric_limits<double>::quiet_NaN(), 1.0) == 5);
+        CHECK(adaptive_bus_count(-1, -1, std::numeric_limits<float>::quiet_NaN()) == 0);
+        CHECK(update_bus_share(std::numeric_limits<float>::quiet_NaN(), false) > kBusShareMin);
+        CHECK(peer_groups(-100) == 1);
+        CHECK(pieces(UINT64_MAX) == INT32_MAX && pieces(0) == 0);
+        CHECK(grow_slots(UINT64_MAX, 0, 0, 1, INT64_MIN, 10, -1) >= 0);
+        CHECK(holds_exact(10, 0, INT64_MAX));
+        CHECK(!holds_exact(10, -100, 50));
+        CHECK(pick_victim(nullptr, nullptr, 6, nullptr, 0) == -1);
+        const int32_t idx2[] = {0, 1};
+        const uint64_t stamp2[] = {5, 1};
+        CHECK(pick_victim(idx2, stamp2, 2, nullptr, 3) == 1);
     }
 
     if (g_fail) return 1;

@@ -41,7 +41,7 @@ namespace basalt::core {
 /// The stored-conversation format, written in every file header; a file of another format is dropped.  Change it
 /// whenever the stored bytes of a conversation change: the file layouts, the snapshot layout, the K/V or GDN state
 /// layout, a checkpoint state.
-inline constexpr uint32_t kConversationFormat = 2;
+inline constexpr uint32_t kConversationFormat = 3;
 
 /// One aligned buffer of a read or a write, freed with it; `p` is null when it could not be allocated.
 struct ConversationStoreBuffer {
@@ -185,6 +185,8 @@ private:
     void unlink_unread_locked();             ///< removes the dropped files no read holds open any more
     void release_locked(const std::vector<std::string>& refs);
     void gc_locked(int64_t min_age);         ///< removes unused block and state files at least `min_age` s old
+    struct DirGuard;                         ///< the cross-process directory lock, held over index/GC/publish sections
+    DirGuard dir_guard();
     /// What the budget holds now: every indexed conversation's bytes and every shared file's, other settings' included.
     /// The figure evict_locked() compares against `budget_`, and the one stats() reports.
     uint64_t counted_bytes_locked() const;
@@ -196,6 +198,9 @@ private:
     bool within_queue(uint64_t bytes, uint64_t queue_cap) const;
 
     std::string dir_;
+    std::recursive_mutex dir_mu_;            ///< serializes dir_guard in this process (reentrant per thread)
+    int dir_depth_ = 0;                      ///< dir_guard nesting, under dir_mu_
+    int lock_fd_ = -1;                       ///< the directory lock file, opened on first dir_guard
     mutable std::atomic<bool> full_said_{false};   ///< fits() said the volume is full, once until it has room again
     mutable std::atomic<bool> over_said_{false};   ///< within_budget() said an image is larger than the budget
     mutable std::atomic<bool> queue_said_{false};  ///< within_queue() said an image is larger than the queue's cap
@@ -245,9 +250,16 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
 /// as readers of its buffers (`image` outlives the source).
 ConversationSource conversation_image_source(const SavedConversation& image);
 
-/// The 64-bit hash the store's identity and file checks use (XXH64's rounds).
+/// The 64-bit payload block hash (XXH64's rounds): corruption detection
+/// for stored bytes, not identity. Identity, conversation/part keys and
+/// the header/table hashes are SHA-256 truncated to 64 bits
+/// (engine-core 39), so impersonating a specific conversation or part
+/// needs a SHA-256 collision, not a sampled/XXH one.
 uint64_t conversation_store_hash(const void* data, size_t n, uint64_t seed);
-/// `seed` hashed on with a file's size and samples of its bytes: what names the model file in a store's identity.
+/// `seed` hashed on with a file's size and every byte of it (SHA-256,
+/// truncated): what names the model file in a store's identity. Two files
+/// that differ anywhere get different identities; the cost is reading the
+/// whole file once at startup.
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed);
 
 }  // namespace basalt::core

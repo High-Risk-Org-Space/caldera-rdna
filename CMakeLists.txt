@@ -2890,6 +2890,13 @@ target_link_libraries(engine_core_highs_test PRIVATE tiers session_core platform
 basalt_embed_manifest(engine_core_highs_test)
 basalt_cpu_test(NAME engine_core_highs_test COMMAND engine_core_highs_test)
 set_tests_properties(engine_core_highs_test PROPERTIES TIMEOUT 120)
+# phase-6 lane L06 engine-core mediums (33-45): directed rounding, arch
+# acceptance, allocator model, conversation identity/GC falsifiers
+add_executable(engine_core_mediums_test tests/core/engine_core_mediums_test.cpp)
+target_link_libraries(engine_core_mediums_test PRIVATE tiers platform warnings)
+basalt_embed_manifest(engine_core_mediums_test)
+basalt_cpu_test(NAME engine_core_mediums_test COMMAND engine_core_mediums_test)
+set_tests_properties(engine_core_mediums_test PROPERTIES TIMEOUT 120)
 
 add_executable(loader_test tests/core/loader_test.cpp)
 target_link_libraries(loader_test PRIVATE core ${_gpu_runtime_target})

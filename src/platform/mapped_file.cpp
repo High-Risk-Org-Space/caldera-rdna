@@ -40,22 +40,34 @@ std::optional<MappedFile> MappedFile::open_ro(const std::string& path, std::stri
         CloseHandle(h);
         return fail("cannot map an empty range of");
     }
-    // MapViewOfFile takes only allocation-granularity offsets, so the file is mapped whole and the pointer moved by
-    // the offset. That is address space only: the pages arrive as they are touched. The view keeps the section and
-    // the file alive, so both handles close here.
+    // Map only the requested window (engine-core 44): MapViewOfFile takes
+    // allocation-granularity offsets, so align the offset down to the
+    // granularity and map delta + len, not the whole file. The view keeps
+    // the section and the file alive, so both handles close here.
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uint64_t granule = si.dwAllocationGranularity > 0 ? si.dwAllocationGranularity : 65536;
+    const uint64_t map_off = opt.offset - opt.offset % granule;
+    const uint64_t delta = opt.offset - map_off;
+    if (len > UINT64_MAX - delta || (uint64_t) (size_t) (len + delta) != len + delta) {
+        CloseHandle(h);
+        return fail("cannot map an oversized range of");
+    }
+    const uint64_t map_len = len + delta;
     HANDLE mapping = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (mapping == nullptr) {
         CloseHandle(h);
         return fail("cannot map");
     }
-    uint8_t* raw = (uint8_t*) MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    uint8_t* raw = (uint8_t*) MapViewOfFile(mapping, FILE_MAP_READ, (DWORD) (map_off >> 32),
+                                            (DWORD) (map_off & 0xFFFFFFFFull), (SIZE_T) map_len);
     CloseHandle(mapping);
     CloseHandle(h);
     if (raw == nullptr) return fail("cannot map");
     MappedFile m;
     m.region_ = raw;
-    m.region_bytes_ = fsize;
-    m.data_ = raw + opt.offset;
+    m.region_bytes_ = map_len;
+    m.data_ = raw + delta;
     m.size_ = len;
     m.file_size_ = fsize;
     return m;
@@ -68,9 +80,29 @@ void MappedFile::reset() {
     region_ = nullptr;
 }
 
-void MappedFile::prefetch(uint64_t, uint64_t) const {}   // no per-range read-ahead here; see platform::advise_willneed
+void MappedFile::prefetch(uint64_t off, uint64_t len) const {
+    if (data_ == nullptr || len == 0 || off >= size_) return;
+    const uint64_t clamped = len > size_ - off ? size_ - off : len;
+    advise_willneed(data_ + off, clamped);
+}
 
-uint64_t MappedFile::release(uint64_t, uint64_t) const { return 0; }   // nothing is dropped, so nothing is reported
+uint64_t MappedFile::release(uint64_t off, uint64_t len) const {
+    if (data_ == nullptr || region_ == nullptr || len == 0 || off >= size_) return 0;
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const uint64_t page = si.dwPageSize > 0 ? si.dwPageSize : 4096;
+    const uint64_t clamped = len > size_ - off ? size_ - off : len;
+    const uint64_t delta = (uint64_t) (data_ - (const uint8_t*) region_);
+    const uint64_t r_lo = delta + off;
+    const uint64_t r_hi = r_lo + clamped;
+    const uint64_t rem = r_lo % page;
+    const uint64_t start = rem == 0 ? r_lo : r_lo + (page - rem);
+    const uint64_t end = r_hi - r_hi % page;
+    if (end <= start) return 0;
+    // Whole pages inside the range leave the working set; report exactly
+    // those bytes, as the Linux path reports its MADV_DONTNEED span.
+    return drop_mapped_view(region_, region_bytes_, start, end - start) ? end - start : 0;
+}
 
 LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress) {
     // Locked pages count against the process working-set minimum, which lock_resident raises first. A view of a file

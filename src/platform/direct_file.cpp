@@ -111,6 +111,7 @@ struct DirectFile::Impl {
     std::deque<Completion> immediate;
     std::deque<Pending> queue;
     size_t inflight = 0;
+    bool quarantined = false;   // drain failed with IO outstanding: handles/Reqs are leaked, never reused
     std::condition_variable cv;
     bool stop = false;
     std::vector<std::thread> pool;
@@ -144,27 +145,31 @@ struct DirectFile::Impl {
                 free_reqs.push_back(r);
                 --inflight;
                 immediate.push_back(Completion{p.tag, 0, e == ERROR_HANDLE_EOF, e == ERROR_HANDLE_EOF ? 0u : (uint32_t) e});
-                PostQueuedCompletionStatus(port, 0, NUDGE_KEY, nullptr);
+                if (port != nullptr) PostQueuedCompletionStatus(port, 0, NUDGE_KEY, nullptr);
                 return;
             }
         }
     }
 
-    void drain() {
+    // True when no IO is outstanding. False (engine-core 43) when the
+    // completion port cannot prove it: the caller must quarantine the
+    // Req objects and handles, because the OS may still write through
+    // their OVERLAPPED structures and the callers' buffers.
+    bool drain() {
         if (file != INVALID_HANDLE_VALUE) CancelIoEx(file, nullptr);
-        if (port == nullptr) return;
         for (;;) {
             {
                 std::lock_guard<std::mutex> lk(mu);
-                if (inflight == 0) return;
+                if (inflight == 0) return true;
             }
+            if (port == nullptr) return false;
             DWORD bytes = 0;
             ULONG_PTR key = 0;
             OVERLAPPED* ov = nullptr;
             const BOOL ok = GetQueuedCompletionStatus(port, &bytes, &key, &ov, INFINITE);
             if (ov == nullptr) {
-                if (!ok) return;
-                continue;
+                if (!ok) return false;   // port broken with IO outstanding
+                continue;                // wake/nudge packet
             }
             std::lock_guard<std::mutex> lk(mu);
             free_reqs.push_back((Req*) ov);
@@ -200,6 +205,12 @@ struct DirectFile::Impl {
 DirectFile::DirectFile() : impl_(new Impl) {}
 DirectFile::~DirectFile() {
     close();
+    if (impl_->quarantined) {
+        // IO may still reference the Req objects: leak them and the impl
+        // rather than free memory the OS can write through.
+        basalt::log::error("basalt platform", "DirectFile: quarantined with IO outstanding; leaking its state");
+        return;
+    }
     for (Req* r : impl_->all_reqs) delete r;
     delete impl_;
 }
@@ -309,7 +320,13 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
 
 void DirectFile::close() {
     impl_->stop_pool();
-    impl_->drain();
+    if (!impl_->drain()) {
+        impl_->quarantined = true;
+        basalt::log::error("basalt platform",
+                           "DirectFile: close could not drain overlapped IO; quarantining handles and requests");
+        return;   // handles stay open, inflight stays counted; a later close retries the drain
+    }
+    impl_->quarantined = false;
     if (impl_->port != nullptr) CloseHandle(impl_->port);
     if (impl_->file != INVALID_HANDLE_VALUE) CloseHandle(impl_->file);
     impl_->port = nullptr;
@@ -323,7 +340,7 @@ void DirectFile::close() {
     impl_->inflight = 0;
 }
 
-bool DirectFile::is_open() const { return impl_->file != INVALID_HANDLE_VALUE; }
+bool DirectFile::is_open() const { return impl_->file != INVALID_HANDLE_VALUE && !impl_->quarantined; }
 bool DirectFile::bypasses_cache() const { return is_open() && impl_->no_buffering; }
 uint64_t DirectFile::size() const { return impl_->size.load(std::memory_order_acquire); }
 
@@ -468,7 +485,7 @@ bool DirectFile::truncate(uint64_t bytes, std::string& err) {
 }
 
 int DirectFile::wait(Completion* out, int max, int timeout_ms) {
-    if (max <= 0) return 0;
+    if (max <= 0 || out == nullptr) return 0;
     using clock = std::chrono::steady_clock;
     const bool timed = timeout_ms >= 0;
     const auto deadline = clock::now() + std::chrono::milliseconds(timed ? timeout_ms : 0);
@@ -481,7 +498,7 @@ int DirectFile::wait(Completion* out, int max, int timeout_ms) {
                 impl_->immediate.pop_front();
             }
         }
-        if (n > 0 || !is_open()) return n;
+        if (n > 0 || !is_open() || impl_->port == nullptr) return n;
         DWORD t = INFINITE;
         if (timed) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - clock::now()).count();

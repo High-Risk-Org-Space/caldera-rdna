@@ -77,9 +77,14 @@ bool device_summary(int ordinal, std::string& name, std::string& detail) {
         cudaGetLastError();
         return false;
     }
-    char buf[160];
+    char buf[192];
+#if defined(BASALT_BACKEND_HIP)
+    std::snprintf(buf, sizeof(buf), "%s, compute capability %d.%d, %.1f GiB", p.gcnArchName, p.major, p.minor,
+                  (double) p.totalGlobalMem / (1024.0 * 1024 * 1024));
+#else
     std::snprintf(buf, sizeof(buf), "compute capability %d.%d, %.1f GiB", p.major, p.minor,
                   (double) p.totalGlobalMem / (1024.0 * 1024 * 1024));
+#endif
     name = p.name;
     detail = buf;
     return true;
@@ -275,7 +280,7 @@ DeviceInfo device_info(int ordinal) {
     int count = 0;
     check(cudaGetDeviceCount(&count), "cudaGetDeviceCount");
     if (count == 0) {
-        throw CudaError("no CUDA device is present; this build needs an NVIDIA GPU of compute capability " + cuda_cc_dotted(), -1);
+        throw CudaError("no GPU device is present; this build needs " + cuda_cc_dotted(), -1);
     }
     if (ordinal < 0 || ordinal >= count) {
         throw CudaError("device ordinal " + std::to_string(ordinal) + " is out of range (have " +
@@ -291,6 +296,9 @@ DeviceInfo device_info(int ordinal) {
     d.name = p.name;
     d.cc_major = p.major;
     d.cc_minor = p.minor;
+#if defined(BASALT_BACKEND_HIP)
+    d.arch = p.gcnArchName;
+#endif
     d.multi_processor_count = p.multiProcessorCount;
 
     size_t free_b = 0, total_b = 0;
@@ -311,10 +319,17 @@ DeviceInfo device_info(int ordinal) {
                             "; this build's kernels assume wave32 (RDNA/CUDA) and refuse wave64 devices",
                         -1);
     }
-    if (!cuda_cc_is_ours(d.cc_major, d.cc_minor)) {
-        throw CudaError("device " + d.name + " reports compute capability " + std::to_string(d.cc_major) + "." +
-                            std::to_string(d.cc_minor) + "; this build needs an NVIDIA GPU of compute capability " +
-                            cuda_cc_dotted(),
+    // Exact-arch acceptance on HIP (engine-core 37): gfx1200 is refused by
+    // a gfx1201-only build here, with both names in the message, instead
+    // of failing at the first kernel launch.
+    const bool compiled_for = d.arch.empty() ? cuda_cc_is_ours(d.cc_major, d.cc_minor)
+                                             : cuda_cc_is_ours_arch(d.arch.c_str());
+    if (!compiled_for) {
+        throw CudaError("device " + d.name + " reports " +
+                            (d.arch.empty() ? "compute capability " + std::to_string(d.cc_major) + "." +
+                                                  std::to_string(d.cc_minor)
+                                            : "arch " + d.arch) +
+                            "; this build was compiled for " + cuda_cc_dotted(),
                         -1);
     }
     return d;

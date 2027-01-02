@@ -18,6 +18,7 @@
 // turn ends; the checkpoints a stride inside a long prompt and older turn ends are not written.
 #include "basalt/core/conversation_store.hpp"
 
+#include "basalt/core/sha256.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/system.hpp"
@@ -128,12 +129,28 @@ struct ReadFd {
     ReadFd& operator=(const ReadFd&) = delete;
 };
 
+// SHA-256 truncated to 64 bits, domain-separated by seed and length: the
+// identity/key hash (engine-core 39). Payload block hashes stay XXH64
+// (conversation_store_hash): they detect corruption of bytes whose key is
+// already established by this hash over their shapes and block hashes.
+uint64_t strong_hash(const void* data, size_t n, uint64_t seed) {
+    Sha256 h;
+    h.update_text("basalt conversation store v3");
+    h.update_u64(seed);
+    h.update_u64((uint64_t) n);
+    if (n > 0) h.update(data, n);
+    const auto digest = h.finish();
+    uint64_t out = 0;
+    for (int i = 0; i < 8; ++i) out |= (uint64_t) digest[(size_t) i] << (8 * i);
+    return out;
+}
+
 uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, bool cvec) {
-    uint64_t h = conversation_store_hash(ids, n * sizeof(int32_t), cvec ? 1 : 2);
+    uint64_t h = strong_hash(ids, n * sizeof(int32_t), cvec ? 1 : 2);
     for (const auto& k : imgs) {
         if (k.start >= (int64_t) n) continue;
-        h = conversation_store_hash(&k.start, sizeof k.start, h);
-        h = conversation_store_hash(&k.hash, sizeof k.hash, h);
+        h = strong_hash(&k.start, sizeof k.start, h);
+        h = strong_hash(&k.hash, sizeof k.hash, h);
     }
     return h;
 }
@@ -166,10 +183,10 @@ uint64_t content_key(const std::vector<Section>& table, const std::vector<uint64
     uint64_t h = 17;
     for (const Section& s : table) {
         const uint64_t shape[3] = {s.kind, s.index, s.bytes};
-        h = conversation_store_hash(shape, sizeof shape, h);
+        h = strong_hash(shape, sizeof shape, h);
     }
-    h = conversation_store_hash(hashes.data(), hashes.size() * 8, h);
-    return conversation_store_hash(&h, sizeof h, prefix_key);
+    h = strong_hash(hashes.data(), hashes.size() * 8, h);
+    return strong_hash(&h, sizeof h, prefix_key);
 }
 
 // one section to write and where its bytes come from: bytes [base, base + s.bytes) of `from`
@@ -361,10 +378,10 @@ bool write_container(const std::string& tmp, Header h, Srcs& srcs, std::vector<u
         }
     }
     const std::vector<Section> table = table_of(srcs);
-    h.table_hash = conversation_store_hash(table.data(), h.table_bytes, 11);
-    h.hashes_hash = conversation_store_hash(hashes.data(), h.hash_count * 8, 13);
+    h.table_hash = strong_hash(table.data(), h.table_bytes, 11);
+    h.hashes_hash = strong_hash(hashes.data(), h.hash_count * 8, 13);
     h.header_hash = 0;
-    h.header_hash = conversation_store_hash(&h, sizeof h, 7);
+    h.header_hash = strong_hash(&h, sizeof h, 7);
     if (ok) {
         Aligned meta(payload_at);
         ok = meta.p != nullptr;
@@ -422,6 +439,7 @@ struct ConversationStore::Entry {
     uint64_t id = 0;                          ///< monotonic entry identity (stable across vector erasures)
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
+    int64_t mtime = 0;                        ///< file write time at index/write (cross-process age grace)
     bool mine = true;                         ///< written under this identity (others count for the budget only)
     bool cvec = true;
     std::vector<int32_t> ids;                 ///< live tokens
@@ -453,7 +471,7 @@ bool read_index(int fd, uint64_t file_bytes, Header& h, std::vector<Section>& ta
     Header z = h;
     z.header_hash = 0;
     if (std::memcmp(h.magic, kMagic, sizeof kMagic) != 0 || h.version != kConversationFormat || h.header_bytes != kAlign ||
-        conversation_store_hash(&z, sizeof z, 7) != h.header_hash) { error = "not a conversation file"; return false; }
+        strong_hash(&z, sizeof z, 7) != h.header_hash) { error = "not a conversation file"; return false; }
     const bool conv = h.file_kind == kConversationFile;
     const uint64_t max_imgs = file_bytes / sizeof(ConversationImageKey);
     const uint64_t max_blocks = file_bytes / 8;
@@ -483,8 +501,8 @@ bool read_index(int fd, uint64_t file_bytes, Header& h, std::vector<Section>& ta
     std::memcpy(table.data(), meta.data(), h.table_bytes);
     hashes.resize(h.hash_count);
     std::memcpy(hashes.data(), meta.data() + (h.hash_offset - kAlign), h.hash_count * 8);
-    if (conversation_store_hash(table.data(), h.table_bytes, 11) != h.table_hash ||
-        conversation_store_hash(hashes.data(), h.hash_count * 8, 13) != h.hashes_hash) {
+    if (strong_hash(table.data(), h.table_bytes, 11) != h.table_hash ||
+        strong_hash(hashes.data(), h.hash_count * 8, 13) != h.hashes_hash) {
         error = "section table hash mismatch";
         return false;
     }
@@ -600,9 +618,17 @@ enum class NameKind { kOther, kConversation, kBlock, kState };
 NameKind name_kind(const std::string& name, const std::string& prefix) {
     if (name.rfind(prefix, 0) != 0) return NameKind::kOther;
     const size_t base = prefix.size();
-    if (name.size() == base + 16 + 4) return NameKind::kConversation;
-    if (name.size() == base + 17 + 4 && name[base] == 'b') return NameKind::kBlock;
-    if (name.size() == base + 17 + 4 && name[base] == 's') return NameKind::kState;
+    auto hex_key = [&](size_t at) {
+        if (at + 16 > name.size()) return false;
+        for (size_t i = at; i < at + 16; ++i) {
+            const char c = name[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    };
+    if (name.size() == base + 16 + 4 && hex_key(base)) return NameKind::kConversation;
+    if (name.size() == base + 17 + 4 && name[base] == 'b' && hex_key(base + 1)) return NameKind::kBlock;
+    if (name.size() == base + 17 + 4 && name[base] == 's' && hex_key(base + 1)) return NameKind::kState;
     return NameKind::kOther;
 }
 
@@ -619,6 +645,44 @@ ConversationStore::~ConversationStore() {
     }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    if (lock_fd_ >= 0) basalt::platform::close_fd(lock_fd_);
+}
+
+// The cross-process directory lock (engine-core 40): index, GC, drop and
+// publish sections run under it, so two processes sharing the directory
+// cannot delete each other's parts mid-publish or index a half-written
+// conversation. Reentrant per thread (recursive_mutex + depth); the flock
+// itself is taken once, on the outermost guard. Lock order is mu_ then
+// this, everywhere both are held.
+struct ConversationStore::DirGuard {
+    ConversationStore* st = nullptr;
+    std::unique_lock<std::recursive_mutex> lk;
+    bool active = false;
+    DirGuard() = default;
+    DirGuard(DirGuard&& o) noexcept : st(o.st), lk(std::move(o.lk)), active(o.active) { o.active = false; }
+    DirGuard(const DirGuard&) = delete;
+    DirGuard& operator=(const DirGuard&) = delete;
+    ~DirGuard() { reset(); }
+    void reset() {
+        if (!active) return;
+        active = false;
+        if (--st->dir_depth_ == 0 && st->lock_fd_ >= 0) basalt::platform::unlock_fd(st->lock_fd_);
+        lk.unlock();
+    }
+};
+
+ConversationStore::DirGuard ConversationStore::dir_guard() {
+    DirGuard g;
+    g.st = this;
+    g.lk = std::unique_lock<std::recursive_mutex>(dir_mu_);
+    g.active = true;
+    if (dir_depth_++ == 0) {
+        if (lock_fd_ < 0) lock_fd_ = basalt::platform::open_write_utf8(dir_ + "/.basalt-store.lock");
+        if (lock_fd_ < 0 || !basalt::platform::lock_fd(lock_fd_))
+            basalt::log::warn("basalt serve",
+                              "conversation cache: cannot lock %s; another process may race its GC", dir_.c_str());
+    }
+    return g;
 }
 
 bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error) {
@@ -630,6 +694,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
     dir_ = dir;
     identity_ = identity;
     budget_ = budget;
+    auto guard = dir_guard();   // indexing/GC/evict against other processes sharing the directory
     std::vector<basalt::platform::DirFile> files;
     if (!basalt::platform::list_files(dir_, files)) {
         error = "conversation store: cannot list " + dir;
@@ -657,6 +722,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         e->id = ++next_id_;
         e->name = f.name;
         e->bytes = f.bytes;
+        e->mtime = f.mtime;
         e->used = ++clock_;
         e->mine = nk == NameKind::kConversation;
         if (e->mine) {
@@ -664,7 +730,8 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
             ReadFd rf(path);
             std::vector<uint64_t> hashes;
             bool ok = rf.fd >= 0 && read_index(rf.fd, f.bytes, e->head, e->table, hashes, why) &&
-                      e->head.identity == identity_ && e->head.file_kind == kConversationFile;
+                      e->head.identity == identity_ && e->head.file_kind == kConversationFile &&
+                      f.name == conversation_name(identity_, e->head.key);   // filename/header binding
             if (ok) {
                 const Section* ids = nullptr;
                 const Section* imgs = nullptr;
@@ -711,11 +778,14 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                 ok = ok && key_of(e->ids, e->imgs, e->head.cvec != 0) == e->head.key;
                 for (int64_t c : e->checks) ok = ok && c > 0 && c <= e->head.n_ids;
             }
-            if (!ok) {   // fail closed: a file of this identity that does not check out is removed
+            if (!ok) {   // fail closed: a file of this identity that does not check out is not indexed
                 basalt::log::warn("basalt serve", "conversation cache: %s dropped (%s)", f.name.c_str(),
                                   why.empty() ? "its tokens do not match its key" : why.c_str());
                 rf.close();
-                basalt::platform::remove_file(path);
+                // A young file may be another process's write still being
+                // published (engine-core 40): leave it for a later open
+                // instead of deleting it from under the writer.
+                if (now - f.mtime >= kOrphanAge) basalt::platform::remove_file(path);
                 ++stats_.dropped;
                 continue;
             }
@@ -734,7 +804,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         if (!whole) {
             basalt::log::warn("basalt serve", "conversation cache: %s dropped (a block or state file is missing)",
                               e.name.c_str());
-            basalt::platform::remove_file(dir_ + "/" + e.name);
+            if (now - e.mtime >= kOrphanAge) basalt::platform::remove_file(dir_ + "/" + e.name);
             entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
             ++stats_.dropped;
             continue;
@@ -954,6 +1024,7 @@ private:
         released_ = true;
         for (auto& f : opened_) f.rf->close();
         std::lock_guard<std::mutex> lk(store_.mu_);
+        auto guard = store_.dir_guard();
         for (const auto& f : opened_) {
             auto it = store_.reading_.find(f.name);
             if (it != store_.reading_.end() && --it->second <= 0) store_.reading_.erase(it);
@@ -961,7 +1032,7 @@ private:
         try {   // (run from the destructor as well: a failed allocation leaves the files to a later pass)
             store_.unlink_unread_locked();
             // the block and state files that waited for it too, once no write is queued or in progress
-            if (store_.queue_.empty() && !store_.busy_) store_.gc_locked(0);
+            if (store_.queue_.empty() && !store_.busy_) store_.gc_locked(kOrphanAge);
         } catch (const std::bad_alloc&) {
         }
     }
@@ -1009,6 +1080,7 @@ void ConversationStore::drop_read(const std::string& name, uint64_t entry_id, co
                                   std::string& error) {
     if (!part.empty()) error += " (" + part + ")";
     std::lock_guard<std::mutex> lk(mu_);
+    auto guard = dir_guard();
     if (!part.empty()) {
         basalt::platform::remove_file(dir_ + "/" + part);
         parts_.erase(part);
@@ -1027,7 +1099,7 @@ void ConversationStore::drop_read(const std::string& name, uint64_t entry_id, co
         ++i;
     }
     if (!dropped_self) ++stats_.dropped;
-    gc_locked(0);
+    gc_locked(kOrphanAge);
 }
 
 bool ConversationStore::load(const Match& m, SavedConversation& out, std::string& error,
@@ -1154,6 +1226,7 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         if (!ok) error = why.empty() ? "a file of the read does not check out" : why;
         return ok;
     };
+    auto guard = dir_guard();   // the files opened below are the indexed ones, against other processes' GC
     if (!open_file(name, kConversationFile, head.key)) return fail(error, SIZE_MAX);
     const Header h = opened[0].h;
     if (std::memcmp(&h, &head, sizeof h) != 0) return fail("changed on disk", SIZE_MAX);
@@ -1366,6 +1439,7 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         for (int64_t i = 0; i < h.n_kv; ++i)
             for (int kind = 0; kind < 5; ++kind)
                 dsts[(size_t) i][(size_t) kind]->resize_for_overwrite(want_bytes[(size_t) i][(size_t) kind]);
+    guard.reset();   // descriptors held from here: unlink by another process cannot take the bytes
     uint64_t read = 0;
     size_t bad = SIZE_MAX;
     std::vector<Source> sources;
@@ -1463,6 +1537,7 @@ std::unique_ptr<ConversationStore::Entry> ConversationStore::entry_of(const Conv
     e->key = key_of(*c.ids, *c.imgs, c.cvec);
     e->name = conversation_name(identity_, e->key);
     e->bytes = bytes;
+    e->mtime = basalt::platform::file_time_now();
     e->cvec = c.cvec;
     e->ids = *c.ids;
     e->imgs = *c.imgs;
@@ -1547,6 +1622,7 @@ bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
                           (unsigned long long) (queue_cap >> 20));
         return false;
     }
+    auto guard = dir_guard();
     auto job = std::make_shared<Job>();
     job->image = std::move(image);
     auto fresh = entry_of(image_source(job->image), bytes);
@@ -1660,12 +1736,13 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
             } catch (const std::bad_alloc&) {
             }
             std::lock_guard<std::mutex> lk(st.mu_);
+            auto guard = st.dir_guard();
             if (!published) {
                 st.release_locked(job.held);
                 ++st.stats_.dropped;
             }
             try {
-                if (st.queue_.empty()) st.gc_locked(0);
+                if (st.queue_.empty()) st.gc_locked(kOrphanAge);
                 st.unlink_unread_locked();
             } catch (const std::bad_alloc&) {
             }
@@ -1720,6 +1797,7 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
             why = text;
         }
     }
+    auto guard = dir_guard();
     if (ok && !basalt::platform::rename_replace(staged, dir_ + "/" + job.name)) {
         ok = false;
         why = "cannot replace " + job.name;
@@ -1805,7 +1883,7 @@ void ConversationStore::evict_locked() {
     auto total = [&]() { return counted_bytes_locked(); };
     uint64_t have = total();
     if (have > budget_) {   // what nobody uses goes first
-        gc_locked(0);
+        gc_locked(kOrphanAge);
         have = total();
     }
     while (have > budget_) {
@@ -1814,7 +1892,7 @@ void ConversationStore::evict_locked() {
             if (!entries_[i]->job && (victim == SIZE_MAX || entries_[i]->used < entries_[victim]->used)) victim = i;
         if (victim == SIZE_MAX) break;
         drop_locked(victim);
-        gc_locked(0);
+        gc_locked(kOrphanAge);
         ++stats_.evicted;
         have = total();
     }
@@ -1848,6 +1926,7 @@ void ConversationStore::writer() {
         const bool ok = write_now(*job, image_source(job->image), wrote, whole, why, nullptr);
         if (!ok) basalt::log::warn("basalt serve", "conversation cache: %s", why.c_str());
         std::unique_lock<std::mutex> lk(mu_);
+        auto guard = dir_guard();
         writing_bytes_ = 0;
         stats_.written_bytes += wrote;
         Entry* mine = nullptr;
@@ -1887,7 +1966,7 @@ void ConversationStore::writer() {
                 ++stats_.dropped;
             }
         }
-        if (queue_.empty()) gc_locked(0);   // between bursts: the files the writes left behind
+        if (queue_.empty()) gc_locked(kOrphanAge);   // between bursts: the files the writes left behind
         evict_locked();
         unlink_unread_locked();
         lk.unlock();
@@ -2222,19 +2301,29 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
 }
 
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {
-    uint64_t h = seed, size = 0;
+    uint64_t size = 0;
     basalt::platform::file_size(path, size);
-    h = conversation_store_hash(&size, sizeof size, h);
+    Sha256 h;
+    h.update_text("basalt conversation store identity v3");
+    h.update_u64(seed);
+    h.update_u64(size);
     const int fd = basalt::platform::open_fd_utf8(path);
-    std::vector<uint8_t> buf((size_t) 64 << 10);
-    const uint64_t n = std::min<uint64_t>(buf.size(), size);
-    for (int i = 0; i < 16 && fd >= 0 && n > 0; ++i) {
-        const uint64_t off = (size - n) / 15 * (uint64_t) i;
-        if (!basalt::platform::pread_all(fd, buf.data(), n, off)) break;
-        h = conversation_store_hash(buf.data(), (size_t) n, h);
+    if (fd >= 0) {
+        std::vector<uint8_t> buf((size_t) 1 << 20);
+        uint64_t off = 0;
+        while (off < size) {
+            const uint64_t n = std::min<uint64_t>(buf.size(), size - off);
+            if (!basalt::platform::pread_all(fd, buf.data(), n, off)) break;
+            h.update(buf.data(), (size_t) n);
+            off += n;
+        }
+        if (off < size) h.update_u64(off);   // a short read is a different identity, never a sampled one
+        basalt::platform::close_fd(fd);
     }
-    basalt::platform::close_fd(fd);
-    return h;
+    const auto digest = h.finish();
+    uint64_t out = 0;
+    for (int i = 0; i < 8; ++i) out |= (uint64_t) digest[(size_t) i] << (8 * i);
+    return out;
 }
 
 }  // namespace basalt::core

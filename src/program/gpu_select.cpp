@@ -86,6 +86,7 @@ NvmlCards read_hip() {
             c.name = short_name(raw_name);
             c.cc_major = prop.major;
             c.cc_minor = prop.minor;
+            c.arch = prop.gcnArchName;
             c.vram = static_cast<uint64_t>(prop.totalGlobalMem);
             if (prop.memoryClockRate > 0 && prop.memoryBusWidth > 0)
                 c.mem_gbps = static_cast<double>(prop.memoryClockRate) * static_cast<double>(prop.memoryBusWidth) / 4000000.0;
@@ -205,10 +206,24 @@ bool parse_shares(const std::string& text, size_t n, std::vector<double>& out) {
 }
 
 std::string arch_name(const GpuCard& c) {
+    if (!c.arch.empty()) {
+        const size_t colon = c.arch.find(':');
+        return colon == std::string::npos ? c.arch : c.arch.substr(0, colon);
+    }
 #if defined(BASALT_BACKEND_HIP)
-    if (c.cc_major >= 10) return "gfx" + std::to_string(c.cc_major) + std::to_string(c.cc_minor);
+    if (c.cc_major >= 10) return "gfx" + std::to_string(c.cc_major) + std::to_string(c.cc_minor) + "x";
 #endif
     return "sm_" + std::to_string(c.cc_major) + std::to_string(c.cc_minor);
+}
+
+// Exact-arch acceptance where the name is known (engine-core 37): a
+// gfx1200 card is not accepted by a gfx1201-only build just because both
+// report 12.0. Without a name, the compiled-family check is all there is.
+bool card_compiled_for(const GpuCard& c) {
+#if defined(BASALT_BACKEND_HIP)
+    if (!c.arch.empty()) return core::hip_arch_compiled(c.arch.c_str());
+#endif
+    return core::cuda_cc_is_ours(c.cc_major, c.cc_minor);
 }
 
 }  // namespace
@@ -216,13 +231,13 @@ std::string arch_name(const GpuCard& c) {
 // The main GPU runs the model's decode kernels (NVFP4 tensor cores, Blackwell instructions) — this build's compute capability only.
 // A peer GPU runs only the expert tier's standard CUDA kernels (Q8_1/Q2_0 rows, shared-memory rings,
 // doorbells), which a build with -DPEER_ADA=ON also compiles for sm_89 (Ada).
-bool gpu_main_supported(const GpuCard& c) { return c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor); }
+bool gpu_main_supported(const GpuCard& c) { return (c.cc_major == 0 && c.arch.empty()) || card_compiled_for(c); }
 // sm_89 (Ada, -DPEER_ADA=ON) and sm_86 / sm_80 (Ampere, -DPEER_AMPERE=ON) are the older architectures the peer
 // kernels can be compiled for; a peer card of any other pre-Blackwell arch, or one whose option is off,
 // is rejected here
 // rather than failing later with 'no kernel image' at the first peer launch.
 bool gpu_peer_supported(const GpuCard& c) {
-    if (c.cc_major == 0 || core::cuda_cc_is_ours(c.cc_major, c.cc_minor)) return true;
+    if ((c.cc_major == 0 && c.arch.empty()) || card_compiled_for(c)) return true;
 #if defined(BASALT_PEER_ADA)
     if (c.cc_major == 8 && c.cc_minor == 9) return true;
 #endif
@@ -349,8 +364,9 @@ std::string check_gpu_modes(const GpuChoice& c, const std::string& model, const 
     // those builds compile for it
     for (size_t i = 1; c.mode == GpuMode::Peer && !m.peer_ada && i < c.cards.size(); ++i) {
         const int k = c.cards[i];
-        if (k >= 0 && (size_t) k < visible.size() && visible[(size_t) k].cc_major != 0 &&
-            !core::cuda_cc_is_ours(visible[(size_t) k].cc_major, visible[(size_t) k].cc_minor))
+        if (k >= 0 && (size_t) k < visible.size() &&
+            (visible[(size_t) k].cc_major != 0 || !visible[(size_t) k].arch.empty()) &&
+            !card_compiled_for(visible[(size_t) k]))
             return "gpu-mode peer: " + gpu_label(visible, k) + " is " + arch_name(visible[(size_t) k]) + "; " + model + " runs peer on " + core::cuda_cc_name() + " cards";
     }
     return {};

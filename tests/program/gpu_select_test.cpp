@@ -61,6 +61,22 @@ static std::string cards(const GpuChoice& c) {
 }
 
 int main() {
+#if defined(BASALT_BACKEND_HIP)
+    // engine-core 37: exact gfx arch acceptance. The CI build compiles
+    // gfx1200 only, so a gfx1201 card (same 12.0) is refused as main.
+    {
+        GpuCard c = card(0, "RX 9070 XT", 12, 0, 640, 16);
+        c.arch = "gfx1201";
+        CHECK(!gpu_main_supported(c));
+        c.arch = "gfx1200";
+        CHECK(gpu_main_supported(c));
+        c.arch = "gfx1200:xnack-";
+        CHECK(gpu_main_supported(c));
+        c.arch = "gfx1101";
+        CHECK(!gpu_main_supported(c));
+    }
+#endif
+
     // Parsing: a number, a list, all; any other word (the removed "auto" too) gets the one error.
     {
         const char* want = "gpu \"%s\": expected a card number like 0, a list like 0,1 (the first is the main card), or all; see docs/configuration/gpus.md";

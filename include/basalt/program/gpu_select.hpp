@@ -23,6 +23,7 @@ struct GpuCard {
     int smi = -1;                   ///< its nvidia-smi number; -1 when unknown
     std::string name;               ///< "RTX 5090"; empty when unknown
     int cc_major = 0, cc_minor = 0; ///< compute capability; 0 when unknown
+    std::string arch;               ///< exact arch name when known ("gfx1200" on HIP); empty when unknown
     double mem_gbps = 0;            ///< peak memory bandwidth; 0 when unknown
     uint64_t vram = 0;              ///< bytes; 0 when unknown
 };
@@ -46,7 +47,7 @@ bool parse_gpu_spec(const std::string& text, GpuSpec& out, std::string& err);
 /// Parses "" (One) or "peer", "split" or "tensor"; false with `err` for anything else.
 bool parse_gpu_mode(const std::string& text, GpuMode& out, std::string& err);
 
-/// Whether the card can be the main card: compute capability 12.0, or unknown (nothing to check against).
+/// Whether the card can be the main card: this build's compiled arch (exact gfx name on HIP when known), or unknown.
 bool gpu_main_supported(const GpuCard& c);
 /// Whether the card can be a second card: as the main card, or 8.9 in a build with -DPEER_ADA=ON.
 bool gpu_peer_supported(const GpuCard& c);

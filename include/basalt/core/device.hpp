@@ -22,6 +22,7 @@ struct DeviceInfo {
     int ordinal = -1;
     std::string name;
     int cc_major = 0, cc_minor = 0;
+    std::string arch;             // exact arch name on HIP ("gfx1200"); empty on CUDA
     uint64_t total_bytes = 0;      // as reported by cudaMemGetInfo at query time
     uint64_t free_bytes = 0;
     int driver_version = 0, runtime_version = 0;
