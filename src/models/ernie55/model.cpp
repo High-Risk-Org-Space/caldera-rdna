@@ -106,7 +106,7 @@ const DevTensor* ErnieModel::tensor(const std::string& name) const {
 
 bool ErnieModel::embedding_row(int32_t token, float* out) const {
     const int64_t n = geo().n_embd;
-    if (token < 0 || (int64_t) token >= geo().n_vocab) return false;
+    if (!embd_ || !out || token < 0 || (int64_t) token >= geo().n_vocab) return false;
     const uint16_t* row = embd_ + (size_t) token * (size_t) n;
     for (int64_t i = 0; i < n; ++i) out[i] = bf16_to_f32(row[i]);
     return true;
@@ -373,12 +373,11 @@ model::Result ErnieModel::plan(const model::LoadRequest& req, core::LoadPlan& re
     req_ = nullptr;   // the request is the caller's: only the hooks above read it, through this pointer
     if (!split_ok) return {model::Status::Error, "ernie55: " + err};
 
+    if (std::string why; !embedding_tensor_ok(pack_.find("token_embd.weight"), g.n_embd, g.n_vocab, why))
+        return {model::Status::Error, "ernie55: " + why};
     uint64_t dense_bytes = 0;
     for (const auto& [name, t] : pack_.tensors) {
         if (name == "token_embd.weight") {
-            if (t.type != kTypeBF16 || t.shape.size() != 2 || t.shape[0] != (uint64_t) g.n_embd) {
-                return {model::Status::Error, "ernie55: token_embd.weight is not BF16 [n_embd][vocab]"};
-            }
             // a view of the file, not a copy: a token reads one row, and the pages stay with the OS file cache
             // instead of taking RAM the expert tier sizes itself from
             platform::MapOptions mo;
@@ -438,6 +437,7 @@ model::Result ErnieModel::plan(const model::LoadRequest& req, core::LoadPlan& re
         dense_bytes += d.bytes;
         dev_.emplace(name, std::move(d));
     }
+    if (!embd_) return {model::Status::Error, "ernie55: the pack has no token_embd.weight"};
 
     // Load bundled DSpark drafter when present and requested (--spec >= 2); it rides with the head card (plan_load)
     if (pack_.dspark.present && req.spec >= 2) {

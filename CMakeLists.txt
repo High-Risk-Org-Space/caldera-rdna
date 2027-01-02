@@ -987,6 +987,13 @@ endif()
 if(BASALT_MODEL_QWEN3_MOE)
   include(src/models/qwen3_moe/qwen3_moe.cmake)
 endif()
+if(BUILD_TESTING AND BASALT_MODEL_QWEN3_MOE AND BASALT_MODEL_GLM5NEXT AND BASALT_MODEL_ERNIE55)
+  # phase-5 models theme-6 highs: optional shared expert, row-logits guard, embedding requirement
+  add_executable(models_highs_test tests/models/models_highs_test.cpp)
+  target_include_directories(models_highs_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+  target_link_libraries(models_highs_test PRIVATE dense core warnings)
+  basalt_cpu_test(NAME models_highs_test COMMAND models_highs_test)
+endif()
 
 add_library(basalt_audio STATIC src/audio/snac/snac.cpp src/audio/mel.cpp
                                 src/audio/kokoro.cpp src/audio/qwen3_tts.cpp)

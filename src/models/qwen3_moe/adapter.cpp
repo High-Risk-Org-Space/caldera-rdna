@@ -133,10 +133,8 @@ class Loaded final : public model::LoadedModel {
                   std::to_string((long long) longest);
             return false;
         }
-        if (g.n_ff == 0) {
-            err = "qwen3_moe: dense runtime requires a shared expert (expert_shared_feed_forward_length > 0)";
-            return false;
-        }
+        // A shared expert is optional (Qwen3-MoE, Mixtral and GPT-OSS packs have none): g.n_ff == 0 runs the
+        // routed experts alone through the dense stack.
 
         for (const TensorInfo& t : gg.tensors()) tensors_[t.name] = t;
         dense::Options o = run_options(g, arch, req.max_context, req.sessions, req.kv, req.kv_resident);
@@ -266,12 +264,24 @@ class Loaded final : public model::LoadedModel {
         L.o_bias = floats_opt(gg, p + "attn_output.bias", H, err);
         if (!err.empty()) return false;
 
-        if (!linear(gg, p + "ffn_gate_shexp", g.n_ff, H, L.gate, err) ||
-            !linear(gg, p + "ffn_up_shexp", g.n_ff, H, L.up, err) ||
-            !linear(gg, p + "ffn_down_shexp", H, g.n_ff, L.down, err))
+        const bool shexp_tensors = tensors_.find(p + "ffn_gate_shexp.weight") != tensors_.end() ||
+                                   tensors_.find(p + "ffn_gate_inp_shexp.weight") != tensors_.end();
+        if ((g.n_ff > 0) != shexp_tensors) {
+            err = "qwen3_moe: " + p + "expert_shared_feed_forward_length and the shared-expert tensors disagree";
             return false;
-        L.router = bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H,
-                               p + "ffn_gate_inp_shexp.weight", H, err);
+        }
+        if (g.n_ff > 0 &&
+            (!linear(gg, p + "ffn_gate_shexp", g.n_ff, H, L.gate, err) ||
+             !linear(gg, p + "ffn_up_shexp", g.n_ff, H, L.up, err) ||
+             !linear(gg, p + "ffn_down_shexp", H, g.n_ff, L.down, err)))
+            return false;
+        if (g.n_ff > 0) {
+            L.router = bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H,
+                                   p + "ffn_gate_inp_shexp.weight", H, err);
+        } else {
+            const TensorInfo* rt = need(gg, p + "ffn_gate_inp.weight", kTypeBf16, (int64_t) g.moe_experts * H, err);
+            L.router = rt ? (const uint16_t*) upload(gg, *rt, err) : nullptr;
+        }
         L.experts = experts_dev_ + (uint64_t) il * layer_bytes_;
         return L.router != nullptr;
     }

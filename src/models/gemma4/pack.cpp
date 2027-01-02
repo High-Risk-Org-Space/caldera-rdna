@@ -3,6 +3,8 @@
 
 #include "basalt/model/pack_json.hpp"
 
+#include <cmath>
+#include <limits>
 #include <sstream>
 
 namespace basalt::models::gemma4 {
@@ -11,10 +13,17 @@ namespace {
 using core::Json;
 namespace pack_json = basalt::model::pack_json;
 
-std::vector<bool> bools(const Json* j) {
+std::vector<bool> bools(const Json* j, bool& ok) {
     std::vector<bool> v;
-    if (j && j->is_array())
-        for (const Json& x : j->items) v.push_back(x.is_number() ? x.num() != 0 : x.b);
+    if (!j || !j->is_array() || j->count != j->items.size()) {
+        ok = false;
+        return v;
+    }
+    for (const Json& x : j->items) {
+        if (x.is_number()) v.push_back(x.num() != 0);
+        else if (x.type == Json::Type::Bool) v.push_back(x.b);
+        else ok = false;
+    }
     return v;
 }
 
@@ -42,45 +51,81 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         if (!j && missing.empty()) missing = "gemma4." + s;
         return j;
     };
-    auto num = [&](const std::string& s) {
-        const Json* j = k(s);
-        return j && j->is_number() ? j->num() : 0.0;
-    };
     auto opt = [&](const std::string& s) { return kv->get("gemma4." + s); };
+    // Geometry fields are pack-controlled JSON numbers: every one is read through a checked cast (a number,
+    // finite, integral for counts, inside the destination type) so a huge, fractional, negative-wrapping or
+    // non-number value is refused here instead of truncating or invoking UB in a bare (int) cast.
+    std::string bad;
+    auto inum = [&](const std::string& s, int& dst) {
+        const Json* j = k(s);
+        if (!j) return;
+        const double v = j->is_number() ? j->num() : 0.0;
+        if (!j->is_number() || !std::isfinite(v) || v != std::floor(v) ||
+            v < (double) std::numeric_limits<int>::min() || v > (double) std::numeric_limits<int>::max()) {
+            if (bad.empty()) bad = "gemma4." + s;
+            return;
+        }
+        dst = (int) v;
+    };
+    auto fnum = [&](const std::string& s, float& dst) {
+        const Json* j = k(s);
+        if (!j) return;
+        const double v = j->is_number() ? j->num() : 0.0;
+        if (!j->is_number() || !std::isfinite(v) || v < -(double) std::numeric_limits<float>::max() ||
+            v > (double) std::numeric_limits<float>::max()) {
+            if (bad.empty()) bad = "gemma4." + s;
+            return;
+        }
+        dst = (float) v;
+    };
     Geometry& g = p.geo;
-    g.n_layers = (int) num("block_count");
-    g.n_embd = (int) num("embedding_length");
-    g.n_ff = (int) num("feed_forward_length");
-    g.n_head = (int) num("attention.head_count");
-    g.n_kv_swa = (int) num("attention.head_count_kv");
-    g.n_kv_full = (int) num("attention.head_count_kv_full");
-    g.hd_swa = (int) num("attention.key_length");
-    g.hd_full = (int) num("attention.key_length_full");
-    g.window = (int) num("attention.sliding_window");
-    if (const Json* j = k("attention.k_eq_v")) g.k_eq_v = j->b;
-    g.swa = bools(k("attention.sliding_window_pattern"));
-    g.rms_eps = (float) num("attention.layer_norm_rms_epsilon");
-    g.rope_base = (float) num("rope.freq_base");
-    g.rope_base_swa = (float) num("rope.freq_base_swa");
-    g.partial_rotary = (float) num("rope.partial_rotary_factor");
-    g.softcap = (float) num("final_logit_softcapping");
-    g.embed_scale = (float) num("embedding_scale");
-    g.image_token = (int) num("image_token_id");
-    g.context_length = (int64_t) num("context_length");
+    inum("block_count", g.n_layers);
+    inum("embedding_length", g.n_embd);
+    inum("feed_forward_length", g.n_ff);
+    inum("attention.head_count", g.n_head);
+    inum("attention.head_count_kv", g.n_kv_swa);
+    inum("attention.head_count_kv_full", g.n_kv_full);
+    inum("attention.key_length", g.hd_swa);
+    inum("attention.key_length_full", g.hd_full);
+    inum("attention.sliding_window", g.window);
+    if (const Json* j = k("attention.k_eq_v")) {
+        if (j->type == Json::Type::Bool) g.k_eq_v = j->b;
+        else if (bad.empty()) bad = "gemma4.attention.k_eq_v";
+    }
+    bool pattern_ok = true;
+    g.swa = bools(k("attention.sliding_window_pattern"), pattern_ok);
+    if (!pattern_ok && bad.empty()) bad = "gemma4.attention.sliding_window_pattern";
+    fnum("attention.layer_norm_rms_epsilon", g.rms_eps);
+    fnum("rope.freq_base", g.rope_base);
+    fnum("rope.freq_base_swa", g.rope_base_swa);
+    fnum("rope.partial_rotary_factor", g.partial_rotary);
+    fnum("final_logit_softcapping", g.softcap);
+    fnum("embedding_scale", g.embed_scale);
+    inum("image_token_id", g.image_token);
+    if (const Json* j = k("context_length")) {
+        const double v = j->is_number() ? j->num() : 0.0;
+        if (!j->is_number() || !std::isfinite(v) || v != std::floor(v) || v < 0 ||
+            v > (double) std::numeric_limits<int64_t>::max())
+            bad = bad.empty() ? "gemma4.context_length" : bad;
+        else
+            g.context_length = (int64_t) v;
+    }
     if (opt("expert_count")) {
-        g.n_expert = (int) num("expert_count");
-        g.n_used = (int) num("expert_used_count");
-        g.n_ff_exp = (int) num("expert_feed_forward_length");
+        inum("expert_count", g.n_expert);
+        inum("expert_used_count", g.n_used);
+        inum("expert_feed_forward_length", g.n_ff_exp);
     }
     if (opt("assistant.block_count")) {
         DrafterGeometry& d = g.drafter;
         d.present = true;
-        d.n_layers = (int) num("assistant.block_count");
-        d.n_embd = (int) num("assistant.embedding_length");
-        d.n_ff = (int) num("assistant.feed_forward_length");
-        d.n_head = (int) num("assistant.attention.head_count");
-        d.draft_tokens = (int) num("assistant.draft_tokens");
-        d.swa = bools(k("assistant.attention.sliding_window_pattern"));
+        inum("assistant.block_count", d.n_layers);
+        inum("assistant.embedding_length", d.n_embd);
+        inum("assistant.feed_forward_length", d.n_ff);
+        inum("assistant.attention.head_count", d.n_head);
+        inum("assistant.draft_tokens", d.draft_tokens);
+        bool dpattern_ok = true;
+        d.swa = bools(k("assistant.attention.sliding_window_pattern"), dpattern_ok);
+        if (!dpattern_ok && bad.empty()) bad = "gemma4.assistant.attention.sliding_window_pattern";
     }
     if (const Json* t = kv->get("tokenizer.ggml.tokens"))
         g.n_vocab = t->count <= 4194304 ? (int) t->count : 0;
@@ -88,9 +133,16 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         err = path + ": meta.gguf_kv lacks " + missing;
         return false;
     }
+    if (!bad.empty()) {
+        err = path + ": meta.gguf_kv's " + bad + " is not a finite number in range";
+        return false;
+    }
     if (g.n_layers <= 0 || g.n_layers > 1024 || (int) g.swa.size() != g.n_layers || g.n_vocab <= 0 || g.n_embd <= 0 ||
         g.n_embd > 65536 || g.n_embd % 128 || g.n_ff <= 0 || g.n_ff > 262144 || g.n_head < 1 || g.window <= 0 ||
-        g.softcap <= 0.f || g.embed_scale <= 0.f) {
+        g.window > 1048576 || g.n_kv_swa < 0 || g.n_kv_full < 0 || g.hd_swa < 0 || g.hd_full < 0 ||
+        g.rms_eps <= 0.f || g.rms_eps > 1.f || g.rope_base <= 0.f || g.rope_base_swa <= 0.f ||
+        g.partial_rotary < 0.f || g.partial_rotary > 1.f || g.softcap <= 0.f || g.embed_scale <= 0.f ||
+        g.image_token < 0 || g.image_token >= g.n_vocab) {
         err = path + ": meta.gguf_kv's gemma4 geometry is incomplete";
         return false;
     }
@@ -104,15 +156,16 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
             return false;
         }
     }
-    if (g.moe() && (g.n_expert > 256 || g.n_used < 1 || g.n_used > 16 || g.n_used > g.n_expert || g.n_ff_exp <= 0 ||
-                    g.n_ff_exp % 64)) {
+    if (opt("expert_count") && (g.n_expert < 1 || g.n_expert > 256 || g.n_used < 1 || g.n_used > 16 ||
+                                g.n_used > g.n_expert || g.n_ff_exp <= 0 || g.n_ff_exp > 262144 || g.n_ff_exp % 64)) {
         err = path + ": a Gemma 4 expert layout this engine does not run (up to 256 experts, 16 a token, widths of 64s)";
         return false;
     }
     if (g.drafter.present && (g.drafter.n_layers < 1 || g.drafter.n_layers > 1024 ||
                               (int) g.drafter.swa.size() != g.drafter.n_layers || g.drafter.n_embd <= 0 ||
                               g.drafter.n_embd > 65536 || g.drafter.n_embd % 128 || g.drafter.n_ff <= 0 ||
-                              g.drafter.n_head < 1 || g.drafter.draft_tokens < 1)) {
+                              g.drafter.n_ff > 262144 || g.drafter.n_head < 1 || g.drafter.n_head > kMaxHeads ||
+                              g.drafter.draft_tokens < 1 || g.drafter.draft_tokens > 1024)) {
         err = path + ": the assistant drafter's geometry is incomplete";
         return false;
     }
@@ -120,7 +173,14 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     p.vision = p.file.range("vision/mmproj");
     if (const Json* hf = meta.get("hf_config"); hf && hf->get("vision_config")) {
         const Json* n = hf->get("vision_config")->get("default_output_length");
-        g.image_cells = n && n->is_number() ? (int) n->num() : 0;
+        if (n) {
+            const double v = n->is_number() ? n->num() : -1.0;
+            if (!n->is_number() || !std::isfinite(v) || v != std::floor(v) || v < 0 || v > 65536) {
+                err = path + ": hf_config vision default_output_length is not a count in range";
+                return false;
+            }
+            g.image_cells = (int) v;
+        }
     }
     for (const auto& [name, t] : tj->members) {
         pack_json::TensorRange tr;

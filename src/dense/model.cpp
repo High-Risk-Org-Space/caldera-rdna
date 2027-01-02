@@ -62,7 +62,8 @@ int Geometry::attn_layers() const { return (int) std::count(kinds.begin(), kinds
 
 std::string Geometry::check() const {
     if ((int) kinds.size() != n_layers || n_layers <= 0) return "the layer kinds do not cover the layers";
-    if (n_embd % 256 || n_ff % 256) return "widths must be whole 256-value blocks";
+    if (n_embd <= 0 || n_embd % 256 || n_ff < 0 || n_ff % 256 || (n_ff == 0 && moe_experts <= 0))
+        return "widths must be whole 256-value blocks (a zero FFN width only beside routed experts: no shared expert)";
     if (attn_layers() > 0) {
         if (head_dim != 256 && (head_dim != 128 || gdn_layers() > 0 || gated_attn))
             return "attention heads must be 256 wide (or 128 for non-gated attention)";
@@ -70,7 +71,7 @@ std::string Geometry::check() const {
         if (n_kv <= 0 || n_head % n_kv || n_head / n_kv > kernels::kGqaMaxGroup) return "attention head grouping not supported";
         if (rope.rot <= 0 || rope.rot > head_dim || rope.rot % 2 || rope.rot / 2 > 64) return "rotary width not supported";
     }
-    if (moe_experts > 0 && (moe_used <= 0 || moe_used > moe_experts || moe_used > 16 || moe_experts > 512 || moe_ff % 64 || n_embd % 64))
+    if (moe_experts > 0 && (moe_used <= 0 || moe_used > moe_experts || moe_used > 16 || moe_experts > 512 || moe_ff <= 0 || moe_ff % 64 || n_embd % 64))
         return "routed experts: used 1-16 of at most 512, widths in 64-value blocks";
     if (gdn_layers() > 0) {
         if (!kernels::gdn_prompt_supported(gdn_state, gdn_k_heads, gdn_v_heads, gdn_conv)) return "GDN geometry not supported";
@@ -170,6 +171,12 @@ size_t chunk_attn_split_floats(const Geometry& g, int64_t max_context, size_t T)
     return f8_n;
 }
 
+// The chunk FFN phase buffers' width: the FFN's, and at least enough that the three together hold the MTP
+// drafter's [rows][2H] input rows (forward.cpp mtp_chunk) even when there is no shared expert (n_ff == 0).
+size_t chunk_ff_width(const Geometry& g) {
+    return std::max<size_t>((size_t) g.n_ff, (2 * (size_t) g.n_embd + 2) / 3);
+}
+
 size_t chunk_bytes(const Geometry& g, size_t T = kChunk, int64_t max_context = 0) {
     const size_t H = (size_t) g.n_embd, AQ = (size_t) g.n_head * g.head_dim, C = (size_t) g.conv_channels();
     const size_t VD = (size_t) g.value_width(), HV = (size_t) g.gdn_v_heads;
@@ -181,7 +188,7 @@ size_t chunk_bytes(const Geometry& g, size_t T = kChunk, int64_t max_context = 0
     const size_t attn = g.attn_layers() ? T * (2 * AQ + 2 * (size_t) g.n_kv * g.head_dim + 3 * AQ) * 4 +
                                               chunk_attn_split_floats(g, max_context, T) * 4
                                         : 0;
-    const size_t ffn = 3 * T * g.n_ff * 4;
+    const size_t ffn = 3 * T * chunk_ff_width(g) * 4;
     return keep + std::max({gdn, attn, ffn}) + T * 4 * 6 + 32 * 256;
 }
 
@@ -717,9 +724,9 @@ bool Model::ensure_chunk(std::string& err) {
         b.attn_split = pre_arena.take<float>(chunk_attn_split_floats(gg, o.max_context, T));
         pre_arena.rewind(phase);
     }
-    b.g = pre_arena.take<float>(T * gg.n_ff);
-    b.u = pre_arena.take<float>(T * gg.n_ff);
-    b.h = pre_arena.take<float>(T * gg.n_ff);
+    b.g = pre_arena.take<float>(T * chunk_ff_width(gg));
+    b.u = pre_arena.take<float>(T * chunk_ff_width(gg));
+    b.h = pre_arena.take<float>(T * chunk_ff_width(gg));
     if (!b.h || !b.x) {
         err = o.arch + ": the prompt workspaces do not fit their arena";
         return false;
@@ -952,7 +959,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
             return nullptr;
         }
     }
-    if (g.moe_experts > 0 &&
+    if (g.moe_experts > 0 && g.n_ff > 0 &&
         (cudaStreamCreateWithPriority(&m->ffn_side, cudaStreamNonBlocking, decode_priority()) != cudaSuccess ||
          cudaEventCreateWithFlags(&m->ffn_fork, cudaEventDisableTiming) != cudaSuccess ||
          cudaEventCreateWithFlags(&m->ffn_join, cudaEventDisableTiming) != cudaSuccess)) {

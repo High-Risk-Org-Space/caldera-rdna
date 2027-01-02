@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1391 | 12645 |
+| cpp | 1392 | 12651 |
 | cuda | 283 | 5507 |
 | javascript | 22 | 542 |
 | powershell | 1 | 3 |
 | python | 359 | 6842 |
 | shell | 7 | 11 |
 
-Total: 2084 source files, 25561 function
-definitions. Call edges: 37416 resolved to one definition,
-52325 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56974 external/unresolved
+Total: 2085 source files, 25567 function
+definitions. Call edges: 37353 resolved to one definition,
+52410 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56983 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -65,7 +65,7 @@ in `ANALYSIS.md`.
 | `engine/kernels` | 2282 | 128 | 356 |
 | `tools/convert` | 1493 | 78 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
-| `tests/models` | 1148 | 150 | 15 |
+| `tests/models` | 1151 | 151 | 15 |
 | `engine/core` | 1133 | 82 | 4 |
 | `engine/program` | 967 | 74 | 0 |
 | `engine/models/deepseek41` | 959 | 66 | 139 |
@@ -76,7 +76,7 @@ in `ANALYSIS.md`.
 | `engine/models/mistral5` | 543 | 45 | 71 |
 | `engine/models/museglimmer` | 543 | 43 | 59 |
 | `tools` | 503 | 39 | 1 |
-| `engine/models/ernie55` | 493 | 22 | 111 |
+| `engine/models/ernie55` | 494 | 22 | 111 |
 | `serve/web` | 446 | 11 | 0 |
 | `tests/core` | 444 | 58 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
@@ -86,8 +86,8 @@ in `ANALYSIS.md`.
 | `engine/models/gemma4` | 291 | 22 | 14 |
 | `engine/model` | 272 | 27 | 0 |
 | `serve/models` | 263 | 16 | 0 |
-| `engine/models/glm5next` | 250 | 29 | 33 |
-| `engine/dense` | 235 | 6 | 0 |
+| `engine/models/glm5next` | 251 | 29 | 33 |
+| `engine/dense` | 236 | 6 | 0 |
 | `engine/gpu` | 203 | 9 | 0 |
 | `tests/vision` | 136 | 12 | 0 |
 | `serve/api` | 124 | 12 | 0 |

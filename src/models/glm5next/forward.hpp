@@ -38,6 +38,14 @@ struct DevTensor;
 /// the expert tier's reserve both ask here instead.
 uint64_t forward_footprint_bytes(const Geometry& g, const Pack& p, bool wide);
 
+/// Whether the row-logits buffer really holds `rows` rows of `vocab` floats: a multi-row window's buffer, sized
+/// for them. One row lives in the session's own logits buffer, never here, and no window yet (rows == 0) or a
+/// freed/short buffer holds nothing copy_row_logits may read.
+inline bool row_logits_copyable(int rows, const float* buf, uint64_t bytes, int64_t vocab) {
+    if (rows <= 1 || !buf || vocab <= 0) return false;
+    return bytes / sizeof(float) / (uint64_t) vocab >= (uint64_t) rows;
+}
+
 /// One session's forward pass. `run` takes a window of tokens, advances the caches over it and leaves the last row's
 /// logits in the session's logits buffer, which `copy_logits` brings back.
 class GlmForward final {
@@ -249,7 +257,7 @@ private:
     int64_t kda_first_pos_ = -1;       ///< the position the saved state continues at, -1 when none is saved
     int64_t kda_end_ = -1;             ///< the position after the last window, where the KDA caches stand
     uint64_t row_bytes_ = 0;
-    int logit_rows_ = 1;               ///< the rows the last run left there
+    int logit_rows_ = 0;               ///< the rows the last run left (0: none yet, 1: the session buffer's row)
     /// The bytes this pass has taken for the copies it keeps - the fp32 rows of packed weights and the padded MMQ
     /// copies, not the one big slot it reuses - so `memo_bytes` can say what it ended up holding.
     uint64_t memo_bytes_ = 0;

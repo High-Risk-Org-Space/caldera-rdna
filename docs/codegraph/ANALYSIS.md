@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25561 function definitions in 2084 source
-files; 37416 call edges resolved to a single definition,
-52325 ambiguous, 56974 external or
+25567 function definitions in 2085 source
+files; 37353 call edges resolved to a single definition,
+52410 ambiguous, 56983 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
-sites); 8083 are test functions.
+sites); 8086 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -28,30 +28,30 @@ can appear twice.
 | `engine/models/qwen4exp` | 3241 | 285 | 4550 | 5333 | 0 |
 | `engine/kernels` | 2282 | 128 | 1587 | 5421 | 0 |
 | `tools/convert` | 1493 | 78 | 1630 | 6336 | 774 |
-| `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
-| `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
+| `engine/models/inkling2` | 1157 | 66 | 1436 | 2195 | 261 |
+| `tests/models` | 1151 | 151 | 55 | 3949 | 1151 |
 | `engine/core` | 1133 | 82 | 1054 | 1006 | 0 |
 | `engine/program` | 967 | 74 | 1564 | 1323 | 1 |
-| `engine/models/deepseek41` | 959 | 66 | 1215 | 1796 | 167 |
+| `engine/models/deepseek41` | 959 | 66 | 1211 | 1796 | 167 |
 | `tests/kernels` | 675 | 79 | 89 | 2891 | 675 |
 | `engine/prefill` | 633 | 26 | 411 | 1320 | 0 |
-| `engine/models/hy4flash` | 617 | 28 | 750 | 1036 | 77 |
+| `engine/models/hy4flash` | 617 | 28 | 749 | 1036 | 77 |
 | `serve` | 545 | 15 | 781 | 1460 | 0 |
-| `engine/models/mistral5` | 543 | 45 | 687 | 789 | 63 |
-| `engine/models/museglimmer` | 543 | 43 | 610 | 790 | 8 |
+| `engine/models/mistral5` | 543 | 45 | 677 | 789 | 63 |
+| `engine/models/museglimmer` | 543 | 43 | 601 | 790 | 8 |
 | `tools` | 503 | 39 | 333 | 1628 | 191 |
-| `engine/models/ernie55` | 493 | 22 | 680 | 1346 | 45 |
+| `engine/models/ernie55` | 494 | 22 | 680 | 1346 | 45 |
 | `serve/web` | 446 | 11 | 0 | 670 | 0 |
 | `tests/core` | 444 | 58 | 32 | 857 | 444 |
 | `engine/vision` | 421 | 18 | 198 | 753 | 0 |
 | `engine/platform` | 380 | 17 | 274 | 765 | 0 |
 | `tests/program` | 342 | 58 | 77 | 824 | 342 |
 | `serve/engine` | 318 | 12 | 363 | 791 | 0 |
-| `engine/models/gemma4` | 291 | 22 | 284 | 400 | 32 |
+| `engine/models/gemma4` | 291 | 22 | 277 | 405 | 32 |
 | `engine/model` | 272 | 27 | 118 | 178 | 0 |
 | `serve/models` | 263 | 16 | 112 | 516 | 0 |
-| `engine/models/glm5next` | 250 | 29 | 339 | 229 | 4 |
-| `engine/dense` | 235 | 6 | 499 | 191 | 0 |
+| `engine/models/glm5next` | 251 | 29 | 320 | 229 | 4 |
+| `engine/dense` | 236 | 6 | 501 | 192 | 0 |
 | `engine/gpu` | 203 | 9 | 43 | 323 | 0 |
 | `tests/vision` | 136 | 12 | 0 | 319 | 136 |
 | `serve/api` | 124 | 12 | 30 | 343 | 0 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=75, entry-point=496, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8083, vendored=32.
+Tag counts across all functions: auth=75, entry-point=497, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8086, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6766 non-test, non-entry, non-kernel functions have zero resolved
+6774 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.
@@ -231,14 +231,14 @@ By subsystem (top 15):
 | `engine/models/qwen4exp` | 857 |
 | `tools/convert` | 431 |
 | `engine/core` | 396 |
-| `engine/models/inkling2` | 311 |
+| `engine/models/inkling2` | 312 |
 | `engine/vision` | 288 |
-| `engine/models/deepseek41` | 268 |
+| `engine/models/deepseek41` | 269 |
 | `engine/prefill` | 268 |
 | `serve` | 266 |
 | `engine/program` | 252 |
-| `engine/models/museglimmer` | 225 |
-| `engine/models/hy4flash` | 209 |
+| `engine/models/museglimmer` | 226 |
+| `engine/models/hy4flash` | 210 |
 | `engine/platform` | 201 |
 | `serve/models` | 184 |
 | `tools` | 183 |
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 496 |
-| `check` | 228 |
+| `main` | 497 |
+| `check` | 229 |
 | `__init__` | 211 |
 | `setUp` | 99 |
 | `run` | 97 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56974) are dominated by
+External/unresolved edges (56983) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

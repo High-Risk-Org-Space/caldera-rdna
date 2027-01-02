@@ -272,6 +272,30 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    HIP build stubs that test), and no CI host lacks AVX2/NEON dot product,
    so the abort branch is selector-proven only; 9060 XT commands in
    docs/testing-amd.md.
+6f. **Theme 6, group 4: models (4).** Status 2027-01-02 (phase 5
+   group 4): models-b gemma4/qwen3_moe/glm5next/ernie55 closed (ledger:
+   8 distinct open after group 3, 4 distinct after this group). gemma4:
+   every geometry field is read through a checked cast (a JSON number,
+   finite, integral for counts, inside the destination type) instead of a
+   bare (int)/(float) cast, and the relationships are checked -- rms eps
+   in (0,1], rope bases positive, partial_rotary in [0,1] (rot never past
+   hd/2), image token inside the vocab, a stated expert_count below 1 is
+   not a dense model, window and drafter widths capped. qwen3_moe: the
+   shared expert is optional in the dense stack (Geometry n_ff == 0 beside
+   routed experts; the router carries E rows and combine's gated term is
+   absent), so Qwen3-MoE/Mixtral/GPT-OSS-shaped packs without shexp
+   tensors load; width/tensor disagreement is refused, and qwen35moe
+   takes the same path. glm5next: logit_rows_ starts at 0 and is set only
+   when a window's head lands, and copy_row_logits requires a multi-row
+   buffer sized for the claimed rows. ernie55: plan requires token_embd
+   (BF16 [n_embd][rows >= vocab], bytes covering the shape) before
+   mapping it. Proof: cpu-labelled models_highs_test, gemma4 and ernie55
+   malformed-pack tests and qwen3_moe_config_test executing in HIP CI,
+   crafted inputs beside legitimate ones; combine without a shared
+   expert added to the gpu-labelled moe_ffn_parity. Runtime-unproven:
+   the no-shared-expert forward/combine and the glm5next/ernie55 load
+   paths on AMD hardware (compile/skip in CI, no GPU); 9060 XT commands
+   in docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias
