@@ -101,6 +101,9 @@ int main() {
         o.shared = true;
         auto m = MappedFile::open_ro(path, &err, o);
         check(m.has_value() && m->size() == 70000 && m->file_size() == total, "section: size");
+        // engine-core 44: a section view occupies its window, not the whole file
+        check(m.has_value() && m->region_bytes() <= 70000 + 65536 && m->region_bytes() < total,
+              "section: region is the window, not the whole file");
         bool same = m.has_value();
         for (uint64_t i = 0; same && i < 70000; ++i) same = m->data()[i] == byte_at(65536 + i);
         check(same, "section: bytes are the file's from the offset");

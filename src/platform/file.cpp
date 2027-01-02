@@ -22,6 +22,7 @@
 #include <unordered_map>
 #else
 #include <fcntl.h>    // O_RDONLY, posix_fadvise
+#include <sys/file.h>  // flock
 #include <sys/stat.h>  // ::stat
 #include <unistd.h>   // ::open, ::close, ::pread, ::access, ::chdir, ::readlink, fileno
 #endif
@@ -286,6 +287,30 @@ int open_write_unbuffered(const std::string& path) {
     return -1;
 }
 
+int open_write_exclusive_utf8(const std::string& path) {
+    return _wopen(to_wide_path(path).c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+}
+
+bool sync_dir(const std::string&) {
+    return true;   // no directory fsync on Windows; see file.hpp
+}
+
+bool lock_fd(int fd) {
+    if (fd < 0) return false;
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE) return false;
+    OVERLAPPED ov{};
+    return LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov) != 0;
+}
+
+void unlock_fd(int fd) {
+    if (fd < 0) return;
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (h == INVALID_HANDLE_VALUE) return;
+    OVERLAPPED ov{};
+    UnlockFileEx(h, 0, MAXDWORD, MAXDWORD, &ov);
+}
+
 bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off) {
     if (fd < 0) return false;
     bool overlapped = false;
@@ -436,6 +461,29 @@ int open_write_unbuffered(const std::string& path) {
     return ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0600);
 }
 
+int open_write_exclusive_utf8(const std::string& path) {
+    return ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+}
+
+bool sync_dir(const std::string& dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fsync(fd) == 0;
+    ::close(fd);
+    return ok;
+}
+
+bool lock_fd(int fd) {
+    if (fd < 0) return false;
+    while (::flock(fd, LOCK_EX) != 0)
+        if (errno != EINTR) return false;
+    return true;
+}
+
+void unlock_fd(int fd) {
+    if (fd >= 0) ::flock(fd, LOCK_UN);
+}
+
 bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off) {
     const uint8_t* p = (const uint8_t*) src;
     while (n > 0) {
@@ -492,6 +540,15 @@ bool list_files(const std::string& dir, std::vector<DirFile>& out) {
         f.mtime = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
         out.push_back(std::move(f));
     }
+    return true;
+}
+
+bool file_mtime(const std::string& path, int64_t& out) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(fs_path(path), ec) || ec) return false;
+    const auto t = std::filesystem::last_write_time(fs_path(path), ec);
+    if (ec) return false;
+    out = (int64_t) std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count();
     return true;
 }
 

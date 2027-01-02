@@ -93,6 +93,10 @@ bool pread_all(int fd, void* dst, uint64_t n, uint64_t off);
 /// The size of the regular file at `path`, in bytes. False for anything else - a missing file, a directory.
 bool file_size(const std::string& path, uint64_t& out);
 
+/// The last write time of the regular file at `path`, on file_time_now's
+/// clock. False for anything else.
+bool file_mtime(const std::string& path, int64_t& out);
+
 /// The 64-bit seek for a stream: an expert file is larger than 4 GiB, so a 32-bit seek would wrap. Returns what the
 /// platform's seek returns: 0 on success, nonzero on failure.
 int fseek64(std::FILE* f, int64_t off, int whence = SEEK_SET);
@@ -126,6 +130,25 @@ int open_write_utf8(const std::string& path);
 /// The same with writes that bypass the OS cache: buffer address, offset and count aligned to 4096. -1 where the
 /// platform gives no such descriptor, and the caller writes through `open_write_utf8` instead.
 int open_write_unbuffered(const std::string& path);
+
+/// Creates `path` for writing only if it does not already exist (a symlink
+/// at the name counts as existing and is never followed), binary, owner-only
+/// where the platform has file modes. -1 on failure, including "already
+/// there": the caller picks another name. For temp files whose name must
+/// not be pre-planted (engine-core 41).
+int open_write_exclusive_utf8(const std::string& path);
+
+/// Flushes a directory's entries to the device so a rename into it survives
+/// a crash. Linux fsyncs the directory; Windows has no equivalent call for
+/// this and returns true (the rename is still atomic, just not
+/// crash-durable). False when the directory cannot be opened/synced.
+bool sync_dir(const std::string& dir);
+
+/// Takes an exclusive advisory lock on an open descriptor, blocking until
+/// it is granted (flock / LockFileEx): the cross-process mutex for a shared
+/// cache directory. Released by unlock_fd or by closing the descriptor.
+bool lock_fd(int fd);
+void unlock_fd(int fd);
 
 /// Writes exactly `n` bytes at `off`, looping over short writes. False when a write fails.
 bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off);

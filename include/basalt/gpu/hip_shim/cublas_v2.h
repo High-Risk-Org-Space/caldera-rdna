@@ -15,7 +15,12 @@ inline constexpr int CUBLAS_DEFAULT_MATH                        = 0;
 using cublasPointerMode_t                                       = hipblasPointerMode_t;
 inline constexpr cublasPointerMode_t CUBLAS_POINTER_MODE_HOST   = HIPBLAS_POINTER_MODE_HOST;
 inline constexpr cublasPointerMode_t CUBLAS_POINTER_MODE_DEVICE = HIPBLAS_POINTER_MODE_DEVICE;
-inline cublasStatus_t cublasSetMathMode(cublasHandle_t, int) { return CUBLAS_STATUS_SUCCESS; }
+// Only the default math mode exists on this shim: every caller in the tree
+// passes CUBLAS_DEFAULT_MATH. A TF32/tensor-op request must fail loudly
+// (engine-core 35) instead of returning success while changing nothing.
+inline cublasStatus_t cublasSetMathMode(cublasHandle_t, int mode) {
+    return basalt::gpu::math_mode_supported(mode) ? CUBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_NOT_SUPPORTED;
+}
 inline cublasStatus_t cublasSetPointerMode(cublasHandle_t h, cublasPointerMode_t m) {
     return hipblasSetPointerMode(h, m);
 }

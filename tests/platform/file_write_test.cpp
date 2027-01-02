@@ -142,6 +142,17 @@ int main() {
 #endif
         remove_file(dir + "/c.bin");
     }
+    {   // engine-core 41: exclusive create refuses an existing name
+        const std::string x = dir + "/x.bin";
+        const int xfd = open_write_exclusive_utf8(x);
+        check(xfd >= 0, "exclusive create makes a new file");
+        if (xfd >= 0) close_fd(xfd);
+        check(open_write_exclusive_utf8(x) < 0, "exclusive create refuses the existing file");
+        uint64_t xsize = 1;
+        check(file_size(x, xsize) && xsize == 0, "the existing file was not truncated");
+        check(sync_dir(dir), "directory sync reports");
+        remove_file(x);
+    }
     remove_file(dir);
     remove_file(dir.substr(0, dir.rfind('/')));
     std::printf("file_write: %s\n", failures ? "FAILED" : "ok");

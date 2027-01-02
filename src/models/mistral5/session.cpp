@@ -199,7 +199,7 @@ uint64_t prompt_work_bytes(const Geometry& g, int R, int64_t context, bool share
     Work w;
     uint64_t sum = 0;
     lay_work(w, g, R, context, [&](size_t b) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(b, 16));
+        sum = core::sat_add_bytes(sum, core::device_malloc_bytes(std::max<size_t>(b, 16)));
         return nullptr;
     }, false, share);
     return sum;
@@ -246,7 +246,7 @@ uint64_t batch_bytes(const Geometry& g, int rows, int64_t context) {
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+        sum = core::sat_add_bytes(sum, core::device_malloc_bytes(std::max<size_t>(bytes, 16)));
         return mark;
     };
     Work w;

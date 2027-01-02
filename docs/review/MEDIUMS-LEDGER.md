@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 52 |
-| Open now | 196 |
+| Fixed in phase 6 so far | 65 |
+| Open now | 183 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 196 open + 13 already-fixed + 52 fixed | 261 |
+| Check: 183 open + 13 already-fixed + 65 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/0; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/0; engine-core 26/13; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -67,7 +67,7 @@ already fixed), then fixes what remains item by item.
 | L03 | 0 | convert-a + convert-b remaining (tools/convert) — done, 12 fixed |
 | L04 | 0 | native-parsing: GGUF/pack_json/tokenizer/grammar arena — done, 8 fixed |
 | L05 | 0 | native-parsing: planner/bench/guard/serve contracts — done, 8 fixed |
-| L06 | 13 | engine-core 33-45 (HIP shim, conversation store, trace, platform) |
+| L06 | 0 | engine-core 33-45 (HIP shim, conversation store, trace, platform) — done, 13 fixed |
 | L07 | 13 | engine-core 46-58 (KV/draft math, cache/arena/peer, load plan) |
 | L08 | 13 | engine-misc audio/diffusion/spec/ngram/vision |
 | L09 | 6 | engine-misc dense |
@@ -86,7 +86,7 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **196** | |
+| **Total open** | **183** | |
 
 ## serve-core (10 deduped, 0 open)
 
@@ -171,23 +171,23 @@ already fixed), then fixes what remains item by item.
 | native-parsing F-32 | correctness-robustness | Serve internal contracts: trusted counts/pointers across phases | batch2/native-parsing-findings.md:131 | fixed | fixed L05: spells_the_prompt/shared_start validate k/pointers, tail-role scan bounds i+1<n, keep_check prompt_cache<=0 keeps nothing + victim bounds, slot_turn_checkpoint slot/victim bounds (all-protected keeps extra), trim_check_pool victim bounds + __int128 pool compare, complete() null finish + fresh clamped, checkpoint_at to<=prompt size, decode_loop validates fold_p0/row_cap/T/TB/accepted against buffers, slot_ck reacquired by index+ids after make_room/park_current; program_header_tests wired into CI |
 | native-parsing F-33 | concurrency-lifetime | Session engine async/lifetime edges | batch2/native-parsing-findings.md:135 | fixed | fixed L05: prompt_sfx task owns a copy of the ids (finish ordering no longer load-bearing), session/slot_session/set_active/set_slot_sampling index-guarded, prepare_image n<=ids.size + embedding header rows/width capped, ENC input capped 64MiB + at most 64 images + symlink/dir output refused (protocol writer is the trusted front-end owning GEN/QUIT on the same pipe; output confinement beyond symlink refusal would break legitimate temp paths) |
 
-## engine-core (26 deduped, 26 open)
+## engine-core (26 deduped, 13 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
-| engine-core 33 | correctness-robustness | Stream priority, cache hints, nanosleep and directed rounding are approximated | batch3/engine-core-findings.md:1232 | open | L06 |
-| engine-core 34 | correctness-robustness | Warp sync/reduce/shuffle masks are ignored or assume 32 lanes | batch3/engine-core-findings.md:1279 | open | L06 |
-| engine-core 35 | correctness-robustness | cuBLAS math mode setter returns success while ignoring mode | batch3/engine-core-findings.md:1326 | open | L06 |
-| engine-core 36 | hip-arch | Peer tile path disabled on HIP | batch3/engine-core-findings.md:1339 | open | L06 |
-| engine-core 37 | hip-arch | HIP device acceptance broader than compiled targets | batch3/engine-core-findings.md:1370 | open | L06 |
-| engine-core 38 | hip-arch | Allocator granule model is CUDA-specific | batch3/engine-core-findings.md:1415 | open | L06 |
-| engine-core 39 | correctness-robustness | Conversation store hashes are non-cryptographic and file identity is sampled | batch3/engine-core-findings.md:1433 | open | L06 |
-| engine-core 40 | correctness-robustness | Conversation store GC can delete parts used by another process | batch3/engine-core-findings.md:1478 | open | L06 |
-| engine-core 41 | concurrency-lifetime | Trace JSON does not escape reason/site and tmp name is predictable | batch3/engine-core-findings.md:1525 | open | L06 |
-| engine-core 42 | concurrency-lifetime | Linux pin_thread_to_cpus uses CPU_SET without bounds | batch3/engine-core-findings.md:1570 | open | L06 |
-| engine-core 43 | correctness-robustness | Windows DirectFile drain can return with inflight IO | batch3/engine-core-findings.md:1598 | open | L06 |
-| engine-core 44 | silent-fallback | Windows MappedFile maps whole file and prefetch/release no-op | batch3/engine-core-findings.md:1645 | open | L06 |
-| engine-core 45 | bounds-overflow | Tier policy helpers trust negative/overflow inputs | batch3/engine-core-findings.md:1690 | open | L06 |
+| engine-core 33 | correctness-robustness | Stream priority, cache hints, nanosleep and directed rounding are approximated | batch3/engine-core-findings.md:1232 | fixed | fixed L06: directed rounding implemented (directed_rounding.hpp, residual-step method, fesetround-checked in engine_core_mediums_test); __ldcs/__stcs nontemporal, __ldcg/__ldcv volatile; __nanosleep scaled/capped; high-priority stream downgrade documented as deliberate divergence at the shim (idle-clock fault), not silent |
+| engine-core 34 | correctness-robustness | Warp sync/reduce/shuffle masks are ignored or assume 32 lanes | batch3/engine-core-findings.md:1279 | fixed | fixed L06: reduce_* mask-correct (full-mask xor tree, partial mask reads mask lanes directly); shuffle widths validated; DPP xor path exact for partial masks; __syncwarp documented stronger-than-CUDA whole-wave barrier |
+| engine-core 35 | correctness-robustness | cuBLAS math mode setter returns success while ignoring mode | batch3/engine-core-findings.md:1326 | fixed | fixed L06: cublasSetMathMode returns HIPBLAS_STATUS_NOT_SUPPORTED for non-default modes; only default callers exist in tree |
+| engine-core 36 | hip-arch | Peer tile path disabled on HIP | batch3/engine-core-findings.md:1339 | fixed | fixed L06: HIP peer tile path stays q8_1 (tile kernels are Blackwell-only) but now logs once when a tile-eligible layout takes it; enabling needs AMD runtime row-equality proof (docs/testing-amd.md) |
+| engine-core 37 | hip-arch | HIP device acceptance broader than compiled targets | batch3/engine-core-findings.md:1370 | fixed | fixed L06: exact gfx arch acceptance vs compiled list (cuda_cc hip_arch_in_list, GpuCard.arch from gcnArchName, device_info exact check naming actual vs compiled); major/minor check narrowed to compiled families; gpu_select_test + engine_core_mediums_test |
+| engine-core 38 | hip-arch | Allocator granule model is CUDA-specific | batch3/engine-core-findings.md:1415 | fixed | fixed L06: allocator model backend-parameterized (device_malloc_bytes; HIP model named an upper bound, not a measurement, pending AMD allocation sweep), saturating rounding and caller sums/products |
+| engine-core 39 | correctness-robustness | Conversation store hashes are non-cryptographic and file identity is sampled | batch3/engine-core-findings.md:1433 | fixed | fixed L06: model identity is full-file SHA-256 truncated (no sampling); conversation/part keys and header/table hashes SHA-256 truncated, format bumped to 3; filename/header binding verified at open; payload block hashes remain XXH64 corruption checks. Residual: a writable cache dir can still forge a self-consistent file (no keyed MAC); identity cost is one full model read at startup |
+| engine-core 40 | correctness-robustness | Conversation store GC can delete parts used by another process | batch3/engine-core-findings.md:1478 | fixed | fixed L06: cross-process directory lock (flock/LockFileEx) over index/GC/drop/publish/load-open sections; all GC paths use the 60 s orphan-age grace; young invalid/missing-part files are skipped, not deleted. Residual: a process paused past the grace mid-publish can still lose a part; the load then fails closed and drops the entry |
+| engine-core 41 | concurrency-lifetime | Trace JSON does not escape reason/site and tmp name is predictable | batch3/engine-core-findings.md:1525 | fixed | fixed L06: chrome_json escapes reason/site/thread names; dump tmp is random-suffix exclusively created, synced before rename, directory synced after; trace_recorder_test + platform_file_write_test |
+| engine-core 42 | concurrency-lifetime | Linux pin_thread_to_cpus uses CPU_SET without bounds | batch3/engine-core-findings.md:1570 | fixed | fixed L06: Linux pin_thread_to_cpus validates joinable/non-empty/[0,CPU_SETSIZE); platform_cpu_test |
+| engine-core 43 | correctness-robustness | Windows DirectFile drain can return with inflight IO | batch3/engine-core-findings.md:1598 | fixed | fixed L06: Windows DirectFile drain returns failure with IO outstanding and close quarantines (leaks) handles/Reqs instead of resetting inflight; destructor leaks quarantined state. Windows runtime unproven; direct_file_async_test on Windows per docs/testing-amd.md |
+| engine-core 44 | silent-fallback | Windows MappedFile maps whole file and prefetch/release no-op | batch3/engine-core-findings.md:1645 | fixed | fixed L06: Windows MappedFile maps the requested window at allocation granularity (region_bytes observable), prefetch via PrefetchVirtualMemory, release drops whole pages from the working set and reports them; mapped_file_test. Windows runtime unproven |
+| engine-core 45 | bounds-overflow | Tier policy helpers trust negative/overflow inputs | batch3/engine-core-findings.md:1690 | fixed | fixed L06: tier_policy helpers clamp/saturate negative, NaN/inf and overflow inputs (count_use, crosses, repeat_miss, unified_*, place_of_rank, split_layers/owner_of, uniform_peer_slots, split_by_bytes size cap, local_slot, layer_slots bulk distribution, bus counts/shares, peer_groups, pieces, grow/holds_exact, pick_victim); tier_policy_test |
 | engine-core 46 | bounds-overflow | KV floor size/fit arithmetic can overflow or underflow | batch3/engine-core-findings.md:1735 | open | L07 |
 | engine-core 47 | bounds-overflow | Draft cumulative helpers divide/index without guards | batch3/engine-core-findings.md:1780 | open | L07 |
 | engine-core 48 | bounds-overflow | Weight map can stall on zero-byte trailing part; tally note unchecked | batch3/engine-core-findings.md:1825 | open | L07 |

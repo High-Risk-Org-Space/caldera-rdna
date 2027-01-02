@@ -61,6 +61,22 @@ static std::string cards(const GpuChoice& c) {
 }
 
 int main() {
+#if defined(BASALT_BACKEND_HIP)
+    // engine-core 37: exact gfx arch acceptance. The CI build compiles
+    // gfx1200 only, so a gfx1201 card (same 12.0) is refused as main.
+    {
+        GpuCard c = card(0, "RX 9070 XT", 12, 0, 640, 16);
+        c.arch = "gfx1201";
+        CHECK(!gpu_main_supported(c));
+        c.arch = "gfx1200";
+        CHECK(gpu_main_supported(c));
+        c.arch = "gfx1200:xnack-";
+        CHECK(gpu_main_supported(c));
+        c.arch = "gfx1101";
+        CHECK(!gpu_main_supported(c));
+    }
+#endif
+
     // Parsing: a number, a list, all; any other word (the removed "auto" too) gets the one error.
     {
         const char* want = "gpu \"%s\": expected a card number like 0, a list like 0,1 (the first is the main card), or all; see docs/configuration/gpus.md";
@@ -296,9 +312,15 @@ int main() {
         CHECK(!pick("all", none, "", "", false).error.empty());
         CHECK_STR(pick("", none, "", "", true).error, "gpu: no GPU is visible");
     }
-    // Under CUDA_VISIBLE_DEVICES the numbers count within its list, and the narrowed list keeps its tokens.
+    // Under the visible-devices list the numbers count within it, and the narrowed list keeps its tokens.
+    // The variable is backend-spelled: HIP reads HIP_VISIBLE_DEVICES, CUDA reads CUDA_VISIBLE_DEVICES.
     {
-        basalt::platform::set_env("CUDA_VISIBLE_DEVICES", "1,0");
+#if defined(BASALT_BACKEND_HIP)
+        const char* kVisibleEnv = "HIP_VISIBLE_DEVICES";
+#else
+        const char* kVisibleEnv = "CUDA_VISIBLE_DEVICES";
+#endif
+        basalt::platform::set_env(kVisibleEnv, "1,0");
         bool known = false;
         const std::vector<GpuCard> v = visible_gpus(known);
         CHECK(known && v.size() == 2);
@@ -306,12 +328,14 @@ int main() {
             CHECK_STR(v[0].token, "1");
             CHECK_STR(v[1].token, "0");
             apply_gpus(v, pick("1", v).cards);
-            const char* now = std::getenv("CUDA_VISIBLE_DEVICES");
+            const char* now = std::getenv(kVisibleEnv);
             CHECK_STR(now ? now : "", "0");
+#if !defined(BASALT_BACKEND_HIP)
             const char* order = std::getenv("CUDA_DEVICE_ORDER");
             CHECK_STR(order ? order : "", "PCI_BUS_ID");
+#endif
         }
-        basalt::platform::set_env("CUDA_VISIBLE_DEVICES", "-1");
+        basalt::platform::set_env(kVisibleEnv, "-1");
         CHECK(visible_gpus(known).empty() && known);
     }
     CHECK_STR(gpu_identity(3), "0,1,2");

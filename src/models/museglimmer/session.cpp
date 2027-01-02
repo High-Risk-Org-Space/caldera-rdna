@@ -70,7 +70,7 @@ uint64_t attach_bytes(const Pack& pack, int64_t, KvType, int sessions, bool draf
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+        sum = core::sat_add_bytes(sum, core::device_malloc_bytes(std::max<size_t>(bytes, 16)));
         return mark;
     };
     {
@@ -78,7 +78,7 @@ uint64_t attach_bytes(const Pack& pack, int64_t, KvType, int sessions, bool draf
         lay_shared(s, g, window_rows(sessions), sessions > 1, count, true, use_draft, pack.has_stq);
         if (sessions > 1) lay_shared(s, g, kRows, false, count, true, use_draft, pack.has_stq);   // the side scratch
     }
-    sum += core::cuda_malloc_bytes(PromptPath::bytes(g, use_draft, pack.has_stq));
+    sum = core::sat_add_bytes(sum, core::device_malloc_bytes(PromptPath::bytes(g, use_draft, pack.has_stq)));
     int32_t* pick = nullptr;
     float* lp = nullptr;
     DraftState ds;
@@ -90,12 +90,12 @@ uint64_t later_card_bytes(const Geometry& g, int sessions, bool drafter, bool ha
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+        sum = core::sat_add_bytes(sum, core::device_malloc_bytes(std::max<size_t>(bytes, 16)));
         return mark;
     };
     Shared s;
     lay_shared(s, g, window_rows(sessions), false, count, false, false, has_stq);
-    return sum + core::cuda_malloc_bytes(PromptPath::bytes(g, drafter && g.draft.layers > 0, has_stq));
+    return core::sat_add_bytes(sum, core::device_malloc_bytes(PromptPath::bytes(g, drafter && g.draft.layers > 0, has_stq)));
 }
 
 bool Shared::init(const MuseGlimmerModel& m, int rows, bool main, std::string& err, bool head) {

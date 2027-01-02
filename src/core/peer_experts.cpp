@@ -59,7 +59,14 @@ size_t act_row_bytes(int64_t n_embd) {
 /// Whether the current device runs the tile products for L: the tiles are built for Blackwell (an Ada peer keeps q8_1).
 bool tile_layer(const basalt::kernels::NativeExpertLayout& L) {
 #if defined(BASALT_BACKEND_HIP)
-    (void) L;
+    // The tile products are Blackwell kernels; on HIP a tile-eligible
+    // layout takes the q8_1 peer path. Say so once (engine-core 36)
+    // instead of silently running different numerics/performance.
+    if (basalt::kernels::moe::tile_layout_ok(L)) {
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true))
+            basalt::log::info("basalt", "peer experts: tile path is Blackwell-only; HIP peer uses q8_1 activations");
+    }
     return false;
 #else
     if (!basalt::kernels::moe::tile_layout_ok(L)) return false;

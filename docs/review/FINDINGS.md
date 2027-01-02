@@ -571,3 +571,30 @@ wired into CI) and grammar_tests cpu tests. No AMD GPU here or in CI:
 cpu tests execute, gpu tests compile/skip only, nothing here is
 AMD-runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L05: 196 open of 261 (13 already-fixed, 52 fixed).
+
+Lane L06 (engine-core 33-45, 13/13 fixed): directed rounding is real
+(residual-step method in directed_rounding.hpp, checked against fesetround
+over random patterns), cache hints use nontemporal/volatile loads instead
+of plain ones, nanosleep scales with its argument, and the high-priority
+stream downgrade is documented as a deliberate divergence; warp reductions
+are mask-correct with validated shuffle widths; cuBLAS math mode refuses
+non-default modes; the HIP peer tile path logs its q8_1 fallback once;
+device acceptance checks the exact gfx arch against the compiled list
+(gfx1200 refused by a gfx1201 build, both names in the message); the
+allocator model is backend-parameterized with the HIP figure named an
+upper bound and all dry-run sums saturate; conversation identity is a
+full-file SHA-256 (no sampling), keys/header/table hashes are SHA-256
+truncated at format 3 with filename/header binding at open, and GC/drop/
+publish/index run under a cross-process directory lock with the orphan-age
+grace on every GC path; trace JSON escapes its strings and dumps go
+through a random exclusively-created tmp synced before rename; Linux CPU
+pinning validates its set; Windows DirectFile drain failure quarantines
+instead of freeing in-flight IO; Windows MappedFile maps the requested
+window with real prefetch/release; tier policy helpers clamp/saturate
+negative, NaN and overflow inputs. Proof: engine_core_mediums_test,
+tier_policy_test, trace_recorder_test, platform_cpu_test,
+platform_file_write_test, mapped_file_test, gpu_select_test (newly wired
+into CI) cpu tests. No AMD GPU here or in CI and no Windows runtime: cpu
+tests execute, gpu/Windows paths compile/skip only, nothing here is
+AMD- or Windows-runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L06: 183 open of 261 (13 already-fixed, 65 fixed).
