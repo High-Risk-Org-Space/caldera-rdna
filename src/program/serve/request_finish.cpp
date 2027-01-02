@@ -79,7 +79,8 @@ Flow Request::complete() {
     const DoneCounts dc = done_counts();
     // the prompt tokens this request read - all the fresh ones, or as far as the prompt pass got when a cancel
     // stopped it part-way
-    fresh = n - resume;
+    fresh = std::max<int64_t>(n - resume, 0);
+    if (finish == nullptr) finish = "length";
     read_n = cancelled ? std::clamp<int64_t>(runtime_.pp_reached - resume, 0, fresh) : fresh;
     // DONE <generated> <prompt> <prompt ms> <decode ms> <finish> <drafts accepted> <drafts offered> <reused> [hits] [lookups]
     //      [RAM blobs] [file blobs] [file MB]   (file tiers; appended, so an older server reads the rest)

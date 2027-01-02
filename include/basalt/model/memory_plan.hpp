@@ -89,7 +89,11 @@ struct CardMemory {
     int64_t experts = 0;           ///< routed experts resident here at start
     int64_t experts_full = 0;      ///< resident once the whole context is in use (elastic KV takes their room)
     uint64_t expert_bytes = 0;
-    uint64_t used() const { return weights + kv + workspace + runtime + vision + expert_bytes; }
+    uint64_t used() const {   // saturating: pack-declared parts must not wrap small
+        uint64_t u = weights;
+        for (uint64_t v : {kv, workspace, runtime, vision, expert_bytes}) u = u > UINT64_MAX - v ? UINT64_MAX : u + v;
+        return u;
+    }
 };
 
 /// Host RAM the start takes.
@@ -101,7 +105,11 @@ struct HostMemory {
     uint64_t pinned = 0;           ///< other page-locked buffers: the token embedding, codebooks, checkpoints
     uint64_t pageable = 0;         ///< ordinary (non page-locked) host RAM the start takes, counted apart from `pinned`
     uint64_t available = 0;        ///< RAM available before the start
-    uint64_t total() const { return expert_bytes + ple + pinned + pageable; }
+    uint64_t total() const {
+        uint64_t u = expert_bytes;
+        for (uint64_t v : {ple, pinned, pageable}) u = u > UINT64_MAX - v ? UINT64_MAX : u + v;
+        return u;
+    }
 };
 
 /// The dry run's answer. An empty `reason` holds a plan; otherwise `reason` says why the model has none.

@@ -89,6 +89,7 @@ inline bool respell_offer(const HeldMeet& candidate, int64_t n, int64_t want, in
 
 /// The ids two sequences share from the start.
 inline int64_t shared_start(const int32_t* a, int64_t an, const int32_t* b, int64_t bn) {
+    if (a == nullptr || b == nullptr || an <= 0 || bn <= 0) return 0;
     const int64_t lim = std::min(an, bn);
     return lim > 0 ? std::mismatch(a, a + lim, b).first - a : 0;
 }
@@ -98,6 +99,7 @@ inline int64_t shared_start(const int32_t* a, int64_t an, const int32_t* b, int6
 /// the bytes agree.  The prompt may end inside the held ids' last token, or run on past them into the next message.
 template <class Bytes>
 bool spells_the_prompt(const int32_t* prompt, int64_t n, const int32_t* held, int64_t h, int64_t k, Bytes bytes) {
+    if (prompt == nullptr || held == nullptr || n < 0 || h < 0 || k < 0 || k > h || k > n) return false;
     int64_t hi = k;
     size_t hoff = 0;
     for (int64_t j = k; j < n; ++j) {

@@ -9,6 +9,10 @@
 #include <cstring>
 
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/system.hpp"
+#include "basalt/program/path_component.hpp"
+
+#include <filesystem>
 
 namespace basalt::program {
 
@@ -318,7 +322,7 @@ std::string sha256_hex(const std::string& data) {
     return out;
 }
 
-std::string community_model_slug(const std::string& model) { return lower_ascii(model); }
+std::string community_model_slug(const std::string& model) { return sanitize_path_component(lower_ascii(model)); }
 
 std::string community_run_id(const CommunityRow& r) {
     std::string t = "[" + json_quote(lower_ascii(r.submitter)) + "," + json_quote(r.model) + "," + json_quote(r.quant) + "," + json_quote(r.cpu) +
@@ -349,11 +353,23 @@ bool community_write_run(const std::string& dir, const CommunityRow& row_in, std
         }
     }
     if (!platform::make_dirs(folder)) { err = "cannot create " + folder; return false; }
+    std::error_code ec;
+    if (std::filesystem::is_symlink(folder, ec) || std::filesystem::is_symlink(path, ec)) {
+        err = "refusing to write through a symlink: " + path;
+        return false;
+    }
     const std::string text = community_row_text(row) + "\n";
-    std::FILE* f = platform::open_file_utf8(path, "wb");
+    // atomic: write beside the target under a process-unique name, then rename over it
+    const std::string tmp = path + ".tmp-" + std::to_string((long long) platform::process_id());
+    std::FILE* f = platform::open_file_utf8(tmp, "wb");
     if (!f) { err = "cannot write " + path; return false; }
     const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
-    if (std::fclose(f) != 0 || !ok) { err = "cannot write " + path; return false; }
+    if (std::fclose(f) != 0 || !ok || !platform::rename_replace(tmp, path)) {
+        std::error_code rm;
+        std::filesystem::remove(tmp, rm);
+        err = "cannot write " + path;
+        return false;
+    }
     if (edit) {
         edit->path = path;
         edit->row_text = community_row_text(row);

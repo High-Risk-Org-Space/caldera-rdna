@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -468,10 +469,17 @@ void mark_any_order(SchemaDocument& doc) {
 
 namespace {
 ToolForm g_tool_form;
-}
+std::mutex g_tool_form_mu;
+}  // namespace
 
-void set_tool_form(const ToolForm& form) { g_tool_form = form; }
-const ToolForm& tool_form() { return g_tool_form; }
+void set_tool_form(const ToolForm& form) {
+    std::lock_guard<std::mutex> lock(g_tool_form_mu);
+    g_tool_form = form;
+}
+ToolForm tool_form() {
+    std::lock_guard<std::mutex> lock(g_tool_form_mu);
+    return g_tool_form;
+}
 
 std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptions& opt, std::string& err) {
     const ToolForm& form = tool_form();

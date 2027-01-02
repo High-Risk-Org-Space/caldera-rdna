@@ -1,6 +1,8 @@
 // src/model/multi_gpu.cpp - see include/basalt/model/multi_gpu.hpp.
 #include "basalt/model/multi_gpu.hpp"
 
+#include "basalt/core/tier_policy.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -11,13 +13,18 @@ namespace basalt::model {
 
 namespace {
 
+// A share is usable only finite and positive: NaN/inf/negative operator or pack figures fall back to equal shares
+// rather than reaching lround/split math (F-16).
+bool usable_share(double v) { return std::isfinite(v) && v > 0; }
+
 std::vector<double> normalized(const std::vector<double>& w) {
     double sum = 0;
     bool known = !w.empty();
     for (double v : w) {
-        known = known && v > 0;
-        sum += v;
+        known = known && usable_share(v);
+        if (usable_share(v)) sum += v;
     }
+    known = known && std::isfinite(sum) && sum > 0;
     std::vector<double> out(w.size(), w.empty() ? 0.0 : 1.0 / (double) w.size());
     if (known)
         for (size_t i = 0; i < w.size(); ++i) out[i] = w[i] / sum;
@@ -44,7 +51,7 @@ bool nearest_fit(int L, size_t n, const std::vector<uint64_t>& below, const std:
     std::vector<std::vector<int64_t>> dp(n + 1, std::vector<int64_t>((size_t) L + 1, INF));
     std::vector<std::vector<int>> prev(n + 1, std::vector<int>((size_t) L + 1, -1));
     auto fits = [&](size_t card, int a, int e) {
-        return fixed[card] + below[(size_t) e] - below[(size_t) a] <= room[card];
+        return core::policy::sat_add(fixed[card], below[(size_t) e] - below[(size_t) a]) <= room[card];
     };
     for (int end = 1; end <= L - (int) n + 1; ++end)
         if (fits(0, 0, end)) dp[1][(size_t) end] = 0;
@@ -90,14 +97,18 @@ std::vector<int> GpuCards::peers() const {
 Shares shares_for(const GpuCards& c, ShareUse use) {
     Shares s;
     if (!c.given.empty() && c.given.size() == c.cards.size()) {
-        s.of = c.given;
-        s.from = "gpu-share";
-        return s;
+        bool ok = true;
+        for (double v : c.given) ok = ok && usable_share(v);
+        if (ok) {   // an invalid given share is ignored, not propagated
+            s.of = normalized(c.given);
+            s.from = "gpu-share";
+            return s;
+        }
     }
     std::vector<double> w;
     for (const GpuCards::Card& k : c.cards) w.push_back(use == ShareUse::Stages ? k.info.mem_gbps : (double) k.free);
     bool known = !w.empty();
-    for (double v : w) known = known && v > 0;
+    for (double v : w) known = known && usable_share(v);
     s.of = normalized(w);
     s.from = !known ? "equal" : use == ShareUse::Stages ? "bandwidth" : "free VRAM";
     return s;
@@ -116,6 +127,7 @@ std::string gib(uint64_t bytes) {
 }
 
 std::string cut_layers(const SplitCut& cut, size_t i, int n_layers) {
+    if (i >= cut.first.size()) return "layers ?-?";
     const int a = cut.first[i], e = i + 1 < cut.first.size() ? cut.first[i + 1] : n_layers;
     return "layers " + std::to_string(a) + "-" + std::to_string(e - 1);
 }
@@ -126,12 +138,12 @@ SplitCut split_cut(const GpuCards& c, const SplitSpec& s) {
     const int L = (int) s.layer.size();
     auto fixed = [&](size_t i) { return i < s.fixed.size() ? s.fixed[i] : 0; };
     auto room = [&](size_t i) { return i < s.room.size() ? s.room[i] : 0; };
-    if (n < 2 || L < (int) n) {
+    if (n < 2 || L < (int) n || L > 100000) {   // the cut search/DP is quadratic in pack-claimed layers
         cut.error = "gpu-mode split: " + std::to_string(L) + " layers over " + std::to_string(n) + " cards";
         return cut;
     }
     std::vector<uint64_t> below((size_t) L + 1, 0);
-    for (int l = 0; l < L; ++l) below[(size_t) l + 1] = below[(size_t) l] + s.layer[(size_t) l];
+    for (int l = 0; l < L; ++l) below[(size_t) l + 1] = core::policy::sat_add(below[(size_t) l], s.layer[(size_t) l]);
     const Shares sh = shares_for(c, ShareUse::Split);
     cut.first.assign(n, 0);
     if (c.diag_cut > 0) {
@@ -143,7 +155,7 @@ SplitCut split_cut(const GpuCards& c, const SplitSpec& s) {
         cut.first[1] = c.diag_cut;
     } else {
         uint64_t total = below[(size_t) L];
-        for (size_t i = 0; i < n; ++i) total += fixed(i);
+        for (size_t i = 0; i < n; ++i) total = core::policy::sat_add(total, fixed(i));
         double want = 0;
         uint64_t fixed_upto = 0;
         auto nothing = [&](size_t i) {
@@ -154,11 +166,11 @@ SplitCut split_cut(const GpuCards& c, const SplitSpec& s) {
         for (size_t i = 0; i + 1 < n; ++i) {
             // card i ends where cards 0..i come nearest their shares of every card's bytes, fixed included
             want += sh.of[i] * (double) total;
-            fixed_upto += fixed(i);
+            fixed_upto = core::policy::sat_add(fixed_upto, fixed(i));
             int best = cut.first[i];
             double best_off = -1;
             for (int b = cut.first[i]; b <= L; ++b) {
-                const double off = std::fabs((double) (fixed_upto + below[(size_t) b]) - want);
+                const double off = std::fabs((double) core::policy::sat_add(fixed_upto, below[(size_t) b]) - want);
                 if (best_off < 0 || off < best_off) {
                     best_off = off;
                     best = b;
@@ -174,7 +186,7 @@ SplitCut split_cut(const GpuCards& c, const SplitSpec& s) {
             bool fits_now = true;
             for (size_t i = 0; i < n && fits_now; ++i) {
                 const int e = i + 1 < n ? cut.first[i + 1] : L;
-                if (fixed(i) + below[(size_t) e] - below[(size_t) cut.first[i]] > room(i)) fits_now = false;
+                if (core::policy::sat_add(fixed(i), below[(size_t) e] - below[(size_t) cut.first[i]]) > room(i)) fits_now = false;
             }
             if (!fits_now) {
                 std::vector<uint64_t> fx(n), rm(n);
@@ -189,7 +201,7 @@ SplitCut split_cut(const GpuCards& c, const SplitSpec& s) {
     }
     for (size_t i = 0; i < n; ++i) {
         const int e = i + 1 < n ? cut.first[i + 1] : L;
-        cut.need.push_back(fixed(i) + below[(size_t) e] - below[(size_t) cut.first[i]]);
+        cut.need.push_back(core::policy::sat_add(fixed(i), below[(size_t) e] - below[(size_t) cut.first[i]]));
     }
     for (size_t i = 0; i < n; ++i)
         if (cut.need[i] > room(i)) {
@@ -210,22 +222,29 @@ std::vector<int> deal_experts(const std::vector<uint64_t>& bytes, const std::vec
     std::vector<int64_t> taken(n, 0);
     std::vector<bool> open(n, true);
     for (size_t i = 0; i < bytes.size(); ++i) {
-        // the least loaded open peer for its share takes it; one it no longer fits closes, and the next is asked
+        // the least loaded open peer for its share takes it; one it no longer fits closes, and the next is asked.
+        // An expert bigger than a peer's whole room is skipped for that peer without closing it: smaller experts
+        // behind it may still fit.
+        std::vector<bool> tried(n, false);
         for (;;) {
             int best = -1;
             double best_load = 0;
             for (size_t t = 0; t < n; ++t) {
-                if (!open[t]) continue;
-                const double share = t < shares.size() && shares[t] > 0 ? shares[t] : 1.0 / (double) n;
+                if (!open[t] || tried[t]) continue;
+                const double share = t < shares.size() && usable_share(shares[t]) ? shares[t] : 1.0 / (double) n;
                 const double load = (double) taken[t] / share;
                 if (best < 0 || load < best_load) {
                     best = (int) t;
                     best_load = load;
                 }
             }
-            if (best < 0) return owner;
+            if (best < 0) break;
             const size_t b = (size_t) best;
-            if (used[b] + bytes[i] > room[b]) {
+            if (bytes[i] > room[b]) {
+                tried[b] = true;
+                continue;
+            }
+            if (used[b] > room[b] - bytes[i]) {
                 open[b] = false;
                 continue;
             }
@@ -247,14 +266,15 @@ std::string peer_holds_nothing(const GpuCards& c, size_t card, const std::string
 std::vector<int> stage_cuts(const GpuCards& c, int n_layers, int lo) {
     const size_t n = c.cards.size();
     std::vector<int> first(n, 0);
-    if (n < 2) return first;
+    if (n < 2 || n_layers <= 0) return first;
     const Shares sh = shares_for(c, ShareUse::Stages);
     double cum = 0;
     for (size_t i = 1; i < n; ++i) {
         cum += sh.of[i - 1];
         const int floor = std::max(first[i - 1] + 1, i == 1 ? std::max(lo, 1) : 0);
         const int ceil = n_layers - (int) (n - i);
-        first[i] = std::clamp((int) std::lround(cum * (double) n_layers), floor, std::max(floor, ceil));
+        const double at = cum * (double) n_layers;
+        first[i] = std::clamp(std::isfinite(at) ? (int) std::lround(at) : floor, floor, std::max(floor, ceil));
     }
     return first;
 }
@@ -270,7 +290,8 @@ std::string gpu_start_line(const GpuCards& c) {
     else sh = {std::vector<double>(c.cards.size(), 1.0 / (double) c.cards.size()), "equal"};
     std::string line = std::string("gpus: ") + mode;
     for (size_t i = 0; i < c.cards.size(); ++i)
-        line += "; " + card_name(c.cards[i]) + (i == 0 ? " main" : std::string(" ") + mode) + ", share " + share_text(sh.of[i]);
+        line += "; " + card_name(c.cards[i]) + (i == 0 ? " main" : std::string(" ") + mode) + ", share " +
+                share_text(i < sh.of.size() ? sh.of[i] : 0.0);
     return line + " (" + sh.from + ")";
 }
 

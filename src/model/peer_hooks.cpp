@@ -20,18 +20,22 @@ PeerPlacement deal_peers(const GpuCards& c, const PeerSpec& s, const std::vector
             const std::vector<double> sh = peer_shares(c, ShareUse::Experts);
             if (sh.size() == rooms.size() && rooms.size() > 1) {
                 uint64_t all = 0;
-                for (uint64_t r : rooms) all += r;
-                for (size_t i = 0; i < rooms.size(); ++i) rooms[i] = std::min<uint64_t>(rooms[i], (uint64_t) (sh[i] * (double) all));
+                for (uint64_t r : rooms) all = core::policy::sat_add(all, r);
+                for (size_t i = 0; i < rooms.size(); ++i) {
+                    const double cap = sh[i] * (double) all;
+                    rooms[i] = std::min<uint64_t>(rooms[i], std::isfinite(cap) && cap > 0 ? (uint64_t) cap : 0);
+                }
             }
         }
         int homes = 0;
-        const core::policy::PeerBlocks b = core::policy::split_by_bytes(s.unit, rooms, s.reserve, s.block_most, homes);
+        const core::policy::PeerBlocks b =
+            core::policy::split_by_bytes(s.unit, rooms, s.reserves, s.reserve, s.block_most, homes);   // per-peer reserves honoured
         p.homes = homes;
         p.first.assign(n, 0);
         p.end.assign(n, 0);
-        for (size_t i = 0; i < b.lo.size() && i + 1 < n; ++i) {
-            p.first[i + 1] = b.lo[i];
-            p.end[i + 1] = b.hi[i];
+        for (size_t i = 0; i < b.lo.size() && i < b.hi.size() && i + 1 < n; ++i) {
+            p.first[i + 1] = std::clamp(b.lo[i], 0, (int) s.unit.size());
+            p.end[i + 1] = std::clamp(b.hi[i], p.first[i + 1], (int) s.unit.size());
         }
         if (homes == 0) {
             // the first peer whose block does not take one expert a layer (the first peer when none)
@@ -39,25 +43,29 @@ PeerPlacement deal_peers(const GpuCards& c, const PeerSpec& s, const std::vector
             if (!s.main_holds_all)
                 for (size_t i = n; i-- > 1;) {
                     uint64_t one = 0;
-                    for (int l = p.first[i]; l < p.end[i]; ++l) one += s.unit[(size_t) l];
-                    if (rooms[i - 1] < s.reserve + one) card = i;
+                    for (int l = p.first[i]; l < p.end[i] && l >= 0 && (size_t) l < s.unit.size(); ++l)
+                        one = core::policy::sat_add(one, s.unit[(size_t) l]);
+                    if (rooms[i - 1] < core::policy::sat_add(s.reserve_for(i - 1), one)) card = i;
                 }
             error = peer_holds_nothing(c, card, s.main_holds_all ? "the main card holds every expert" : "no room for an expert");
             return p;
         }
     } else if (s.deal == PeerDeal::Experts) {
         std::vector<uint64_t> net;
-        for (uint64_t r : rooms) net.push_back(r > s.reserve ? r - s.reserve : 0);
+        for (size_t i = 0; i < rooms.size(); ++i) {
+            const uint64_t res = s.reserve_for(i);
+            net.push_back(rooms[i] > res ? rooms[i] - res : 0);
+        }
         const std::vector<int> owner = deal_experts(s.unit, net, peer_shares(c, ShareUse::Experts));
         p.owner.assign(owner.size(), -1);
         p.held.assign(n, 0);
         p.bytes.assign(n, 0);
         for (size_t e = 0; e < owner.size(); ++e) {
-            if (owner[e] < 0) continue;
+            if (owner[e] < 0 || (size_t) owner[e] + 1 >= n) continue;
             const size_t card = (size_t) owner[e] + 1;
             p.owner[e] = (int) card;
             ++p.held[card];
-            p.bytes[card] += s.unit[e];
+            p.bytes[card] = core::policy::sat_add(p.bytes[card], s.unit[e]);
         }
         for (size_t i = 1; i < n; ++i)
             if (p.held[i] == 0) {
@@ -72,8 +80,9 @@ PeerPlacement deal_peers(const GpuCards& c, const PeerSpec& s, const std::vector
 std::string peer_part(const PeerPlacement& p, size_t card, int stage_layers) {
     std::string part;
     char b[96];
-    if (card < p.first.size() && p.end[card] > p.first[card]) {
-        std::snprintf(b, sizeof b, "%lld experts, layers %d-%d", (long long) (p.end[card] - p.first[card]) * p.homes, p.first[card],
+    if (card < p.first.size() && card < p.end.size() && p.end[card] > p.first[card]) {
+        std::snprintf(b, sizeof b, "%lld experts, layers %d-%d",
+                      (long long) core::policy::sat_mul_i64(p.end[card] - p.first[card], p.homes), p.first[card],
                       p.end[card] - 1);
         part = b;
     } else if (card < p.held.size() && p.held[card] > 0) {

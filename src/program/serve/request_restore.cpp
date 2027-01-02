@@ -376,12 +376,27 @@ Flow Request::restore() {
     const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
     const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
-    // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
+    // slot_ck stays valid: make_room parks idle slots but park_keep protects the source slot, and park_current
+    // moves only the solo chain/conversation store, never a slot chain. Reacquire by index and prove it below
+    // rather than trusting the pointer across those calls (F-32).
+    const std::ptrdiff_t slot_ck_at =
+        slot_ck != nullptr && slot_chain != nullptr && slot_ck >= slot_chain->data() &&
+                slot_ck < slot_chain->data() + (std::ptrdiff_t) slot_chain->size()
+            ? slot_ck - slot_chain->data()
+            : -1;
+    const std::vector<int32_t> slot_ck_ids = slot_ck != nullptr ? slot_ck->ids : std::vector<int32_t>{};
     if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    if (slot_ck != nullptr &&
+        (slot_chain == nullptr || slot_ck_at < 0 || (size_t) slot_ck_at >= slot_chain->size() ||
+         (*slot_chain)[(size_t) slot_ck_at].ids != slot_ck_ids)) {
+        std::printf("ERR the slot checkpoint moved while making room\n");
+        return Flow::error;
+    }
+    if (slot_ck != nullptr) slot_ck = &(*slot_chain)[(size_t) slot_ck_at];
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
         if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {

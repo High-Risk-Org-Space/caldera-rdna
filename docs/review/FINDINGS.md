@@ -546,3 +546,28 @@ gpu_check_test (newly wired into CI) cpu tests. No AMD GPU here or in
 CI: cpu tests execute, gpu tests compile/skip only, nothing here is
 AMD-runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L04: 204 open of 261 (13 already-fixed, 44 fixed).
+
+Lane L05 (native-parsing planner/bench/guard/serve, 8/8 fixed; ledger
+rows native-parsing F-16/F-17/F-18/F-19/F-20/F-26/F-32/F-33): planner
+arithmetic saturates instead of wrapping (tier_policy sat helpers across
+memory/peer/split planning), shares must be finite/positive, quadratic
+layer DPs capped, per-peer reserves honoured; PPL and bench KLD headers
+proven against file size before allocating, stream ids range-checked
+before narrowing, base vocab survives a stream; bench plan-answer
+quality flags allowlisted and scratch dirs exclusively created; model/
+arch strings sanitized or validated to one path component with atomic
+community writes; quality safetensors depth-capped with checked shape
+products and duplicate/trailing refusal; guard/script form globals are
+mutex snapshots, scan/refine/script contracts validated, bias cache
+cleared on rebuild and hard bans win over +inf/NaN; serve phase
+boundaries validate counts/pointers (prefix anchor, tail scan,
+checkpoint eviction, complete, checkpoint_at, decode window/accepted),
+slot checkpoint reacquired by index after make_room/park; suffix-sync
+task owns its ids, session indices guarded, ENC input capped and
+symlink outputs refused. Proof: multi_gpu_test, ppl_gate_test,
+ppl_gate_crafted_test, bench_guards_test, community_row_test,
+quality_suite_test, script_guard_test, program_header_tests (newly
+wired into CI) and grammar_tests cpu tests. No AMD GPU here or in CI:
+cpu tests execute, gpu tests compile/skip only, nothing here is
+AMD-runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L05: 196 open of 261 (13 already-fixed, 52 fixed).

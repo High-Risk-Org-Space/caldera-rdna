@@ -5,9 +5,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace basalt::core::policy {
+
+// Saturating arithmetic for planner figures that come from a pack's declared sizes: a wrapped sum/product would read as
+// a small need and hand out slots the card does not have, so overflow pins at the maximum and every comparison against
+// a real room then refuses. The general mechanism for F-16-style planner math.
+inline uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
+inline uint64_t sat_mul(uint64_t a, uint64_t b) { return a != 0 && b > UINT64_MAX / a ? UINT64_MAX : a * b; }
+inline uint64_t round256(uint64_t b) { return sat_mul((sat_add(b, 255)) / 256, 256); }
+inline int64_t sat_mul_i64(int64_t a, int64_t b) {
+    if (a <= 0 || b <= 0) return (a == 0 || b == 0) ? 0 : INT64_MIN;
+    return a > INT64_MAX / b ? INT64_MAX : a * b;
+}
+inline int clamp_i64_to_int(int64_t v) { return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int) v; }
 
 constexpr int kPromoteWindow = 64;              // tokens within which a repeat miss earns a VRAM slot
 constexpr uint64_t kPieceBytes = 1ull << 20;    // largest single promotion copy
@@ -69,10 +82,14 @@ struct Homes {
 /// only sizes the tier. What RAM cannot take stays in the file, so a shortfall of N places puts N experts there.
 inline Homes plan_homes(int n_expert, int main_slots, int peer_slots, int ram_slots, int ram_cap) {
     Homes h;
+    if (n_expert <= 0) return h;
+    main_slots = std::max(main_slots, 0);
+    peer_slots = std::max(peer_slots, 0);
+    ram_slots = std::max(ram_slots, 0);
     h.peer = peer_slots < n_expert ? peer_slots : n_expert;
     const int left = n_expert - h.peer;
     const int homed = main_slots < left ? main_slots : left;
-    const bool roomy = ram_cap < 0 ? ram_slots >= left : ram_cap >= left + homed;
+    const bool roomy = ram_cap < 0 ? ram_slots >= left : (int64_t) ram_cap >= (int64_t) left + homed;
     if (!roomy) h.main = homed;
     const int rest = left - h.main;
     h.ram = ram_slots < rest ? ram_slots : rest;
@@ -166,9 +183,9 @@ inline int owner_of(const PeerBlocks& b, int layer) {
 /// card leaves free. One card with every layer is the single second card's count.
 inline int uniform_peer_slots(const std::vector<uint64_t>& room, const std::vector<uint64_t>& block_bytes, uint64_t reserve,
                               int n_expert) {
-    uint64_t slots = (uint64_t) n_expert;
+    uint64_t slots = n_expert > 0 ? (uint64_t) n_expert : 0;
     for (size_t c = 0; c < room.size(); ++c)
-        slots = std::min<uint64_t>(slots, room[c] > reserve && block_bytes[c] > 0 ? (room[c] - reserve) / block_bytes[c] : 0);
+        slots = std::min<uint64_t>(slots, c < block_bytes.size() && room[c] > reserve && block_bytes[c] > 0 ? (room[c] - reserve) / block_bytes[c] : 0);
     return (int) slots;
 }
 /// Blocks sized to each card's room: the contiguous split, in card order and with every card holding at least one layer,
@@ -178,21 +195,22 @@ inline int uniform_peer_slots(const std::vector<uint64_t>& room, const std::vect
 /// are more cards than layers. Feasibility only falls as homes rise, so a binary search finds the best count; each count
 /// is checked exactly over every contiguous split (reach[c][i]: the first c cards can hold the first i layers). Filling
 /// each card as far as it goes is NOT enough when the cards' rooms differ: a big early block can starve a small card.
-inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const std::vector<uint64_t>& room, uint64_t reserve,
-                                 int n_expert, int& homes) {
+inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const std::vector<uint64_t>& room,
+                                 const std::vector<uint64_t>& reserves, uint64_t reserve, int n_expert, int& homes) {
     const int L = (int) layer_bytes.size(), n = (int) room.size();
     auto fill = [&](uint64_t h, PeerBlocks& b) {
         // from[c][i]: where card c-1's block starts when the first c cards hold exactly the first i layers, -1: cannot
         std::vector<std::vector<int>> from((size_t) n + 1, std::vector<int>((size_t) L + 1, -1));
         from[0][0] = 0;
         for (int c = 0; c < n; ++c) {
-            const uint64_t cap = room[(size_t) c] > reserve ? room[(size_t) c] - reserve : 0;
+            const uint64_t res = (size_t) c < reserves.size() ? reserves[(size_t) c] : reserve;
+            const uint64_t cap = room[(size_t) c] > res ? room[(size_t) c] - res : 0;
             for (int i = 0; i < L; ++i) {
                 if (from[(size_t) c][(size_t) i] < 0) continue;
                 uint64_t sum = 0;
                 for (int j = i; j < L; ++j) {   // card c takes layers [i, j]
-                    sum += layer_bytes[(size_t) j];
-                    if (h * sum > cap) break;
+                    sum = sat_add(sum, layer_bytes[(size_t) j]);
+                    if (sat_mul(h, sum) > cap) break;
                     if (from[(size_t) c + 1][(size_t) j + 1] < 0) from[(size_t) c + 1][(size_t) j + 1] = i;
                 }
             }
@@ -209,7 +227,7 @@ inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const
     };
     homes = 0;
     PeerBlocks best = split_layers(L, n > 0 ? n : 1);
-    if (n < 1 || n > L) return best;
+    if (n < 1 || n > L || L > 100000 || n_expert <= 0) return best;   // the DP is O(cards x layers^2): cap pack-claimed layers
     int lo = 1, hi = n_expert;
     PeerBlocks b;
     while (lo <= hi) {
@@ -223,6 +241,11 @@ inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const
         }
     }
     return best;
+}
+
+inline PeerBlocks split_by_bytes(const std::vector<uint64_t>& layer_bytes, const std::vector<uint64_t>& room, uint64_t reserve,
+                                 int n_expert, int& homes) {
+    return split_by_bytes(layer_bytes, room, {}, reserve, n_expert, homes);
 }
 
 /// A second-card slot in its own card's numbering: the card's first layer starts at 0. The tier's global slot of
@@ -350,18 +373,18 @@ inline int64_t slots_beside(uint64_t free_bytes, uint64_t keep, uint64_t one_eac
 /// reserve (`floor`), within the expert count and the slot cap (`cap` < 0: none).
 inline int64_t grow_slots(uint64_t free_bytes, uint64_t room, uint64_t floor, uint64_t one_each, int64_t per_layer, int n_expert, int64_t cap) {
     const int64_t limit = cap >= 0 && cap < n_expert ? cap : n_expert;
-    return slots_beside(free_bytes, room + floor, one_each, limit - per_layer);
+    return slots_beside(free_bytes, sat_add(room, floor), one_each, limit - per_layer);
 }
 
 /// Whether a tier of `base` + `ext` slots per layer honours an exact count of `asked` per layer (`asked` <= 0: auto,
 /// anything goes). The plan caps its slots at the count, so fewer than it means the card could not hold it.
-inline bool holds_exact(int64_t asked, int64_t base, int64_t ext) { return asked <= 0 || base + ext >= asked; }
+inline bool holds_exact(int64_t asked, int64_t base, int64_t ext) { return asked <= 0 || base >= asked - ext; }
 
 /// Slots per layer a lent arena opens again with: all `lent` when they fit above the reserve, else what fits above the
 /// tier's own room and the reserve.
 inline int64_t reclaim_slots(uint64_t free_bytes, uint64_t room, uint64_t floor, uint64_t one_each, int64_t lent) {
     const int64_t whole = slots_beside(free_bytes, floor, one_each, lent);
-    return whole == lent ? lent : slots_beside(free_bytes, room + floor, one_each, lent);
+    return whole == lent ? lent : slots_beside(free_bytes, sat_add(room, floor), one_each, lent);
 }
 
 /// The pinned expert of a layer to give up: the least recently used one not in `busy[0..n_busy)`; ties to the lowest id.

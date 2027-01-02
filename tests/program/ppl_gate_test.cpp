@@ -110,6 +110,16 @@ int main() {
         CHECK(moved > same + 0.01);
         CHECK(got[0][6] == "1");
     }
+    // F-17: token() bounds, stream ids range-checked before narrowing, base vocab survives a stream
+    CHECK(g.token(-1) == -1 && g.token(99999) == -1);
+    {
+        std::vector<int64_t> stream = {1, 2, (int64_t) 4294967296LL + 5, 3};
+        CHECK(!g.begin_stream(stream.data(), (int64_t) stream.size(), 1, 0, kVocab, err));
+        std::vector<int64_t> good = {1, 2, 3, 4};
+        CHECK(g.begin_stream(good.data(), (int64_t) good.size(), 1, 0, 100, err));   // another vocab for the stream
+        CHECK(g.begin(1, prompt.data(), (int64_t) prompt.size(), kVocab, err));       // base vocab unchanged
+        CHECK(g.finish(err));
+    }
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     if (g_fail == 0) std::printf("ppl_gate_test OK\n");

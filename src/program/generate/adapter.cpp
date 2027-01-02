@@ -16,6 +16,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/program/options.hpp"
+#include "basalt/program/path_component.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/protocol.hpp"
 #include "basalt/gpu/runtime.hpp"
@@ -46,7 +47,7 @@ std::string profile_key(const basalt::core::Json& meta) {
     using T = basalt::core::Json::Type;
     const basalt::core::Json* kv = meta.get("gguf_kv");
     const basalt::core::Json* arch = kv ? kv->get("general.architecture") : nullptr;
-    if (arch == nullptr || !arch->is_string() || arch->s.empty()) return {};
+    if (arch == nullptr || !arch->is_string() || !valid_path_component(arch->s)) return {};   // pack arch text: one component or no profile
     // the counts under the architecture's own prefix, or under the one other prefix a converter wrote them with
     std::string prefix = arch->s;
     if (kv->get(prefix + ".block_count") == nullptr) {

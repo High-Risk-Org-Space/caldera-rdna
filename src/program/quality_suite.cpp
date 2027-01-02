@@ -61,30 +61,31 @@ float f16_to_f32(uint16_t h) {
     return out;
 }
 
-bool skip_json_value(basalt::program::json::Scan& sc);
+bool skip_json_value(basalt::program::json::Scan& sc, int depth = 0);
 
-bool skip_json_array(basalt::program::json::Scan& sc) {
+bool skip_json_array(basalt::program::json::Scan& sc, int depth) {
     if (!sc.eat('[')) return false;
     if (sc.eat(']')) return true;
     for (;;) {
-        if (!skip_json_value(sc)) return false;
+        if (!skip_json_value(sc, depth + 1)) return false;
         if (sc.eat(']')) return true;
         if (!sc.eat(',')) return false;
     }
 }
 
-bool skip_json_object(basalt::program::json::Scan& sc) {
+bool skip_json_object(basalt::program::json::Scan& sc, int depth) {
     if (!sc.eat('{')) return false;
     if (sc.eat('}')) return true;
     for (;;) {
         std::string k;
-        if (!sc.str(k) || !sc.eat(':') || !skip_json_value(sc)) return false;
+        if (!sc.str(k) || !sc.eat(':') || !skip_json_value(sc, depth + 1)) return false;
         if (sc.eat('}')) return true;
         if (!sc.eat(',')) return false;
     }
 }
 
-bool skip_json_value(basalt::program::json::Scan& sc) {
+bool skip_json_value(basalt::program::json::Scan& sc, int depth) {
+    if (depth > 64) return false;   // a 128 MiB header of [[[[... must not exhaust the stack
     sc.ws();
     if (sc.i >= sc.s.size()) return false;
     const char c = sc.s[sc.i];
@@ -92,8 +93,8 @@ bool skip_json_value(basalt::program::json::Scan& sc) {
         std::string tmp;
         return sc.str(tmp);
     }
-    if (c == '{') return skip_json_object(sc);
-    if (c == '[') return skip_json_array(sc);
+    if (c == '{') return skip_json_object(sc, depth);
+    if (c == '[') return skip_json_array(sc, depth);
     if (c == 't' && sc.s.substr(sc.i, 4) == "true") { sc.i += 4; return true; }
     if (c == 'f' && sc.s.substr(sc.i, 5) == "false") { sc.i += 5; return true; }
     if (c == 'n' && sc.s.substr(sc.i, 4) == "null") { sc.i += 4; return true; }
@@ -133,15 +134,16 @@ bool parse_tensor_info(basalt::program::json::Scan& sc, TensorInfo& info) {
             std::string k;
             if (!sc.str(k) || !sc.eat(':')) return false;
             if (k == "dtype") {
-                if (!sc.str(info.dtype)) return false;
+                if (has_dtype || !sc.str(info.dtype)) return false;
                 has_dtype = true;
             } else if (k == "shape") {
+                if (has_shape) return false;
                 if (!sc.eat('[')) return false;
                 info.shape.clear();
                 if (!sc.eat(']')) {
                     for (;;) {
                         int64_t v = 0;
-                        if (!sc.integer(v)) return false;
+                        if (!sc.integer(v) || info.shape.size() >= 16) return false;
                         info.shape.push_back(v);
                         if (sc.eat(']')) break;
                         if (!sc.eat(',')) return false;
@@ -149,6 +151,7 @@ bool parse_tensor_info(basalt::program::json::Scan& sc, TensorInfo& info) {
                 }
                 has_shape = true;
             } else if (k == "data_offsets") {
+                if (has_off) return false;
                 int64_t b = 0, e = 0;
                 if (!sc.eat('[') || !sc.integer(b) || !sc.eat(',') || !sc.integer(e) || !sc.eat(']')) return false;
                 if (b < 0 || e < b) return false;
@@ -180,13 +183,13 @@ bool read_tensor_bytes(int fd, uint64_t data_base, uint64_t fsize, const std::st
         err = "tensor '" + name + "': unsupported dtype " + info.dtype;
         return false;
     }
-    uint64_t count = 1;
+    __int128 count128 = 1;
     for (int64_t d : info.shape) {
         if (d < 0) { err = "tensor '" + name + "': negative shape"; return false; }
-        count *= static_cast<uint64_t>(d);
+        count128 *= d;
     }
     const uint64_t nbytes = info.off_end - info.off_begin;
-    if (count * static_cast<uint64_t>(ds) != nbytes) {
+    if (count128 * ds != nbytes) {   // checked in __int128: [2^61+1] I64 cannot wrap to 8 bytes
         err = "tensor '" + name + "': byte length does not match shape and dtype";
         return false;
     }
@@ -194,6 +197,7 @@ bool read_tensor_bytes(int fd, uint64_t data_base, uint64_t fsize, const std::st
         err = "tensor '" + name + "': data offsets exceed file size";
         return false;
     }
+    const uint64_t count = (uint64_t) count128;   // nbytes is inside the file, so count fits
     elem_count = static_cast<size_t>(count);
     raw.resize(static_cast<size_t>(nbytes));
     if (nbytes > 0 && !basalt::platform::pread_all(fd, raw.data(), nbytes, data_base + info.off_begin)) {
@@ -244,6 +248,7 @@ bool read_i32_tensor(int fd, uint64_t data_base, uint64_t fsize, const std::stri
         for (size_t i = 0; i < n; ++i) {
             int64_t v = 0;
             std::memcpy(&v, raw.data() + i * 8, 8);
+            if (v < INT32_MIN || v > INT32_MAX) { err = "tensor '" + name + "': value outside int32"; return false; }
             out[i] = static_cast<int32_t>(v);
         }
     } else {
@@ -269,6 +274,7 @@ bool read_u8_tensor(int fd, uint64_t data_base, uint64_t fsize, const std::strin
         for (size_t i = 0; i < n; ++i) {
             int32_t v = 0;
             std::memcpy(&v, raw.data() + i * 4, 4);
+            if (v < 0 || v > 255) { err = "tensor '" + name + "': value outside uint8"; return false; }
             out[i] = static_cast<uint8_t>(v);
         }
     } else if (info.dtype == "I64") {
@@ -276,6 +282,7 @@ bool read_u8_tensor(int fd, uint64_t data_base, uint64_t fsize, const std::strin
         for (size_t i = 0; i < n; ++i) {
             int64_t v = 0;
             std::memcpy(&v, raw.data() + i * 8, 8);
+            if (v < 0 || v > 255) { err = "tensor '" + name + "': value outside uint8"; return false; }
             out[i] = static_cast<uint8_t>(v);
         }
     } else {
@@ -394,6 +401,7 @@ bool load_reference(const std::string& path, Reference& ref, std::string& err) {
         return false;
     }
     std::map<std::string, TensorInfo> tensors;
+    bool seen_metadata = false;
     if (!sc.eat('}')) {
         for (;;) {
             std::string key;
@@ -402,13 +410,18 @@ bool load_reference(const std::string& path, Reference& ref, std::string& err) {
                 return false;
             }
             if (key == "__metadata__") {
+                if (seen_metadata) { err = path + ": duplicate __metadata__"; return false; }
+                seen_metadata = true;
                 if (!sc.eat('{')) { err = path + ": malformed __metadata__"; return false; }
                 if (!sc.eat('}')) {
                     for (;;) {
                         std::string mk;
                         if (!sc.str(mk) || !sc.eat(':')) { err = path + ": malformed __metadata__"; return false; }
                         if (mk == "model") {
-                            if (!sc.str(ref.model_name)) { err = path + ": malformed __metadata__.model"; return false; }
+                            if (!ref.model_name.empty() || !sc.str(ref.model_name)) {
+                                err = path + ": duplicate or malformed __metadata__.model";
+                                return false;
+                            }
                         } else {
                             if (!skip_json_value(sc)) { err = path + ": malformed __metadata__ value"; return false; }
                         }
@@ -422,7 +435,10 @@ bool load_reference(const std::string& path, Reference& ref, std::string& err) {
                     err = path + ": malformed tensor entry '" + key + "'";
                     return false;
                 }
-                tensors.emplace(std::move(key), std::move(info));
+                if (!tensors.emplace(key, std::move(info)).second) {
+                    err = path + ": duplicate tensor '" + key + "'";
+                    return false;
+                }
             }
             if (sc.eat('}')) break;
             if (!sc.eat(',')) {
@@ -432,6 +448,11 @@ bool load_reference(const std::string& path, Reference& ref, std::string& err) {
         }
     }
 
+    sc.ws();
+    if (sc.i != header.size()) {
+        err = path + ": trailing garbage in safetensors header";
+        return false;
+    }
     const uint64_t data_base = 8 + header_len;
     if (!read_i64_tensor(g.fd, data_base, fsize, "conv_off", tensors, ref.conv_off, err)) return false;
     if (!read_i64_tensor(g.fd, data_base, fsize, "row_off", tensors, ref.row_off, err)) return false;

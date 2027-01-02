@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1392 | 12678 |
+| cpp | 1396 | 12697 |
 | cuda | 283 | 5510 |
 | javascript | 22 | 543 |
 | powershell | 1 | 3 |
 | python | 362 | 6964 |
 | shell | 7 | 11 |
 
-Total: 2088 source files, 25720 function
-definitions. Call edges: 37645 resolved to one definition,
-52737 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 57342 external/unresolved
+Total: 2092 source files, 25739 function
+definitions. Call edges: 37693 resolved to one definition,
+52800 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 57396 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -66,8 +66,8 @@ in `ANALYSIS.md`.
 | `tools/convert` | 1514 | 78 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1156 | 152 | 15 |
-| `engine/core` | 1133 | 82 | 4 |
-| `engine/program` | 972 | 74 | 0 |
+| `engine/core` | 1139 | 82 | 4 |
+| `engine/program` | 980 | 76 | 0 |
 | `engine/models/deepseek41` | 961 | 67 | 139 |
 | `tests/kernels` | 676 | 79 | 11 |
 | `engine/prefill` | 633 | 26 | 182 |
@@ -81,10 +81,10 @@ in `ANALYSIS.md`.
 | `tests/core` | 446 | 60 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 380 | 17 | 0 |
-| `tests/program` | 348 | 60 | 0 |
+| `tests/program` | 351 | 62 | 0 |
 | `serve/engine` | 326 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
-| `engine/model` | 274 | 27 | 0 |
+| `engine/model` | 276 | 27 | 0 |
 | `serve/models` | 263 | 16 | 0 |
 | `engine/models/glm5next` | 251 | 29 | 33 |
 | `engine/dense` | 236 | 6 | 0 |

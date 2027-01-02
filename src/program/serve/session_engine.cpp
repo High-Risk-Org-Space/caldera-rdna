@@ -1,5 +1,6 @@
 // src/program/serve/session_engine.cpp - the shared server over a model's ModelSession: one token per window.
 #include "basalt/core/gpu_mem_info.hpp"
+#include <filesystem>
 #include "session_engine.hpp"
 
 #include "batch_plan.hpp"
@@ -197,7 +198,9 @@ public:
     int sched_running_ = -1, sched_swapped_ = -1;
     int64_t preempted_total_ = 0;
     bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
-    basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
+    basalt::model::ModelSession& slot_session(int b) override {
+        return *sessions_[b >= 0 && (size_t) b < sessions_.size() ? (size_t) b : 0];
+    }
     // VRAM <mib>: the session leaves that much free from now on; VRAM alone: the start's reserve.  One reply line.
     bool vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) override {
         char* end = nullptr;
@@ -898,7 +901,7 @@ public:
         // a session with no running state (running_bytes() == 0, adapter.hpp) has nothing to checkpoint;
         // skip it the way reserve_checkpoints() already does, instead of failing the request with the
         // adapter's "this model keeps no checkpoint"
-        if (o.prompt_cache <= 0 || to < 1 || session().running_bytes() == 0) return true;
+        if (o.prompt_cache <= 0 || to < 1 || to > (int64_t) prompt.size() || session().running_bytes() == 0) return true;
         ckd_finish();   // the save before this one lands first; one that failed has left the chain
         if (touch_check(to, source)) return true;
         const std::vector<int32_t> ids(prompt.begin(), prompt.begin() + to);
@@ -1265,10 +1268,16 @@ public:
         return false;
     }
 
-    basalt::model::ModelSession& session() { return *sessions_[(size_t) active_]; }
+    basalt::model::ModelSession& session() {
+        return *sessions_[active_ >= 0 && (size_t) active_ < sessions_.size() ? (size_t) active_ : 0];
+    }
     int active_slot() const { return active_; }
-    void set_active(int slot) { active_ = slot; }
-    void set_slot_sampling(int slot, const basalt::kernels::SamplerParams& sp) { slot_sampling[(size_t) slot] = sp; }
+    void set_active(int slot) {   // an out-of-range slot is refused, never indexed later
+        if (slot >= 0 && (size_t) slot < sessions_.size()) active_ = slot;
+    }
+    void set_slot_sampling(int slot, const basalt::kernels::SamplerParams& sp) {
+        if (slot >= 0 && (size_t) slot < slot_sampling.size()) slot_sampling[(size_t) slot] = sp;
+    }
     const basalt::model::ModelDesc& desc() const { return model_.desc(); }
     /// The solo windows' policy (basalt/spec/draft_policy.hpp; the batch windows' is bpolicy): learns this machine's round
     /// times and the drafter's acceptance across requests.
@@ -1644,10 +1653,11 @@ private:
     void prompt_sfx_begin() override {
         const bool eligible = rt_.sfx && (!in_slot || solo_req) && max_new > 0 &&
                               n - read_from >= 1024 && !ids32.empty();
-        const int32_t* const data = ids32.data();
-        const size_t count = ids32.size();
-        sfx_sync_.start(eligible, [this, data, count]() {
-            rt_.sfx->sync(data, count);
+        // The task owns a copy of the ids: its lifetime no longer depends on finish() preceding any ids32
+        // mutation on the request thread (F-33).
+        std::vector<int32_t> owned = eligible ? ids32 : std::vector<int32_t>{};
+        sfx_sync_.start(eligible, [this, owned = std::move(owned)]() {
+            rt_.sfx->sync(owned.data(), owned.size());
             if (runtime_.text_tokenizer.loaded()) {
                 rt_.sfx->index_prompt_views(
                     [this](int32_t id) { return runtime_.token_bytes(id); },
@@ -2011,7 +2021,7 @@ Flow SessionRequest::prepare_image() {
     if (const Flow flow = begin_quality_gate(runtime_.o.ppl_base, runtime_.o.ppl_out, max_verify_window()); flow != Flow::proceed) return flow;
     if (!geni) return Flow::proceed;
     std::string bad;
-    if (n <= 0) bad = "empty prompt";
+    if (n <= 0 || n > (int64_t) ids.size()) bad = "empty prompt";
     std::FILE* ef = bad.empty() ? basalt::platform::open_file_utf8(emb_path, "rb") : nullptr;
     if (bad.empty() && ef == nullptr) bad = "cannot open " + emb_path;
     bool manifest = false;
@@ -2037,7 +2047,8 @@ Flow SessionRequest::prepare_image() {
             if (!rt_.media_cache.get(handle, b)) { bad = "media cache miss"; break; }
             hdr[1] = b.n_rows;
         } else {
-            if (std::fread(hdr, sizeof(int32_t), 5, ef) != 5 || hdr[0] != kEmbeddingsMagic || hdr[1] < 1 || hdr[4] < 1 ||
+            if (std::fread(hdr, sizeof(int32_t), 5, ef) != 5 || hdr[0] != kEmbeddingsMagic || hdr[1] < 1 || hdr[1] > n ||
+                hdr[4] < 1 || hdr[4] > 65536 || (int64_t) hdr[1] * hdr[4] > (1 << 28) ||
                 (expected_embd > 0 && (int64_t) hdr[4] != expected_embd)) { bad = "bad embeddings file"; break; }
         }
         int64_t run = 0;
@@ -2492,7 +2503,10 @@ void SessionRuntime::enc_command(const std::string& cmd) {
                 fail = "video has no frames";
             } else {
                 const size_t per = patches.size() / (size_t) groups;
-                std::FILE* fo = basalt::platform::open_file_utf8(opath, "wb");
+                std::error_code ec;
+                if (std::filesystem::is_symlink(opath, ec) || std::filesystem::is_directory(opath, ec))
+                    fail = "refusing ENCV output through a symlink or directory: " + opath;
+                std::FILE* fo = fail.empty() ? basalt::platform::open_file_utf8(opath, "wb") : nullptr;
                 const int we = errno;                       // the code from the failed open, taken at the failing call
                 if (!fo) fail = "cannot write " + opath + " (errno " + std::to_string(we) + ")";
                 for (int gi = 0; fail.empty() && gi < groups; ++gi) {
@@ -2514,13 +2528,20 @@ void SessionRuntime::enc_command(const std::string& cmd) {
         in >> word;
         std::vector<std::string> words;
         while (in >> word) words.push_back(word);
-        if (words.empty() || words.size() % 2 != 0) fail = "expected: ENC <image> <out> ...";
+        if (words.empty() || words.size() % 2 != 0 || words.size() > 128) fail = "expected: ENC <image> <out> ... (at most 64 images)";
         for (size_t i = 0; i + 1 < words.size() && fail.empty(); i += 2) {
             std::vector<uint8_t> bytes;
+            uint64_t image_bytes = 0;
+            if (!basalt::platform::file_size(words[i], image_bytes) || image_bytes > (64ull << 20)) {
+                fail = "image " + words[i] + " is missing or over the 64 MiB ENC input cap";
+                break;
+            }
             if (std::FILE* fi = basalt::platform::open_file_utf8(words[i], "rb")) {
                 uint8_t buf[16384];
-                for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi)) > 0;)
+                for (size_t got = 0; (got = std::fread(buf, 1, sizeof buf, fi)) > 0;) {
+                    if (bytes.size() + got > (64ull << 20)) { bytes.clear(); break; }
                     bytes.insert(bytes.end(), buf, buf + got);
+                }
                 std::fclose(fi);
             }
             std::vector<float> rows;
@@ -2530,6 +2551,14 @@ void SessionRuntime::enc_command(const std::string& cmd) {
             const basalt::model::Result er = bytes.empty() ? basalt::model::Result{basalt::model::Status::Error, "cannot read the image " + words[i]}
                                                            : session().encode_image(bytes.data(), bytes.size(), rows, rows_n, grid);
             if (!er.ok()) { fail = er.message; break; }
+            {   // the protocol writer is the trusted front-end (it already owns GEN/QUIT on this pipe), but an
+                // output that is a symlink or a directory is refused rather than followed/clobbered
+                std::error_code ec;
+                if (std::filesystem::is_symlink(words[i + 1], ec) || std::filesystem::is_directory(words[i + 1], ec)) {
+                    fail = "refusing ENC output through a symlink or directory: " + words[i + 1];
+                    break;
+                }
+            }
             std::FILE* fo = basalt::platform::open_file_utf8(words[i + 1], "wb");
             const int we = errno;                           // the code from the failed open, before write_record/fclose touch it
             const bool ok = fo && write_record(fo, rows, rows_n, grid);

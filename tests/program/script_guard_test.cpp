@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -223,6 +224,21 @@ int main() {
     test_classify();
     test_decode_pack_bytes();
     test_vocab_and_guard();
+    {   // F-26: rebuild clears the bias cache (no stale size), hard ban wins over +inf/NaN request bias
+        ScriptVocab sv;
+        sv.build(std::vector<std::string>{"a", "\xD0\x96"}, {});   // latin, cyrillic
+        check(sv.bias(kScriptCyrillic, true)->size() == 2, "bias size before rebuild");
+        sv.build(std::vector<std::string>{"a", "b", "c"}, {});
+        check(sv.bias(kScriptCyrillic, true)->size() == 3, "bias size after rebuild (cache cleared)");
+        ScriptVocab sv2;
+        sv2.build(std::vector<std::string>{"a", "\xD0\x96"}, {});
+        std::vector<float> out;
+        const float inf = std::numeric_limits<float>::infinity();
+        sv2.combined_bias({0.0f, inf}, kScriptCyrillic, true, out);
+        check(out.size() == 2 && out[1] == -inf, "hard ban wins over +inf");
+        sv2.combined_bias({0.0f, std::numeric_limits<float>::quiet_NaN()}, kScriptCyrillic, false, out);
+        check(out[1] == -10.0f, "NaN request bias sanitized");
+    }
     if (g_fail == 0) std::printf("script_guard_test: all passed\n");
     return g_fail == 0 ? 0 : 1;
 }

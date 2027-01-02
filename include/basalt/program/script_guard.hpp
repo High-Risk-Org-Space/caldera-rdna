@@ -46,10 +46,17 @@ public:
     void build(const std::vector<std::string>& token_bytes, const std::vector<int32_t>& end_ids);
     void build(const grammar::Vocab& vocab);
 
-    bool empty() const { return scripts_.empty(); }
-    size_t size() const { return scripts_.size(); }
+    bool empty() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return scripts_.empty();
+    }
+    size_t size() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return scripts_.size();
+    }
 
     uint16_t token_script(int32_t id) const {
+        std::lock_guard<std::mutex> lock(mu_);
         return (id >= 0 && (size_t) id < scripts_.size()) ? scripts_[(size_t) id] : 0;
     }
 
@@ -92,6 +99,7 @@ struct ScriptGuard {
                       const std::vector<int64_t>& eos_ids, const std::vector<float>& req_bias,
                       ResampleFn&& resample) {
         if (!on || banned_mask == 0 || sv == nullptr || sv->empty()) return true;
+        if (out == nullptr || first < 0 || max_emit <= first || emit_a < first) return false;
         const int limit = std::min(emit_a, max_emit - 1);
         int miss = -1;
         for (int i = first; i <= limit; ++i) {

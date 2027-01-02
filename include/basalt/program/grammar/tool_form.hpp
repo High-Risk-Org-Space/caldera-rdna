@@ -26,6 +26,7 @@ struct ToolForm {
 
 /// The running model's form; a tool grammar is refused until a model set it.
 void set_tool_form(const ToolForm& form);
-const ToolForm& tool_form();
+/// A snapshot copy under a mutex: a config change mid-request cannot tear a reader's form (F-26).
+ToolForm tool_form();
 
 }  // namespace basalt::program::grammar

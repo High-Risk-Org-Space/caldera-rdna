@@ -9,6 +9,19 @@
 
 namespace basalt::model {
 
+namespace {
+using core::policy::clamp_i64_to_int;
+using core::policy::round256;
+using core::policy::sat_add;
+using core::policy::sat_mul;
+using core::policy::sat_mul_i64;
+int64_t sat_add_i64(int64_t a, int64_t b) {
+    if (b > 0 && a > INT64_MAX - b) return INT64_MAX;
+    if (b < 0 && a < INT64_MIN - b) return INT64_MIN;
+    return a + b;
+}
+}  // namespace
+
 void ModelAdapter::plan_memory(const MemoryAsk& ask, MemoryPlan& out) const {
     (void) ask;
     out.reason = std::string(arch()) + ": this model's start sizes its memory as it allocates, with no dry run";
@@ -23,7 +36,7 @@ void reclaim(CardRoom& r, uint64_t bytes) {
 bool MemoryPlan::fits_full() const {
     if (!why.empty()) return false;
     int64_t held = 0;
-    for (const CardMemory& c : cards) held += c.experts_full;
+    for (const CardMemory& c : cards) held = sat_add_i64(held, c.experts_full);
     return held >= experts_total;
 }
 
@@ -37,13 +50,13 @@ std::string plan_kv_floor(int64_t floor, const std::vector<KvFloorAt>& cards, st
         const uint64_t bytes = plan.bytes(floor);
         laid[i] = {bytes, bytes > c.held ? bytes - c.held : 0, plan.conv ? plan.conv(plan.context) : 0};
         const uint64_t budget = c.budget > c.unmapped ? c.budget - c.unmapped : 0;
-        rooms.push_back({c.shape.label, plan, core::kv_floor_room(budget, c.free + c.held, c.shape.after)});
+        rooms.push_back({c.shape.label, plan, core::kv_floor_room(budget, sat_add(c.free, c.held), c.shape.after)});
     }
     return core::kv_floor_refusal(floor, rooms);
 }
 
 void lay_kv_floor(CardMemory& c, const KvFloorLaid& l, TierAsk* t) {
-    c.kv += l.extra;
+    c.kv = sat_add(c.kv, l.extra);
     c.kv_full = std::max(c.kv_full, c.kv);
     if (t) {
         t->kv_floor = l.bytes;
@@ -57,32 +70,33 @@ void settle(MemoryPlan& p) {
         return;
     }
     int64_t held = 0;
-    for (const CardMemory& c : p.cards) held += c.experts;
+    for (const CardMemory& c : p.cards) held = sat_add_i64(held, c.experts);
     p.verdict = held >= p.experts_total && p.fits_full() ? "fits" : "ram";
 }
 
 TierFit plan_tier(const TierAsk& a) {
     TierFit f;
+    if (a.n_expert <= 0 || a.blob.size() > 100000) return f;   // pack-claimed counts: no experts / absurd layers, no plan
     for (uint64_t b : a.blob) {
-        f.one_each += (b + 255) / 256 * 256;
-        f.one_each_ram += b;
+        f.one_each = sat_add(f.one_each, round256(b));
+        f.one_each_ram = sat_add(f.one_each_ram, b);
     }
-    if (f.one_each == 0) return f;
+    if (f.one_each == 0 || f.one_each_ram == 0) return f;
     // ExpertTier::open: the copies and the homes the card holds beside each arrangement's reserve, a held KV floor counted
     // free up to the caches' room
     const auto credit = [&](uint64_t beside) { return core::policy::kv_floor_credit(a.kv_floor, a.kv_floor_one_conv, a.caches, beside, a.modules); };
-    const auto slots = [&](uint64_t room, uint64_t keep) { return (int) core::policy::slots_beside(room, keep, f.one_each, a.n_expert); };
-    int copies = slots(a.free + credit(a.copies), a.copies + a.vram_floor);
-    int main_homes = slots(a.free + credit(a.homes), a.homes + a.vram_floor);
+    const auto slots = [&](uint64_t room, uint64_t keep) { return clamp_i64_to_int(core::policy::slots_beside(room, keep, f.one_each, a.n_expert)); };
+    int copies = slots(sat_add(a.free, credit(a.copies)), sat_add(a.copies, a.vram_floor));
+    int main_homes = slots(sat_add(a.free, credit(a.homes)), sat_add(a.homes, a.vram_floor));
     if (a.cap >= 0) {
-        copies = (int) std::min<int64_t>(copies, a.cap);
-        main_homes = (int) std::min<int64_t>(main_homes, a.cap);
+        copies = clamp_i64_to_int(std::min<int64_t>(copies, a.cap));
+        main_homes = clamp_i64_to_int(std::min<int64_t>(main_homes, a.cap));
     }
     // the RAM tier: its places above the reserve and the spare each layer keeps; the machine's room decides homes or copies
     uint64_t tier_reserve = a.ram_reserve;
     const auto ram_slots = [&] {
         const uint64_t places = core::ram_tier_room(a.host_available, tier_reserve, true) / f.one_each_ram;
-        return (int) std::min<uint64_t>(places > 0 ? places - 1 : 0, (uint64_t) a.n_expert);
+        return clamp_i64_to_int((int64_t) std::min<uint64_t>(places > 0 ? places - 1 : 0, (uint64_t) a.n_expert));
     };
     const uint64_t whole = core::ram_tier_room(a.host_total > a.host_buffers ? a.host_total - a.host_buffers : 0, a.ram_reserve, true);
     const uint64_t cap_places = whole / f.one_each_ram;
@@ -90,9 +104,9 @@ TierFit plan_tier(const TierAsk& a) {
     core::policy::Homes h = core::policy::plan_homes(a.n_expert, main_homes, a.peer_slots, ram_slots(), ram_cap);
     if (h.file > 0) {   // experts read from the file: the OS file cache keeps its floor beside the reserve
         core::FileCache cache;
-        for (uint64_t b : a.blob) cache.layer_bytes = std::max<uint64_t>(cache.layer_bytes, (uint64_t) a.n_expert * b);
-        tier_reserve = a.ram_reserve + core::file_cache_keep(a.host_available, a.ram_reserve, true,
-                                                             (uint64_t) (h.ram + h.file + 1) * f.one_each_ram, cache);
+        for (uint64_t b : a.blob) cache.layer_bytes = std::max<uint64_t>(cache.layer_bytes, sat_mul((uint64_t) a.n_expert, b));
+        tier_reserve = sat_add(a.ram_reserve, core::file_cache_keep(a.host_available, a.ram_reserve, true,
+                                                                    sat_mul((uint64_t) ((int64_t) h.ram + h.file + 1), f.one_each_ram), cache));
         h = core::policy::plan_homes(a.n_expert, main_homes, a.peer_slots, ram_slots(), ram_cap);
     }
     f.room = main_homes;
@@ -103,7 +117,7 @@ TierFit plan_tier(const TierAsk& a) {
     f.base = h.main > 0 ? h.main : copies;
     if (h.main == 0 && f.base < a.top_k) return f;   // the tier refuses: not enough device memory
     // plan_ext: the slots beside the base arena and a short prompt's reserve, while experts are left to cache
-    const uint64_t taken = (uint64_t) f.base * f.one_each;
+    const uint64_t taken = f.base > 0 ? sat_mul((uint64_t) f.base, f.one_each) : 0;
     const bool ext_source = h.main == 0 || h.peer + h.ram + h.file > 0;
     const int64_t ext = f.base < a.n_expert && ext_source
                             ? core::policy::grow_slots(a.free > taken ? a.free - taken : 0, a.beside_homes + a.modules, a.vram_floor,
@@ -114,14 +128,14 @@ TierFit plan_tier(const TierAsk& a) {
 }
 
 void plan_tier_card(CardMemory& c, TierAsk t, int n_layers, const std::string& refusal, MemoryPlan& p, const TierPeers* peers) {
-    const uint64_t before = c.weights + c.kv + c.workspace + c.runtime + c.vision;
+    const uint64_t before = sat_add(sat_add(sat_add(sat_add(c.weights, c.kv), c.workspace), c.runtime), c.vision);
     t.free = c.free > before ? c.free - before : 0;
     const size_t at = p.cards.size();
     p.cards.push_back(c);
     if (peers != nullptr && peers->rooms.size() > 1) {   // ExpertTier::peer_spec: blocks of layers, one slot of each a unit
         PeerSpec s;
         s.deal = PeerDeal::Blocks;
-        for (uint64_t b : t.blob) s.unit.push_back((b + 255) / 256 * 256);
+        for (uint64_t b : t.blob) s.unit.push_back(round256(b));
         s.block_most = t.n_expert;
         s.reserve = peers->reserve;
         s.reserves = peers->reserves;
@@ -132,21 +146,22 @@ void plan_tier_card(CardMemory& c, TierAsk t, int n_layers, const std::string& r
     TierFit f = plan_tier(t);
     if (p.why.empty() && f.main == 0 && f.base < t.top_k) p.why = refusal;
     if (!p.why.empty()) f = {};
-    c.experts = f.start * n_layers;
-    c.expert_bytes = (uint64_t) f.start * f.one_each;
+    c.experts = sat_mul_i64(f.start, n_layers);
+    c.expert_bytes = f.start > 0 ? sat_mul((uint64_t) f.start, f.one_each) : 0;
     // the caches' growth to the whole context, past what the tier's reserve keeps for them, takes the slots past the homes
     const uint64_t grown = c.kv_full > c.kv ? c.kv_full - c.kv : 0;
     const uint64_t grow = grown > t.caches ? grown - t.caches : 0;
-    const int64_t give = f.one_each ? (int64_t) ((grow + f.one_each - 1) / f.one_each) : 0;
-    c.experts_full = std::max<int64_t>(std::max<int64_t>(f.start - give, f.main), 0) * n_layers;
+    const int64_t give = f.one_each ? (int64_t) std::min<uint64_t>(sat_add(grow, f.one_each - 1) / f.one_each, (uint64_t) INT64_MAX) : 0;
+    c.experts_full = sat_mul_i64(std::max<int64_t>(std::max<int64_t>(f.start - give, f.main), 0), n_layers);
     p.cards[at] = c;
     const int64_t held = std::min<int64_t>(f.start + f.peer, t.n_expert);
-    p.host.experts += std::max<int64_t>(0, (int64_t) t.n_expert - held) * n_layers;
-    p.host.expert_bytes += (uint64_t) f.ram * f.one_each_ram;
+    p.host.experts = sat_add_i64(p.host.experts, sat_mul_i64(std::max<int64_t>(0, (int64_t) t.n_expert - held), n_layers));
+    p.host.expert_bytes = sat_add(p.host.expert_bytes, f.ram > 0 ? sat_mul((uint64_t) f.ram, f.one_each_ram) : 0);
 }
 
 int64_t largest_context(int64_t lo, int64_t hi, int64_t step, const std::function<bool(int64_t)>& ok) {
-    lo = (lo + step - 1) / step * step;
+    if (step <= 0 || lo < 0 || hi < lo) return 0;
+    lo = sat_mul_i64((lo + step - 1) / step, step);
     hi = hi / step * step;
     if (hi < lo || !ok(lo)) return 0;
     if (ok(hi)) return hi;
@@ -216,6 +231,11 @@ SplitCut plan_split(const GpuCards& c, const std::vector<CardRoom>& rooms, const
         return cut;
     }
     const int n_layers = (int) s.layer.size();
+    for (size_t i = 0; i < cut.first.size(); ++i)   // a cut outside the layers is refused, never indexed
+        if (cut.first[i] < 0 || cut.first[i] > n_layers || (i > 0 && cut.first[i] < cut.first[i - 1])) {
+            p.why = "split cut outside the layer range";
+            return cut;
+        }
     for (size_t i = 0; i < cut.first.size() && i < rooms.size(); ++i) {
         CardMemory m;
         m.device = rooms[i].device;
@@ -228,9 +248,9 @@ SplitCut plan_split(const GpuCards& c, const std::vector<CardRoom>& rooms, const
         m.kv_full = i < kv.fixed_full.size() ? kv.fixed_full[i] : m.kv;
         for (int l = cut.first[i]; l < end; ++l) {
             const size_t k = (size_t) l;
-            m.kv += k < kv.layer.size() ? kv.layer[k] : 0;
-            m.kv_full += k < kv.layer_full.size() ? kv.layer_full[k] : 0;
-            m.kv_per_token += k < kv.layer_token.size() ? kv.layer_token[k] : 0;
+            m.kv = sat_add(m.kv, k < kv.layer.size() ? kv.layer[k] : 0);
+            m.kv_full = sat_add(m.kv_full, k < kv.layer_full.size() ? kv.layer_full[k] : 0);
+            m.kv_per_token = sat_add(m.kv_per_token, k < kv.layer_token.size() ? kv.layer_token[k] : 0);
         }
         const uint64_t need = i < cut.need.size() ? cut.need[i] : 0;
         m.weights = need > m.kv ? need - m.kv : 0;
@@ -259,11 +279,14 @@ PeerPlacement plan_peers(const GpuCards& c, const std::vector<CardRoom>& rooms, 
         m.runtime = i < keep.size() ? keep[i] : 0;
         m.experts = i < d.held.size() ? d.held[i] : 0;
         m.expert_bytes = i < d.bytes.size() ? d.bytes[i] : 0;
-        if (s.deal == PeerDeal::Blocks && i < d.first.size())   // a block deal: its homes in every layer of its block
-            for (int l = d.first[i]; l < d.end[i]; ++l) {
-                m.experts += d.homes;
-                m.expert_bytes += (uint64_t) d.homes * s.unit[(size_t) l];
+        if (s.deal == PeerDeal::Blocks && i < d.first.size() && i < d.end.size() && d.homes > 0) {
+            const int lo = std::clamp(d.first[i], 0, (int) s.unit.size());
+            const int hi = std::clamp(d.end[i], lo, (int) s.unit.size());
+            for (int l = lo; l < hi; ++l) {
+                m.experts = sat_add_i64(m.experts, d.homes);
+                m.expert_bytes = sat_add(m.expert_bytes, sat_mul((uint64_t) d.homes, s.unit[(size_t) l]));
             }
+        }
         m.experts_full = m.experts;
         p.cards.push_back(m);
     }

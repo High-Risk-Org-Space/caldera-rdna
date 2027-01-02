@@ -36,6 +36,7 @@ namespace basalt::program::conv_cache {
 /// are the items' last-use stamps; the caller owns the chain and erases the returned index.  Pure and
 /// deterministic so conv_cache_test.cpp can walk the scenarios by hand.
 inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
+    if (stamps == nullptr || n == 0) return n;   // no victim: callers bounds-check against the chain size
     if (cap < 2 || n < 2) return 0;   // no room for root and leaf: the pin is off, the oldest leaves
     size_t v = 1;                     // the root (0) is pinned; least recent use among the rest
     for (size_t i = 2; i < n; ++i)
@@ -56,9 +57,14 @@ constexpr size_t kSlotCheckpoints = 3;
 /// every slot.
 inline size_t pool_most(int64_t prompt_cache, int64_t slots) {
     if (prompt_cache <= 0) return 0;
-    if (slots <= 0) return (size_t) prompt_cache;
-    if (slots == 1) return (size_t) prompt_cache + kSlotCheckpoints;
-    return (size_t) (2 * (uint64_t) prompt_cache + kSlotCheckpoints * (uint64_t) slots);
+    const uint64_t pc = (uint64_t) prompt_cache;
+    if (slots <= 0) return (size_t) pc;
+    const uint64_t extra = slots == 1 ? kSlotCheckpoints
+                                      : (pc > (UINT64_MAX - kSlotCheckpoints * (uint64_t) slots) / 2
+                                             ? UINT64_MAX - pc
+                                             : pc + kSlotCheckpoints * (uint64_t) slots);
+    const uint64_t most = pc > UINT64_MAX - extra ? UINT64_MAX : pc + extra;
+    return (size_t) most;
 }
 /// The checkpoints every chain of a server holds together (the solo session's and every batch slot's) under a pool of
 /// `pool_bytes`: as many as it fits past the one a save fills before the least recently used leaves, and no more than
