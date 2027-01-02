@@ -170,10 +170,11 @@ const char* CpuFeatures::reason() const {
     if (usable()) return "ok";
     // Named individually: "AVX-512 not supported" sends a user looking for a new CPU when the machine may have
     // AVX-512F and be missing only VNNI, which is a much narrower and more explicable gap.
-    static char buf[160];
-    std::snprintf(buf, sizeof buf, "missing %s%s%s%s%s", avx512f ? "" : "AVX512F ",
+    static char buf[192];
+    std::snprintf(buf, sizeof buf, "missing %s%s%s%s%s%s%s%s", avx512f ? "" : "AVX512F ",
                   avx512bw ? "" : "AVX512BW ", avx512vl ? "" : "AVX512VL ",
-                  avx512_vnni ? "" : "AVX512-VNNI ", avx512_vbmi ? "" : "AVX512-VBMI");
+                  avx512_vnni ? "" : "AVX512-VNNI ", avx512_vbmi ? "" : "AVX512-VBMI ",
+                  fma ? "" : "FMA ", avx ? "" : "AVX ", os_vector_state ? "" : "OS-vector-state");
     return buf;
 }
 
@@ -183,6 +184,11 @@ CpuFeatures cpu_features() {
     unsigned r[4] = {0, 0, 0, 0};
     platform::cpuid(0, 0, r);
     if (r[0] < 7) return f;
+    platform::cpuid(1, 0, r);
+    f.fma = (r[2] >> 12) & 1u;
+    f.avx = (r[2] >> 28) & 1u;
+    // OSXSAVE (27) gates reading XCR0; the mask is the state AVX-512 needs saved
+    f.os_vector_state = ((r[2] >> 27) & 1u) && (platform::xgetbv0() & 0xE6) == 0xE6;
     platform::cpuid(7, 0, r);
     for (int i = 0; i < 4; ++i) reg[i] = (int) r[i];
     const unsigned ebx = (unsigned) reg[1], ecx = (unsigned) reg[2];

@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25546 function definitions in 2082 source
-files; 37396 call edges resolved to a single definition,
-52294 ambiguous, 56960 external or
+25561 function definitions in 2084 source
+files; 37416 call edges resolved to a single definition,
+52325 ambiguous, 56974 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
-sites); 8076 are test functions.
+sites); 8083 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -26,14 +26,14 @@ can appear twice.
 |---|---|---|---|---|---|
 | `serve/tests` | 3305 | 134 | 2410 | 8647 | 3305 |
 | `engine/models/qwen4exp` | 3241 | 285 | 4550 | 5333 | 0 |
-| `engine/kernels` | 2274 | 127 | 1580 | 5421 | 0 |
+| `engine/kernels` | 2282 | 128 | 1587 | 5421 | 0 |
 | `tools/convert` | 1493 | 78 | 1630 | 6336 | 774 |
 | `engine/models/inkling2` | 1157 | 66 | 1454 | 2195 | 261 |
 | `tests/models` | 1148 | 150 | 55 | 3946 | 1148 |
 | `engine/core` | 1133 | 82 | 1054 | 1006 | 0 |
 | `engine/program` | 967 | 74 | 1564 | 1323 | 1 |
 | `engine/models/deepseek41` | 959 | 66 | 1215 | 1796 | 167 |
-| `tests/kernels` | 668 | 78 | 88 | 2877 | 668 |
+| `tests/kernels` | 675 | 79 | 89 | 2891 | 675 |
 | `engine/prefill` | 633 | 26 | 411 | 1320 | 0 |
 | `engine/models/hy4flash` | 617 | 28 | 750 | 1036 | 77 |
 | `serve` | 545 | 15 | 781 | 1460 | 0 |
@@ -102,7 +102,7 @@ the engine layout.
 
 | From | To | Edges |
 |---|---|---|
-| `tests/kernels` | `engine/kernels` | 674 |
+| `tests/kernels` | `engine/kernels` | 683 |
 | `tests/models` | `engine/models/qwen4exp` | 622 |
 | `engine/models/qwen4exp` | `engine/kernels` | 583 |
 | `engine/models/qwen4exp` | `engine/core` | 531 |
@@ -121,7 +121,7 @@ the engine layout.
 | `tests/models` | `engine/program` | 162 |
 | `engine/models/deepseek41` | `engine/kernels` | 160 |
 | `tools/convert` | `tools` | 153 |
-| `tests/kernels` | `engine/program` | 150 |
+| `tests/kernels` | `engine/program` | 151 |
 | `engine/models/deepseek41` | `engine/core` | 144 |
 | `tools` | `serve` | 137 |
 | `serve/models` | `serve` | 135 |
@@ -161,7 +161,7 @@ the engine layout.
 | `ModelFile::range` | `src/core/model_file.cpp:364` | 516 | 2 |
 | `basalt::log::error` | `include/basalt/log.hpp:98` | 488 | 3 |
 | `basalt::core::items` | `include/basalt/core/loader.hpp:95` | 462 | 0 |
-| `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 378 | 0 |
+| `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 379 | 0 |
 | `move` | `serve/web/monitor.js:259` | 369 | 5 |
 | `make_handler` | `serve/handler.py:305` | 0 | 328 |
 | `main` | `src/models/deepseek41/dspark_parity.cpp:97` | 0 | 279 |
@@ -186,7 +186,7 @@ the engine layout.
 | `ModelFile::range` | `src/core/model_file.cpp:364` | 516 |
 | `basalt::log::error` | `include/basalt/log.hpp:98` | 488 |
 | `basalt::core::items` | `include/basalt/core/loader.hpp:95` | 462 |
-| `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 378 |
+| `basalt::program::serve::rng` | `src/program/serve/batch_plan.hpp:480` | 379 |
 | `move` | `serve/web/monitor.js:259` | 369 |
 | `PooledKv::back` | `src/core/pooled_kv.cpp:176` | 233 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=75, entry-point=495, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8076, vendored=32.
+Tag counts across all functions: auth=75, entry-point=496, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8083, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6764 non-test, non-entry, non-kernel functions have zero resolved
+6766 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.
@@ -227,7 +227,7 @@ By subsystem (top 15):
 
 | Subsystem | Zero-caller functions |
 |---|---|
-| `engine/kernels` | 981 |
+| `engine/kernels` | 983 |
 | `engine/models/qwen4exp` | 857 |
 | `tools/convert` | 431 |
 | `engine/core` | 396 |
@@ -247,8 +247,8 @@ By subsystem (top 15):
 
 | Name | Definitions |
 |---|---|
-| `main` | 495 |
-| `check` | 227 |
+| `main` | 496 |
+| `check` | 228 |
 | `__init__` | 211 |
 | `setUp` | 99 |
 | `run` | 97 |
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56960) are dominated by
+External/unresolved edges (56974) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

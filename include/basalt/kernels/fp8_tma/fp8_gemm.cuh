@@ -9,6 +9,7 @@
 // BF16 scale per row; out[token][row] = sum_k x[token][k] * w[row][k] * x_scale[token] * w_scale[row].
 #pragma once
 
+#include "basalt/kernels/fp8_prefetch.hpp"
 #include "basalt/kernels/fp8_tma/common.cuh"
 
 #include <cstdio>
@@ -666,6 +667,19 @@ void launch_fp8_a8_tma_mma(const Fp8A8Operands& p, Output output, Epilogue epilo
 
 // ---- the cp.async kernel (fp8_a8_mma.cuh) -------------------------------------------------------------------------
 
+// cp.async.wait_group takes its allowance as a PTX immediate; dispatch the runtime
+// allowance from fp8_cpasync_wait_allowance (0..Stages-1) to the matching form.
+template <int Stages>
+__device__ __forceinline__ void cp_wait_at_most(int allowance) {
+    if constexpr (Stages <= 1) {
+        cp_wait<0>();
+    } else if (allowance >= Stages - 1) {
+        cp_wait<Stages - 1>();
+    } else {
+        cp_wait_at_most<Stages - 1>(allowance);
+    }
+}
+
 template <class Schedule, bool FullTokens, class Epilogue, class Output, class RowPolicy>
 __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void fp8_a8_mma_kernel(
     Fp8A8Operands operands, Output output, Epilogue epilogue, RowPolicy row_policy, int token_offset, int count) {
@@ -735,8 +749,10 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
         }
     };
 
-#pragma unroll
-    for (int stage = 0; stage < S; ++stage) {
+    // Prefetch only the tiles K actually has: with fewer tiles than stages (K = BK is a
+    // shape the launcher accepts), staging all S read past both operands (kernels-a F1).
+    const int prefetch = fp8_cpasync_prefetch_stages(S, TILES_K);
+    for (int stage = 0; stage < prefetch; ++stage) {
         stage_inputs(stage, stage);
         cp_commit();
     }
@@ -745,10 +761,7 @@ __global__ __launch_bounds__(Schedule::kThreads, Schedule::kMinBlocksPerSm) void
 #pragma unroll 1
     for (int k_tile = 0; k_tile < TILES_K; ++k_tile) {
         const int stage = k_tile % S;
-        if (k_tile + S <= TILES_K)
-            cp_wait<S - 1>();
-        else
-            cp_wait<0>();
+        cp_wait_at_most<S>(fp8_cpasync_wait_allowance(S, TILES_K, k_tile));
         __syncthreads();
         fp8_mma_compute_stage<Schedule>(activation_shared + stage * BM * BK, weight_shared + stage * BN * BK,
                                         accumulators, warp, lane);
