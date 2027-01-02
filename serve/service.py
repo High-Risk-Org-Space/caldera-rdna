@@ -2377,8 +2377,7 @@ class Service:
                                                 dl, hit_rate, pcie_share, ssd_share))
                                 if finish == "length" and parser.state == "reasoning":
                                     deferred.append("[server] warning: max tokens reached while thinking, no answer "
-                                          "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
-                                          flush=True)
+                                          "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)")
                                 if DEBUG and raw_ids:
                                     deferred.append(f"[server] raw: {self.tok.decode(raw_ids)!r}")
                         except Exception as e:  # noqa: BLE001 - accounting must not wedge status
