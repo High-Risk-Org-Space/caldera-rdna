@@ -159,13 +159,13 @@ template <typename Y>
 __global__ void combine_kernel(uint16_t* __restrict__ resid, const Y* __restrict__ y, const float* __restrict__ wgt,
                                const float* __restrict__ sgate, int ld, const float* __restrict__ shared, int n_used, int hidden) {
     const int t = blockIdx.x;
-    const float sg = 1.0f / (1.0f + __expf(-sgate[(size_t) t * ld]));
+    const float sg = shared ? 1.0f / (1.0f + __expf(-sgate[(size_t) t * ld])) : 0.0f;
     for (int c = threadIdx.x; c < hidden; c += blockDim.x) {
         float routed = 0.0f;
         for (int k = 0; k < n_used; ++k) routed += wgt[(size_t) t * n_used + k] * load_y(y, ((size_t) t * n_used + k) * hidden + c);
         const size_t at = (size_t) t * hidden + c;
         const float r = __uint_as_float((uint32_t) resid[at] << 16);
-        resid[at] = __bfloat16_as_ushort(__float2bfloat16_rn((r + routed) + sg * shared[at]));
+        resid[at] = __bfloat16_as_ushort(__float2bfloat16_rn((r + routed) + (shared ? sg * shared[at] : 0.0f)));
     }
 }
 

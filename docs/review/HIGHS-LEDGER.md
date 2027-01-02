@@ -27,6 +27,7 @@ the enumerated count, not the table sum.
 | Open after phase 5 group 1 (engine-core) | 17 listed (16 distinct, all theme 6) |
 | Open after phase 5 group 2 (audio/spec) | 12 listed (11 distinct, all theme 6) |
 | Open after phase 5 group 3 (kernels) | 9 listed (8 distinct, all theme 6) |
+| Open after phase 5 group 4 (models) | 5 listed (4 distinct, all theme 6) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
@@ -113,8 +114,9 @@ theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
 with theme 1, noted in its row). Phase 5 takes theme 6 item by item in
 groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; group 2
 (audio/spec F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3) closed
-2027-01-02; group 3 (kernels-a F1/F4/F6) closed 2027-01-02; 8 distinct
-remain (models 4, tools 3, tests 1).
+2027-01-02; group 3 (kernels-a F1/F4/F6) closed 2027-01-02; group 4 (models-b
+gemma4/qwen3_moe/glm5next/ernie55) closed 2027-01-02; 4 distinct remain
+(tools 3, tests 1).
 
 | ID | Finding | Recommended disposition |
 |---|---|---|
@@ -133,10 +135,10 @@ remain (models 4, tools 3, tests 1).
 | kernels-a F3 | Split-K FP8 path does not validate the partials buffer | Closed with theme 1 (same launcher site): split-K plan with null partials aborts |
 | kernels-a F4 | Expert-layout text parser: header can shrink n_expert after per-expert validation | closed (phase 5 group 3): headers only before data lines, duplicates refused, range-checked header numbers, layer/expert caps before allocation |
 | kernels-a F6 | GGML/expert dispatch calls AVX2/NEON code without checking that ISA | closed (phase 5 group 3): one cpu_kernel_isa selector gates q2/act-quant/ggml-mxfp8/traits (none = nullptr/abort); AVX-512 probe adds AVX/AVX2/FMA/F16C/DQ, cpu_features usable() adds FMA/AVX/OSXSAVE+XCR0 |
-| models-b gemma4 | geometry cast from JSON doubles, relationship checks incomplete | Range/finite checks per field (pack-bounds capped counts only) |
-| models-b qwen3_moe | shared-expert requirement rejects packs without shexp tensors | Optional shared-expert path, or document as a hard requirement at validate() |
-| models-b glm5next | copy_row_logits guards logit_rows_ but row_rows_ may be null | Guard row_rows_ and the row count |
-| models-b ernie55 | embedding tensor rows/bytes not validated; token_embd may be missing | Require token_embd with shape[1] >= vocab at plan |
+| models-b gemma4 | geometry cast from JSON doubles, relationship checks incomplete | closed (phase 5 group 4): every geometry field through a checked cast (number, finite, integral, in range); eps/rope/partial-rotary/softcap relationships, image token inside vocab, stated expert_count >= 1, window/drafter caps |
+| models-b qwen3_moe | shared-expert requirement rejects packs without shexp tensors | closed (phase 5 group 4): shared expert optional in the dense stack (n_ff == 0 beside routed experts; router E rows, combine's gated term absent); qwen3_moe and qwen35moe adapters load shexp-less packs and refuse width/tensor disagreement |
+| models-b glm5next | copy_row_logits guards logit_rows_ but row_rows_ may be null | closed (phase 5 group 4): logit_rows_ is 0 until a window's head lands (1 = session buffer); copy_row_logits requires a multi-row buffer sized for the claimed rows (row_logits_copyable) |
+| models-b ernie55 | embedding tensor rows/bytes not validated; token_embd may be missing | closed (phase 5 group 4): plan requires token_embd via embedding_tensor_ok (BF16 [n_embd][rows >= vocab], bytes covering the shape) before mapping; embedding_row refuses a null embedding |
 | tools F1 | install scripts: download-and-execute advice, unpinned; false CMake uv claim | Pin + hash, or document a verified install; delete the false claim |
 | tools F2 | container runs as root, bound to all interfaces, API key optional | Non-root USER, loopback default, documented/required key, HEALTHCHECK |
 | tools F3 | API key in sessionStorage, no CSP, no clear-key path | CSP header/meta, key clearing; consider HttpOnly session |

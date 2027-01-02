@@ -372,7 +372,7 @@ void moe_apply(Model& m, const Layer& L, uint16_t* resid, const float* xn, const
     namespace mmq = prefill::mmq;
     const Geometry& g = m.g;
     MoeScratch& ms = chunk ? m.moe : m.wmoe;
-    const int H = g.n_embd, E = g.moe_experts, K = g.moe_used, F = g.moe_ff, ld = E + 1;
+    const int H = g.n_embd, E = g.moe_experts, K = g.moe_used, F = g.moe_ff, ld = E + (shared ? 1 : 0);
     const kernels::moe::Experts ex{L.experts, kernels::moe::blob_bytes(H, F), E, H, F};
     for (int t0 = 0; t0 < T; t0 += kMoeTile) {
         const int n = std::min(kMoeTile, T - t0);
@@ -422,14 +422,16 @@ void moe_apply(Model& m, const Layer& L, uint16_t* resid, const float* xn, const
             d.ld_dst = H;
             fp4::run(d, s);
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
-            kernels::moe::combine_f16(resid + (size_t) t0 * H, d.dst_f16, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
+            kernels::moe::combine_f16(resid + (size_t) t0 * H, d.dst_f16, ms.wgt, shared ? ms.logits + E : nullptr, ld,
+                                      shared ? shared + (size_t) t0 * H : nullptr, n, K, H, s);
         } else {
             kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
             const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
             kernels::moe::gate_up_tile(ex, tp, x, n, ms.xh, ms.h16, s);
             kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
             if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
-            kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
+            kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, shared ? ms.logits + E : nullptr, ld,
+                                  shared ? shared + (size_t) t0 * H : nullptr, n, K, H, s);
         }
     }
 }
@@ -438,6 +440,11 @@ void win_ffn(Model& m, const Layer& L, int T, cudaStream_t s) {
     const Geometry& g = m.g;
     WindowScratch& b = m.ws;
     const int H = g.n_embd;
+    if (g.moe_experts > 0 && g.n_ff == 0) {   // no shared expert: the routed experts alone join the residual
+        kernels::rms_norm_rows(b.x, L.ffn_norm, b.xn, T, H, g.eps, s);
+        moe_apply(m, L, b.x, b.xn, nullptr, T, false, s);
+        return;
+    }
     if (g.moe_experts > 0) {   // the shared expert's product into tmp beside the router and the routed experts, then the gated sum
         const void* xq = wnorm(m, b.x, L.ffn_norm, b.xn, L.gate.type, H, T, g.eps, s);
         BASALT_GPU_CHECK(cudaEventRecord(m.ffn_fork, s));
@@ -734,6 +741,11 @@ void chunk_ffn(Model& m, const Layer& L, int T, cudaStream_t s) {
     const Geometry& g = m.g;
     ChunkScratch& b = m.cs;
     const int H = g.n_embd;
+    if (g.moe_experts > 0 && g.n_ff == 0) {   // no shared expert: the routed experts alone join the residual
+        kernels::rms_norm_rows(residual(b), L.ffn_norm, b.xn, T, H, g.eps, s);
+        moe_apply(m, L, residual(b), b.xn, nullptr, T, true, s);
+        return;
+    }
     if (g.moe_experts > 0) {   // the shared expert's product into tmp, then the routed experts and the gated sum
         kernels::rms_norm_rows(residual(b), L.ffn_norm, b.xn, T, H, g.eps, s);
         chunk_act(m, b.xn, L.gate.type, H, T, s);
@@ -1730,7 +1742,8 @@ bool mtp_chunk(Model& m, SessionState& st, const float* hid, const int32_t* tok,
     const cudaStream_t s = st.stream;
     const int H = g.n_embd;
     (void) tok;
-    // the input [n][2H] goes to b.qkv-sized phase memory: b.g holds n_ff >= 2H floats per row
+    // the input [n][2H] goes to the FFN phase memory: b.g/b.u/b.h together hold at least 2H floats per row
+    // (chunk_ff_width in model.cpp), whatever the shared expert's width
     float* cat = b.g;
     mtp_input(m, emb, hid, cat, n, s);
     const int32_t bounds[2] = {0, n};

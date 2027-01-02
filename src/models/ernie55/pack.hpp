@@ -106,6 +106,28 @@ struct Pack {
     }
 };
 
+/// Whether `t` can serve as the token embedding for a geometry of `n_embd` x `n_vocab`: present, BF16
+/// (ggml type 30), shape [n_embd][rows] with rows >= n_vocab, and at least the BF16 bytes that shape claims.
+/// embedding_row reads row `token` for every token below n_vocab, so anything less is an out-of-bounds host
+/// read (or a null dereference when the tensor is absent). False with `why` otherwise.
+inline bool embedding_tensor_ok(const TensorRef* t, int n_embd, int n_vocab, std::string& why) {
+    if (!t) {
+        why = "the pack has no token_embd.weight";
+        return false;
+    }
+    if (n_embd <= 0 || n_vocab <= 0 || t->type != 30 || t->shape.size() != 2 ||
+        t->shape[0] != (uint64_t) n_embd || t->shape[1] < (uint64_t) n_vocab) {
+        why = "token_embd.weight is not BF16 [n_embd][vocab]";
+        return false;
+    }
+    const uint64_t rows = t->shape[1];
+    if (rows > UINT64_MAX / (uint64_t) n_embd / 2 || t->bytes < rows * (uint64_t) n_embd * 2) {
+        why = "token_embd.weight's bytes do not cover its shape";
+        return false;
+    }
+    return true;
+}
+
 /// Opens an ERNIE-5.5 .basalt pack and fills `p`. False with `err` on mismatch or corruption.
 bool open_pack(const std::string& path, Pack& p, std::string& err);
 

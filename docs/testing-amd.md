@@ -439,3 +439,25 @@ the F1 falsifier with guard allocations:
 ```bash
 compute-sanitizer --tool memcheck ./fp8_a8_gemm_test --stress 1
 ```
+
+## Phase 5 group 4 (models theme-6): runtime-unproven parts
+
+The 4 models Highs (models-b gemma4/qwen3_moe/glm5next/ernie55,
+docs/review/HIGHS-LEDGER.md) are cpu-proven where CI can run them:
+`models_highs_test`, `gemma4_malformed_pack_test`,
+`ernie55_malformed_pack_test` and `qwen3_moe_config_test` execute in HIP
+CI. What CI cannot run is the GPU half: the dense stack's
+no-shared-expert forward (window and chunk) and combine, and the
+glm5next/ernie55 load paths with real packs. On the RX 9060 XT, after
+the configure/build above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^(models_highs_test|gemma4_malformed_pack_test|ernie55_malformed_pack_test|qwen3_moe_config_test)$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then serve a real pack without a shared expert (Qwen3-30B-A3B shape) and
+compare outputs against a CPU reference on the same prompts; serve real
+gemma4, glm5next and ernie55 packs and compare against the pre-group-4
+build (legitimate geometry and embeddings are unchanged, so outputs must
+match exactly).

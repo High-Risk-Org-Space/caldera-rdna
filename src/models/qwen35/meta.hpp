@@ -46,8 +46,7 @@ inline std::string validate_meta(const GgufFile& g) {
     const MetaValue* arch = g.get("general.architecture");
     if (!arch) return "missing general.architecture";
     if (arch->s != "qwen35" && arch->s != "qwen35moe") return "architecture is '" + arch->s + "', this adapter requires 'qwen35' or 'qwen35moe'";
-    static constexpr const char* kMoeKeys[] = {"expert_count", "expert_used_count", "expert_feed_forward_length",
-                                               "expert_shared_feed_forward_length"};
+    static constexpr const char* kMoeKeys[] = {"expert_count", "expert_used_count", "expert_feed_forward_length"};
     static constexpr const char* kDenseKeys[] = {"feed_forward_length"};
     const bool moe = is_moe(g);
     for (const char* k : kMoeKeys)

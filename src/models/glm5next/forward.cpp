@@ -1645,7 +1645,7 @@ void GlmForward::restored(int64_t pos) {
 }
 
 bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, std::string& err, int logit_rows) {
-    logit_rows_ = 1;
+    logit_rows_ = 0;   // until this window's head lands, the last window's rows are not this one's to read
     if (!ok_) { err = "glm5next forward: this pack is not usable"; return false; }
     if (n_tokens <= 0) { err = "glm5next forward: an empty window"; return false; }
     if (seq != 0) {
@@ -1754,6 +1754,7 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
     if (rows == 1) {
         if (!proj(model_.tensor("output.weight"), s->normed + (size_t) (n_tokens - 1) * E, session_.logits(), 1,
                   geo_.n_vocab, E, err)) return false;
+        logit_rows_ = 1;
     } else {
         const uint64_t bytes = (uint64_t) rows * geo_.n_vocab * sizeof(float);
         if (bytes > row_bytes_) {
@@ -1782,12 +1783,16 @@ bool GlmForward::run(int seq, const int32_t* tokens, int n_tokens, int64_t pos, 
 }
 
 bool GlmForward::copy_logits(float* out, std::string& err) {
+    if (!out || logit_rows_ < 1) {
+        err = "glm5next forward: this window kept no logits";
+        return false;
+    }
     return ck(cudaMemcpy(out, session_.logits(), (size_t) geo_.n_vocab * sizeof(float), cudaMemcpyDeviceToHost),
               "logits", err);
 }
 
 bool GlmForward::copy_row_logits(float* out, std::string& err) {
-    if (!logit_rows_) {
+    if (!out || !row_logits_copyable(logit_rows_, row_rows_, row_bytes_, geo_.n_vocab)) {
         err = "glm5next forward: this window kept no row logits";
         return false;
     }

@@ -236,6 +236,23 @@ int main() {
     fails += ulp_off != 0;
     report("combine", "double, rounded once to BF16", c_stat, 2.0 / 256, cmax);
 
+    // combine with no shared expert (a Qwen3-MoE/Mixtral layer): null gate and shared, router rows E alone
+    std::printf("combine without a shared expert (BF16 residual + routed):\n");
+    uint16_t* dres2 = up(res);
+    moe::combine(dres2, dy, dtw, nullptr, E, nullptr, T, K, H, nullptr);
+    CK(cudaDeviceSynchronize());
+    const auto out2 = down_(dres2, (size_t) T * H);
+    int ulp_off2 = 0;
+    for (int t = 0; t < T; ++t)
+        for (int c = 0; c < H; ++c) {
+            double routed = 0;
+            for (int k = 0; k < K; ++k) routed += (double) tw[(size_t) t * K + k] * y[((size_t) t * K + k) * H + c];
+            const double ref = (double) bf16_to_f(res[(size_t) t * H + c]) + routed;
+            ulp_off2 += std::fabs(bf16_to_f(out2[(size_t) t * H + c]) - ref) > std::fabs(ref) * 0.00392 + 1e-5;
+        }
+    std::printf("  values more than half a BF16 step from the double reference: %d of %d\n", ulp_off2, T * H);
+    fails += ulp_off2 != 0;
+
     // ---- group
     std::printf("group (pairs by expert):\n");
     int32_t *db, *dt, *dd, *de;

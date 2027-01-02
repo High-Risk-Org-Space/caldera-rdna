@@ -61,10 +61,11 @@ struct Layer {
     Linear q, k, v, o;
     const float *q_norm = nullptr, *k_norm = nullptr;
     const float *q_bias = nullptr, *k_bias = nullptr, *v_bias = nullptr, *o_bias = nullptr;
-    // FFN (for a routed-expert layer, Geometry::moe_experts > 0, the shared expert: n_ff wide)
+    // FFN (for a routed-expert layer, Geometry::moe_experts > 0, the shared expert: n_ff wide; n_ff == 0 there
+    // means the pack has no shared expert and gate/up/down stay empty)
     Linear gate, up, down;
-    // routed experts: the router's rows then the shared expert's gate row (bf16 [moe_experts + 1][n_embd]), and the experts'
-    // blobs (kernels/moe_ffn.hpp)
+    // routed experts: the router's rows then, when there is a shared expert, its gate row
+    // (bf16 [moe_experts + 1][n_embd], else [moe_experts][n_embd]), and the experts' blobs (kernels/moe_ffn.hpp)
     const uint16_t* router = nullptr;
     const uint8_t* experts = nullptr;
     const unsigned long long* expert_blobs = nullptr;   ///< device [moe_experts]: each expert's blob address (moe_plan's)
@@ -101,7 +102,7 @@ struct BlockDrafter {
 };
 
 struct Geometry {
-    int n_layers = 0, n_embd = 0, n_ff = 0, n_vocab = 0;
+    int n_layers = 0, n_embd = 0, n_ff = 0, n_vocab = 0;   ///< n_ff: the dense FFN's width, or the shared expert's (0 with routed experts: none)
     int moe_experts = 0, moe_used = 0, moe_ff = 0;   ///< routed experts a layer holds, those a token uses, their width (0: dense FFN)
     int n_head = 0, n_kv = 0, head_dim = 0;
     bool gated_attn = true;              ///< true: q projects [query | gate]; false: standard GQA [query]

@@ -608,10 +608,21 @@ private:
     // dense stack's gate, up and down), the router with the shared expert's gate as its last row, the layer's experts
     bool moe_ffn(const GgufFile& gg, const dense::Geometry& g, const std::string& p, int il, dense::Layer& L, std::string& err) {
         const int H = g.n_embd;
-        if (!linear(gg, p + "ffn_gate_shexp", g.n_ff, H, L.gate, err) || !linear(gg, p + "ffn_up_shexp", g.n_ff, H, L.up, err) ||
-            !linear(gg, p + "ffn_down_shexp", H, g.n_ff, L.down, err))
+        const bool shexp_tensors = tensors_.find(p + "ffn_gate_shexp.weight") != tensors_.end() ||
+                                   tensors_.find(p + "ffn_gate_inp_shexp.weight") != tensors_.end();
+        if ((g.n_ff > 0) != shexp_tensors) {
+            err = "qwen35: " + p + "expert_shared_feed_forward_length and the shared-expert tensors disagree";
             return false;
-        L.router = bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H, p + "ffn_gate_inp_shexp.weight", H, err);
+        }
+        if (g.n_ff > 0 &&
+            (!linear(gg, p + "ffn_gate_shexp", g.n_ff, H, L.gate, err) ||
+             !linear(gg, p + "ffn_up_shexp", g.n_ff, H, L.up, err) ||
+             !linear(gg, p + "ffn_down_shexp", H, g.n_ff, L.down, err)))
+            return false;
+        L.router = g.n_ff > 0
+                       ? bf16_concat(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H,
+                                     p + "ffn_gate_inp_shexp.weight", H, err)
+                       : bf16(gg, p + "ffn_gate_inp.weight", (int64_t) g.moe_experts * H, err);
         L.experts = experts_dev_ + (uint64_t) il * layer_bytes_;
         return L.router != nullptr;
     }

@@ -81,6 +81,8 @@ inline std::string validate_meta(const GgufFile& g) {
     if (key_u(g, "embedding_length") > 65536) return "embedding_length is out of range";
     if (key_u(g, "attention.head_count") > 1024) return "attention.head_count is out of range";
     if (expert_ff_len(g) > 262144) return "expert_feed_forward_length is out of range";
+    if (key_u(g, "expert_shared_feed_forward_length", 0) > 262144)
+        return "expert_shared_feed_forward_length is out of range";
     if (const MetaValue* t = g.get("tokenizer.ggml.tokens"); t && t->count > 4194304)
         return "tokenizer.ggml.tokens is out of range";
     const uint64_t ne = key_u(g, "expert_count");
