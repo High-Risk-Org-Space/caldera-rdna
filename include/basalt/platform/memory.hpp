@@ -38,9 +38,10 @@ using LockProgress = std::function<void(uint64_t done)>;
 /// only for pages no other live range holds.
 LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress = nullptr);
 
-/// Undo one lock_resident of the same region (best effort). Only pages this process locked through lock_resident
-/// and whose reference count reaches zero are unlocked: an unlock of a range that was never locked, or a second
-/// unlock of the same range, cannot release pages a neighbouring allocation still holds.
+/// Undo one lock_resident of the same region (best effort). The unlock must match a recorded lock instance
+/// (exactly, as the full asked range of a partial lock, or as a prefix of one); only pages whose reference count
+/// then reaches zero are unlocked. An unlock of a range that was never locked, or a second unlock of the same
+/// range, cannot release pages a neighbouring allocation still holds.
 void unlock_resident(void* p, uint64_t bytes);
 
 /// Host memory whose address is a multiple of `alignment`, which has to be a power of two: a range registered with

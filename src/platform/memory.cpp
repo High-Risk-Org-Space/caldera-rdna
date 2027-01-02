@@ -136,6 +136,13 @@ struct PageLockRegistry {
     std::mutex mu;
     // start -> {end, refs}, disjoint, sorted, adjacent equal-ref intervals merged.
     std::map<uintptr_t, std::pair<uintptr_t, uint32_t>> held;
+    // The lock instances themselves, (start, end) -> count. Page refcounts
+    // alone cannot tell a double unlock of one range from the unlock of a
+    // second, overlapping range: both would decrement the shared page. An
+    // unlock therefore has to match a recorded instance (exactly, as the
+    // full range of a partial lock, or as a prefix of one) or it does
+    // nothing.
+    std::map<std::pair<uintptr_t, uintptr_t>, uint32_t> instances;
 };
 PageLockRegistry& page_locks() {
     static PageLockRegistry* r = new PageLockRegistry;
@@ -355,6 +362,8 @@ LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress) 
                 o << std::strerror(os_err);
             r.note = o.str();
 #endif
+            if (r.locked_bytes > 0)
+                ++reg.instances[{(uintptr_t) p, (uintptr_t) p + (uintptr_t) r.locked_bytes}];
             return r;
         }
         page_ref_add(reg, at, chunk_hi);
@@ -369,6 +378,7 @@ LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress) 
         }
     }
     r.ok = true;
+    if (r.locked_bytes > 0) ++reg.instances[{(uintptr_t) p, (uintptr_t) p + (uintptr_t) r.locked_bytes}];
 #if defined(_WIN32)
     const std::string locked = std::to_string((unsigned long long) (bytes >> 20)) + " MiB";
     r.note = quota_note.empty() ? "locked " + locked + " via working-set minimum + VirtualLock"
@@ -381,10 +391,48 @@ LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress) 
 
 void unlock_resident(void* p, uint64_t bytes) {
     if (p == nullptr || bytes == 0) return;
-    uintptr_t lo = 0, hi = 0;
-    if (!page_range(p, bytes, lo, hi)) return;
+    const uintptr_t start = (uintptr_t) p;
+    if (bytes > (uint64_t) (UINTPTR_MAX - start)) return;
+    const uintptr_t end = start + (uintptr_t) bytes;
     PageLockRegistry& reg = page_locks();
     std::lock_guard<std::mutex> lk(reg.mu);
+    // Match a recorded lock instance: exact, the full range of a partial
+    // lock (instance ends inside the unlock), or a prefix of one. Anything
+    // else -- never locked, already unlocked, a range that merely overlaps
+    // someone else's lock -- releases nothing.
+    uintptr_t drop_lo = 0, drop_hi = 0;
+    auto exact = reg.instances.find({start, end});
+    if (exact != reg.instances.end()) {
+        if (--exact->second == 0) reg.instances.erase(exact);
+        drop_lo = start;
+        drop_hi = end;
+    } else {
+        bool matched = false;
+        for (auto it = reg.instances.lower_bound({start, 0});
+             it != reg.instances.end() && it->first.first == start; ++it) {
+            if (it->first.second < end) {
+                // partial lock, unlocked by its full asked range
+                drop_lo = it->first.first;
+                drop_hi = it->first.second;
+                if (--it->second == 0) reg.instances.erase(it);
+                matched = true;
+                break;
+            }
+            if (it->first.second > end) {
+                // prefix unlock: the remainder stays a recorded instance
+                drop_lo = start;
+                drop_hi = end;
+                const auto rest = std::make_pair(end, it->first.second);
+                if (--it->second == 0) reg.instances.erase(it);
+                ++reg.instances[rest];
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) return;
+    }
+    uintptr_t lo = 0, hi = 0;
+    if (!page_range((void*) drop_lo, (uint64_t) (drop_hi - drop_lo), lo, hi)) return;
     const auto gone = page_ref_drop(reg, lo, hi);
     uint64_t gone_bytes = 0;
     for (const auto& part : gone) {
