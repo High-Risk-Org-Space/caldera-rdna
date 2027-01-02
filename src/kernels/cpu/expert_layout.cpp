@@ -267,7 +267,8 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
                         }
                     }
                     if (at != std::string::npos) {
-                        if (seen_n_expert || line.find("(n_expert ", at + 1) != std::string::npos) {
+                        // a second mention on the same line ("(n_expert 2, n_expert 1)") is a duplicate too
+                        if (seen_n_expert || line.find("n_expert", at + 10) != std::string::npos) {
                             err = "expert layout: a duplicate n_expert header: " + line;
                             return false;
                         }
