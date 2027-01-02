@@ -144,6 +144,12 @@ int main(int argc, char** argv) {
         check(community_run_id(b) == id, "the id ignores the submitter's case and the figures");
         check(community_run_id(c) != id && community_run_id(d) != id, "another power limit or system is another id");
         check(community_model_slug("Qwen3.8-Flash-Next") == "qwen3.8-flash-next" && community_model_slug("Hy4-flash") == "hy4-flash", "model slug");
+        // F-19: a traversal model value stays one component inside runs/
+        const std::string evil = community_model_slug("../../tmp/x");
+        check(evil.find('/') == std::string::npos && evil != ".." && evil[0] != '.', "traversal slug sanitized", evil);
+        check(community_model_slug("..") == "model" && community_model_slug("") == "model" &&
+                  community_model_slug("a\\b") == "a-b",
+              "dot/empty/backslash slugs");
     }
 
     // writing a run: a file under runs/<slug>/<id>.json; the same setup again overwrites it and keeps its notes

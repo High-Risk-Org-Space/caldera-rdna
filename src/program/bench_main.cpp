@@ -29,6 +29,7 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
 #include "basalt/platform/system.hpp"
+#include "basalt/program/bench_guards.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/program/model_registry.hpp"
 #include "basalt/program/host_rates.hpp"
@@ -877,11 +878,18 @@ bool read_kld_base(const std::string& path, uint32_t& n_ctx, int32_t& n_vocab, i
     std::ifstream f(path, std::ios::binary);
     char magic[8];
     if (!f.read(magic, 8) || std::memcmp(magic, "_logits_", 8) != 0) { err = path + ": not a KL-divergence base"; return false; }
-    if (!f.read((char*) &n_ctx, 4) || !f.read((char*) &n_vocab, 4) || !f.read((char*) &n_chunk, 4) || n_ctx < 4 || n_chunk < 1) {
+    if (!f.read((char*) &n_ctx, 4) || !f.read((char*) &n_vocab, 4) || !f.read((char*) &n_chunk, 4)) {
         err = path + ": truncated header";
         return false;
     }
-    const long long take = std::min<long long>(want, n_chunk);
+    uint64_t file_bytes = 0;
+    const int64_t take = basalt::platform::file_size(path, file_bytes)
+                             ? basalt::program::kld_chunks_to_read(file_bytes, n_ctx, n_vocab, n_chunk, want)
+                             : -1;
+    if (take < 0) {   // the header claims tokens the file does not hold: refuse before allocating from it
+        err = path + ": header does not fit the file";
+        return false;
+    }
     for (long long k = 0; k < take; ++k) {
         std::vector<int32_t> t(n_ctx);
         if (!f.read((char*) t.data(), (std::streamsize) (4ull * n_ctx))) { err = path + ": truncated tokens"; return false; }
@@ -1061,10 +1069,11 @@ int main(int argc, char** argv) {
         std::vector<std::string> plan_args = probe_args(fs::absolute(model_path).string(), {});
         merge_args(plan_args, extra);
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id());
+        const std::string plan_dir = basalt::program::make_unique_temp_dir(basalt::platform::temp_dir(), "basalt-bench-plan-");
+        const std::string plan_log = plan_dir.empty() ? std::string() : plan_dir + "/plan.log";
         (void) engine_plan(engine_bin, plan_args, plan_log, answer);
         std::error_code rm_ec;
-        fs::remove(plan_log, rm_ec);
+        if (!plan_dir.empty()) fs::remove_all(plan_dir, rm_ec);
         basalt::log::error("basalt-bench", "%s", basalt::program::community_refusal(extra, answer).c_str());
         return 2;
     }
@@ -1079,7 +1088,8 @@ int main(int argc, char** argv) {
     std::string community_kv;   // the cache format a community run passes; empty when the model takes neither
     if ((do_perf && o.fixtures.empty()) || o.community) {   // the model's own fixtures, when it has them; the community row's model name
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id());
+        const std::string plan_dir = basalt::program::make_unique_temp_dir(basalt::platform::temp_dir(), "basalt-bench-plan-");
+        const std::string plan_log = plan_dir.empty() ? std::string() : plan_dir + "/plan.log";
         const std::string abs_model = model_path.empty() ? std::string() : fs::absolute(model_path).string();
         const int asked = abs_model.empty() ? 0 : engine_plan(engine_bin, probe_args(abs_model, {}), plan_log, answer);
         if (o.community) {
@@ -1095,21 +1105,22 @@ int main(int argc, char** argv) {
                      engine_plan(engine_bin, probe_args(abs_model, {"--kv", adapter_kv}), plan_log, unused) == 0) community_kv = adapter_kv;
         }
         std::error_code rm_ec;
-        fs::remove(plan_log, rm_ec);
+        if (!plan_dir.empty()) fs::remove_all(plan_dir, rm_ec);
         if (o.fixtures.empty()) o.fixtures = fixtures_for(fixtures_default(), answer);
     }
     std::vector<std::string> kld_flags;
     if (do_kld && !model_path.empty()) {   // what the wikitext KLD gate starts this model with, and the window it scores
         std::string answer;
-        const std::string plan_log = basalt::platform::temp_dir() + "/basalt-bench-plan-" + std::to_string((long long) basalt::platform::process_id()) + ".log";
+        const std::string plan_dir = basalt::program::make_unique_temp_dir(basalt::platform::temp_dir(), "basalt-bench-plan-");
+        const std::string plan_log = plan_dir.empty() ? std::string() : plan_dir + "/plan.log";
         const int asked = engine_plan(engine_bin, probe_args(fs::absolute(model_path).string(), {"--ppl-base", o.kld_base}), plan_log, answer);
         std::error_code rm_ec;
-        fs::remove(plan_log, rm_ec);
+        if (!plan_dir.empty()) fs::remove_all(plan_dir, rm_ec);
         if (asked != 0) {
             basalt::log::error("basalt-bench", "--kld: the engine cannot plan this model");
             return 1;
         }
-        kld_flags = split(basalt::program::plan_field(answer, "quality_flags"), ' ');
+        kld_flags = basalt::program::filter_quality_flags(split(basalt::program::plan_field(answer, "quality_flags"), ' '));
         const int window = std::atoi(basalt::program::plan_field(answer, "quality_window").c_str());
         if (window > 0) o.kld_t = std::min(o.kld_t, window);
     }
@@ -1176,13 +1187,15 @@ int main(int argc, char** argv) {
     // scratch files
     std::string work = o.logs;
     bool temp_work = false;
-    if (work.empty()) {
-        work = basalt::platform::temp_dir() + "/basalt-bench-" + std::to_string((long long) basalt::platform::process_id());
-        temp_work = true;
-    }
     std::error_code ec;
-    fs::create_directories(work, ec);
-    if (ec) { basalt::log::error("basalt-bench", "cannot create %s", work.c_str()); return 2; }
+    if (work.empty()) {   // exclusively created under an unpredictable name: a pre-created symlink is never followed
+        work = basalt::program::make_unique_temp_dir(basalt::platform::temp_dir(), "basalt-bench-");
+        temp_work = true;
+        if (work.empty()) { basalt::log::error("basalt-bench", "cannot create a scratch directory"); return 2; }
+    } else {
+        fs::create_directories(work, ec);
+        if (ec) { basalt::log::error("basalt-bench", "cannot create %s", work.c_str()); return 2; }
+    }
     struct Cleanup {
         std::string dir;
         bool on;
@@ -1379,7 +1392,7 @@ int main(int argc, char** argv) {
                 std::uniform_int_distribution<int64_t> nonce(1000, n_vocab > 1000 ? std::min<int64_t>(150000, n_vocab - 1) : 150000);
                 for (int k = 0; k < 4; ++k) ids.push_back(nonce(rng));
                 ids.reserve(ids.size() + n_body + post.size());
-                for (size_t k = 0; k < n_body; ++k) ids.push_back(body[k % body.size()]);
+                for (size_t k = 0; k < n_body && !body.empty(); ++k) ids.push_back(body[k % body.size()]);
                 ids.insert(ids.end(), post.begin(), post.end());
                 Result r;
                 r.name = "prefill";

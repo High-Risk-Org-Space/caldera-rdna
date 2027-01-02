@@ -330,6 +330,35 @@ void test_role_filters() {
     CHECK_NEAR(s.top1, 0.5, 1e-9);
 }
 
+// F-20: crafted headers refuse instead of recursing/allocating from wrapped sizes.
+void test_crafted_headers(const std::string& tmpdir) {
+    auto write_raw = [&](const std::string& name, const std::string& header, size_t payload) {
+        const std::string path = (fs::path(tmpdir) / name).string();
+        std::ofstream f(path, std::ios::binary);
+        const uint64_t hlen = header.size();
+        f.write(reinterpret_cast<const char*>(&hlen), 8);
+        f.write(header.data(), (std::streamsize) header.size());
+        std::vector<uint8_t> bytes(payload, 0);
+        if (payload) f.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize) payload);
+        return path;
+    };
+    Reference ref;
+    std::string err;
+    // shape [2^61+1] I64 with 8 payload bytes: the wrapped byte count must not pass
+    const std::string wrap = write_raw("wrap.safetensors",
+        "{\"conv_off\":{\"dtype\":\"I64\",\"shape\":[2305843009213693953],\"data_offsets\":[0,8]}}", 8);
+    CHECK(!load_reference(wrap, ref, err));
+    // deeply nested metadata value: depth cap, not stack exhaustion
+    std::string nested = "{\"__metadata__\":{\"x\":";
+    nested += std::string(100000, '[') + std::string(100000, ']') + "}}";
+    CHECK(!load_reference(write_raw("nested.safetensors", nested, 0), ref, err));
+    // duplicate tensor name and trailing garbage
+    const std::string dup = "{\"a\":{\"dtype\":\"I64\",\"shape\":[1],\"data_offsets\":[0,8]},"
+                            "\"a\":{\"dtype\":\"I64\",\"shape\":[1],\"data_offsets\":[0,8]}}";
+    CHECK(!load_reference(write_raw("dup.safetensors", dup, 8), ref, err));
+    CHECK(!load_reference(write_raw("trail.safetensors", "{} garbage", 0), ref, err));
+}
+
 }  // namespace
 
 int main() {
@@ -341,6 +370,7 @@ int main() {
     test_smoke_and_max_context();
     test_role_filters();
     test_score_nonzero_offset(tmpdir);
+    test_crafted_headers(tmpdir);
     fs::remove_all(tmpdir, ec);
     if (g_fail != 0) {
         std::fprintf(stderr, "quality_suite_test: %d failures\n", g_fail);

@@ -5,6 +5,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
+#include <stdexcept>
+#include <unordered_set>
 
 #include "basalt/program/grammar/schema.hpp"
 #include "basalt/program/json_scan.hpp"
@@ -38,6 +41,7 @@ const ByteAlphabet& char_to_byte() {
 }
 
 ReplyForm g_reply_form;
+std::mutex g_reply_form_mu;
 
 // True when a control token's literal text appears in the active tool-call form (so the grammar trie and lazy trigger
 // can match it by bytes). Single-character tokens are excluded so punctuation cannot collide.
@@ -53,8 +57,14 @@ bool in_tool_form(const ToolForm& tf, const std::string& key) {
 
 }  // namespace
 
-void set_reply_form(const ReplyForm& form) { g_reply_form = form; }
-const ReplyForm& reply_form() { return g_reply_form; }
+void set_reply_form(const ReplyForm& form) {
+    std::lock_guard<std::mutex> lock(g_reply_form_mu);
+    g_reply_form = form;
+}
+ReplyForm reply_form() {
+    std::lock_guard<std::mutex> lock(g_reply_form_mu);
+    return g_reply_form;
+}
 
 bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json, size_t n_vocab,
                        const std::vector<int32_t>& end_ids, std::vector<std::string>& bytes,
@@ -70,7 +80,7 @@ bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json,
         if (!sc.eat(']')) {
             do {
                 int64_t t = 0;
-                if (!sc.integer(t) || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
+                if (!sc.integer(t) || t < 0 || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
                 if (id >= kMaxVocabEntries) { err = "token_type.json: too many entries"; return false; }
                 if (id < n_vocab) types[id] = (int8_t) t;
                 ++id;
@@ -91,12 +101,17 @@ bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json,
     if (!sc.eat('{')) { err = "vocab.json: not an object"; return false; }
     std::string key;
     size_t entries = 0;
+    std::vector<uint8_t> seen_id(n_vocab, 0);
+    std::unordered_set<std::string> seen_key;
     if (!sc.eat('}')) {
         do {
             int64_t id = 0;
             if (!sc.str(key) || !sc.eat(':') || !sc.integer(id)) { err = "vocab.json: bad entry"; return false; }
             if (++entries > kMaxVocabEntries) { err = "vocab.json: too many entries"; return false; }
+            if (!seen_key.insert(key).second) { err = "vocab.json: duplicate token text"; return false; }
             if (id < 0 || (size_t) id >= n_vocab) continue;
+            if (seen_id[(size_t) id]) { err = "vocab.json: duplicate token id"; return false; }
+            seen_id[(size_t) id] = 1;
             const int ty = types[(size_t) id];
             std::string& b = bytes[(size_t) id];
             if (ty == 3 || ty == 4) {   // thinking and block markers may be control or user-defined added tokens
@@ -141,7 +156,12 @@ bool vocab_from_pack(std::string_view vocab_json, std::string_view types_json, s
     if (out.block_header >= 0 && bytes[(size_t) out.think_close].empty() &&
         std::find(ends.begin(), ends.end(), out.think_close) == ends.end())
         ends.push_back(out.think_close);   // the answer block's end: allowed where the grammar can end
-    out.vocab = std::make_shared<const Vocab>(std::move(bytes), std::move(ends));
+    try {
+        out.vocab = std::make_shared<const Vocab>(std::move(bytes), std::move(ends));
+    } catch (const std::invalid_argument& e) {   // oversized token text (grammar arena/vocab caps)
+        err = e.what();
+        return false;
+    }
     return true;
 }
 
@@ -152,13 +172,14 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
     state_ = {};
     RequestGrammar rg = grammar_from_request(grammar_json, err);
     if (!err.empty()) return false;
+    if (rg.grammar && !pv_.vocab) { err = "grammar: no vocabulary loaded"; return false; }
     // A reply that may not think, outside a grammar that holds the block structure: the guard only keeps the thinking
     // block from opening.
     ban_think_ = (pv_.block_header >= 0 || pv_.think_open >= 0) && !rg.think;
     call_names_ = rg.call_names;
     must_call_ = rg.must_call;
     first_mask_.clear();
-    state_.after_header = n_prompt > 0 && prompt[n_prompt - 1] == pv_.block_header;
+    state_.after_header = n_prompt > 0 && prompt != nullptr && prompt[n_prompt - 1] == pv_.block_header;
     has_grammar_ = (bool) rg.grammar;
     if (!rg.grammar) {
         if (!ban_think_) return true;
@@ -197,12 +218,13 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
 }
 
 bool Guard::is_end(int32_t token) const {
+    if (!pv_.vocab) return false;
     const auto& ends = pv_.vocab->end_ids();
     return token != pv_.think_close && std::find(ends.begin(), ends.end(), token) != ends.end();
 }
 
 void Guard::build_first_mask() {
-    if (!first_mask_.empty()) return;
+    if (!first_mask_.empty() || !pv_.vocab) return;
     const size_t n = pv_.vocab->size();
     first_mask_.assign(n, (uint8_t) 0);
     for (size_t i = 0; i < n; ++i) {
@@ -218,7 +240,7 @@ bool Guard::opens_block(int32_t token) const {
     if (text_only_ || call_names_.empty()) return !text_only_;
     if (!first_mask_.empty())
         return token >= 0 && (size_t) token < first_mask_.size() && first_mask_[(size_t) token];
-    if (token < 0 || (size_t) token >= pv_.vocab->size()) return false;
+    if (!pv_.vocab || token < 0 || (size_t) token >= pv_.vocab->size()) return false;
     const std::string& b = pv_.vocab->bytes(token);
     if (b.empty()) return false;
     for (const std::string& name : call_names_)
@@ -273,6 +295,7 @@ bool Guard::feed_state(State& s, int32_t token) const {
             return accept_ok();
         }
     }
+    if (!pv_.vocab) return !s.st.active() ? accept_ok() : false;
     const auto& ends = pv_.vocab->end_ids();
     if (std::find(ends.begin(), ends.end(), token) != ends.end()) {
         if (s.st.active() && !s.st.allows_end()) return false;
@@ -355,6 +378,7 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
                                             bool allow_extend, bool record_stats, int max_extend_kept) {
     if (n_in < 0) n_in = 0;
     if (max_k < 0) max_k = 0;
+    if (n_in > max_k) n_in = max_k;   // the buffer holds max_k: extra drafts are dropped, never written past it
     DraftRefinement res{n_in, n_in, false, false};
     if (!on_ || drafts == nullptr || (n_in == 0 && max_k == 0)) return res;
     auto check_ban_only = [&]() -> int {
@@ -432,6 +456,7 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
 }
 
 int Guard::scan(const int32_t* out, int rows, int first, bool count_window) {
+    if (out == nullptr || first < 0 || rows < first) return first < 0 ? 0 : first;   // invalid window: a miss, not a pass
     const auto t0 = std::chrono::steady_clock::now();
     int miss = -1;
     for (int t = first; t < rows; ++t)
@@ -443,6 +468,7 @@ int Guard::scan(const int32_t* out, int rows, int first, bool count_window) {
 }
 
 bool Guard::mask_bits(const std::vector<float>& user_bias, bool use_cache, const uint32_t*& bits, size_t& n_words) {
+    if (!pv_.vocab) { bits = nullptr; n_words = 0; return false; }
     const size_t n = pv_.vocab->size();
     n_words = GrammarState::bitmask_words(n);
     auto fill_all = [&] {

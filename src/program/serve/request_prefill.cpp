@@ -58,9 +58,9 @@ Flow Request::read_prompt() {
     // trailing reasoning-effort turn) stays out of the checkpoint, so the next request - another effort, or the
     // next turn of the chat - finds the conversation without it
     if (turn_at > 0 && runtime_.o.tail_role_token >= 0)
-        for (int64_t i = turn_at - 1; i > resume; --i)
-            if (ids[(size_t) i] == runtime_.o.turn_token) {
-                if (ids[(size_t) i + 1] == runtime_.o.tail_role_token) turn_at = i;
+        for (int64_t i = turn_at - 1; i > resume && i >= 0; --i)
+            if (i < n && ids[(size_t) i] == runtime_.o.turn_token) {
+                if (i + 1 < n && ids[(size_t) i + 1] == runtime_.o.tail_role_token) turn_at = i;
                 break;
             }
     // A prompt read from token 0 also stops at its first turn boundary: the end of the system prompt (with the

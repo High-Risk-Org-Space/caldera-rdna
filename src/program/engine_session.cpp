@@ -1,6 +1,7 @@
 // src/program/engine_session.cpp - see engine_session.hpp.
 #include "basalt/log.hpp"
 #include "basalt/program/engine_session.hpp"
+#include "basalt/program/path_component.hpp"
 
 #include <filesystem>
 
@@ -298,7 +299,7 @@ std::string plan_field(const std::string& plan_answer, const std::string& name) 
 
 std::string fixtures_for(const std::string& dir, const std::string& plan_answer) {
     const std::string arch = plan_field(plan_answer, "arch");
-    if (arch.empty()) return dir;
+    if (!valid_path_component(arch)) return dir;   // a plan-answer arch is one component or it is ignored
     std::error_code ec;
     const std::filesystem::path own = std::filesystem::path(dir) / arch;
     return std::filesystem::is_directory(own, ec) ? own.string() : dir;

@@ -132,10 +132,30 @@ int run_grammar_guard_test() {
         CHECK(!vocab_from_pack(kVocab, kTypes, size_t{1} << 40, {}, bad, err) && !err.empty());
         CHECK(!vocab_from_pack(kVocab, "[259]", 14, {}, bad, err) && !err.empty());
         CHECK(!vocab_from_pack("{\"a\":99999999999999999999999}", "[1]", 14, {}, bad, err) && !err.empty());
+        // F-26: negative token type, duplicate token id/text refused
+        CHECK(!vocab_from_pack(kVocab, "[-1]", 14, {}, bad, err) && !err.empty());
+        CHECK(!vocab_from_pack("{\"a\":0,\"b\":0}", "[1,1]", 14, {}, bad, err) && !err.empty());
+        CHECK(!vocab_from_pack("{\"a\":0,\"a\":1}", "[1,1]", 14, {}, bad, err) && !err.empty());
     }
-
     const std::string jo = R"({"kind":"json_object"})";
     std::string err;
+    {   // F-26: scan/refine argument contracts; a Guard with no vocab does not deref it
+        Guard g(pv);
+        CHECK(g.begin(jo, nullptr, 0, err));
+        const int32_t rows[] = {0, 2, 3};
+        CHECK(g.scan(nullptr, 3, 0) == 0);
+        CHECK(g.scan(rows, 3, -1) == 0);
+        CHECK(g.scan(rows, 1, 3) == 3);
+        int32_t drafts[2] = {0, 2};
+        const auto rr = g.refine_drafts(drafts, 5, 2);   // n_in past capacity clamps to max_k
+        CHECK(rr.n <= 2 && rr.kept <= 2);
+        PackVocab empty_pv;
+        Guard bare(empty_pv);
+        CHECK(!bare.is_end(0));
+        std::string e2;
+        CHECK(!bare.begin(jo, nullptr, 0, e2) && !e2.empty());
+    }
+
     {   // a valid object passes; a refused row is reported and its mask allows the object's opener only
         Guard g(pv);
         CHECK(g.begin(jo, nullptr, 0, err) && g.on());

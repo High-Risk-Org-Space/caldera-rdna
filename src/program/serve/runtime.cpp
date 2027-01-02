@@ -394,13 +394,15 @@ bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source) {
 }
 
 void Runtime::keep_check(ConvCheckpoint&& c) {
+    if (o.prompt_cache <= 0) { checks.clear(); return; }   // cache off: keep nothing, never evict past empty
     c.used = ++check_clock;
     checks.push_back(std::move(c));
-    while ((int) checks.size() > o.prompt_cache) {
+    while ((int64_t) checks.size() > o.prompt_cache && !checks.empty()) {
         std::vector<uint64_t> stamps;
         stamps.reserve(checks.size());
         for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
         const size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        if (victim >= checks.size()) break;
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again
             continue;
@@ -412,6 +414,7 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
 
 bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
                             std::vector<ImgKey> imgs, ConvCheckpoint& c) {
+    if (ids == nullptr || to < 0) { err = "checkpoint: bad token range"; return false; }
     c.source = source;
     c.ids.assign(ids, ids + to);
     c.imgs = std::move(imgs);
@@ -496,6 +499,7 @@ void Runtime::note_state_refused(const char* what, const std::string& why) {
 }
 
 bool Runtime::slot_turn_checkpoint(int b) {
+    if (b < 0 || (size_t) b >= bs.size()) return false;
     BSlot& sl = bs[(size_t) b];
     if (o.prompt_cache <= 0) return true;
     ckd_finish();   // the save before this one lands first
@@ -520,6 +524,7 @@ bool Runtime::slot_turn_checkpoint(int b) {
         basalt::program::conv_cache::kSlotCheckpoints + (has_media_prefix ? 1 : 0) + (has_media_end ? 1 : 0);
     while (sl.checks.size() >= most) {
         const size_t oldest = slot_checkpoint_victim(sl.checks, media_prefix, media_end);
+        if (oldest >= sl.checks.size()) break;   // root + protected media only: keep the extra, pool trim bounds it
         sl.checks.erase(sl.checks.begin() + (std::ptrdiff_t) oldest);
     }
     sl.checks.push_back(std::move(c));
@@ -530,8 +535,13 @@ bool Runtime::slot_turn_checkpoint(int b) {
 namespace {
 // A checkpoint's running-state bytes, every card's part.
 uint64_t state_bytes(const ConvCheckpoint& c) {
-    uint64_t n = c.state_a.size() + c.state_b.size() + c.state_c.size() + c.state_d.size() + c.state_e.size();
-    for (const ConvCheckpoint& p : c.stage_parts) n += state_bytes(p);
+    uint64_t n = 0;
+    for (size_t v : {c.state_a.size(), c.state_b.size(), c.state_c.size(), c.state_d.size(), c.state_e.size()})
+        n = n > UINT64_MAX - v ? UINT64_MAX : n + v;
+    for (const ConvCheckpoint& p : c.stage_parts) {
+        const uint64_t v = state_bytes(p);
+        n = n > UINT64_MAX - v ? UINT64_MAX : n + v;
+    }
     return n;
 }
 }  // namespace
@@ -552,8 +562,9 @@ void Runtime::trim_check_pool() {
             held += chains[i]->size();
         }
         const size_t most = basalt::program::conv_cache::pool_most(o.prompt_cache, o.batch);
-        if (held <= most && (check_bytes == 0 || held_bytes <= check_pool * check_bytes)) return;
+        if (held <= most && (check_bytes == 0 || (__int128) held_bytes <= (__int128) check_pool * check_bytes)) return;
         const auto [chain, at] = basalt::program::conv_cache::pool_victim(stamps);
+        if (chain >= chains.size() || at >= chains[chain]->size()) return;   // nothing evictable
         std::vector<ConvCheckpoint>& ch = *chains[chain];
         if (ckd_inflight(ch[at].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again

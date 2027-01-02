@@ -17,6 +17,10 @@ Flow Request::decode_loop(B& b) {
     using Host = basalt::core::DecodeHostTiming;
     constexpr bool kSpec = B::kSpeculates;
     if (const Flow flow = b.decode_begin(); flow != Flow::proceed) return flow;
+    if (fold_p0 < 0 || fold_p0 >= n || (int64_t) ids.size() < n) {
+        std::printf("ERR decode: prompt position out of range\n");
+        return Flow::error;
+    }
     p = fold_p0;
     x = (int32_t) ids[(size_t) fold_p0];
     b.seed_tiers();
@@ -25,7 +29,8 @@ Flow Request::decode_loop(B& b) {
     draft_offered = 0;
     draft_accepted = 0;
     windows = 0;
-    const int64_t row_cap = ppl != nullptr ? std::max<int64_t>(b.max_window(), b.max_verify_window()) : (int64_t) b.max_window();
+    const int64_t row_cap = std::clamp<int64_t>(
+        ppl != nullptr ? std::max<int64_t>(b.max_window(), b.max_verify_window()) : (int64_t) b.max_window(), 1, 1 << 20);
     const size_t win_cap = (size_t) std::max<int64_t>(row_cap, n - fold_p0);
     window = std::vector<int32_t>(win_cap);
     outv = std::vector<int32_t>(win_cap);
@@ -52,6 +57,10 @@ Flow Request::decode_loop(B& b) {
         int T = 1;
         if constexpr (kSpec) T = b.draft_window();
         if (first_window) T = (int) (n - fold_p0);
+        if (T < 1 || (size_t) T > win_cap) {   // a backend window outside the buffers is refused, never indexed
+            std::printf("ERR decode: window size %d out of range\n", T);
+            return Flow::error;
+        }
         const int e0 = first_window ? T - 1 : 0;   // rows before it are prompt tokens: forced, not emitted
         if (ppl != nullptr) {
             if (p >= ppl->end()) break;
@@ -122,6 +131,10 @@ Flow Request::decode_loop(B& b) {
             }
             if (have_parts) b.window_parts(wp1);   // while the window is still owned: the parts are this thread's own
         }
+        if (TB < 0 || (size_t) TB > win_cap) {
+            std::printf("ERR decode: paired window size %d out of range\n", TB);
+            return Flow::error;
+        }
         const bool paired = TB > 0;
         bool held_run = false;
         if constexpr (kSpec) held_run = b.take_held(T);
@@ -136,6 +149,10 @@ Flow Request::decode_loop(B& b) {
             if constexpr (kSpec) b.relax_note_forced(a);
         } else if constexpr (kSpec) {
             a = b.accept_drafts(T);
+        }
+        if (a < 0 || a >= T) {   // accepted count from the backend must name a row of this window
+            std::printf("ERR decode: accepted count %d outside window %d\n", a, T);
+            return Flow::error;
         }
         int emit_a = a;   // last row whose pick is emitted (< e0 if grammar hits a dead end on row e0)
         if (script_guard.on && ppl == nullptr && runtime_.script_vocab) {

@@ -1,6 +1,7 @@
 // src/program/script_guard.cpp - Unicode script classification and leakage guard for --serve.
 #include "basalt/program/script_guard.hpp"
 
+#include <cmath>
 #include <limits>
 
 #include "basalt/program/grammar/grammar.hpp"
@@ -76,29 +77,36 @@ uint16_t classify_utf8_scripts(std::string_view text) {
 }
 
 void ScriptVocab::build(const std::vector<std::string>& token_bytes, const std::vector<int32_t>& end_ids) {
-    scripts_.assign(token_bytes.size(), 0);
+    std::vector<uint16_t> next(token_bytes.size(), 0);
     for (size_t i = 0; i < token_bytes.size(); ++i) {
-        if (!token_bytes[i].empty()) scripts_[i] = classify_utf8_scripts(token_bytes[i]);
+        if (!token_bytes[i].empty()) next[i] = classify_utf8_scripts(token_bytes[i]);
     }
     for (int32_t e : end_ids) {
-        if (e >= 0 && (size_t) e < scripts_.size()) scripts_[(size_t) e] = 0;
+        if (e >= 0 && (size_t) e < next.size()) next[(size_t) e] = 0;
     }
+    std::lock_guard<std::mutex> lock(mu_);   // swap + cache clear atomically: no stale-size bias survives a rebuild
+    scripts_ = std::move(next);
+    bias_cache_.clear();
 }
 
 void ScriptVocab::build(const grammar::Vocab& vocab) {
     const size_t n = vocab.size();
-    scripts_.assign(n, 0);
+    std::vector<uint16_t> next(n, 0);
     for (size_t i = 0; i < n; ++i) {
         const std::string& b = vocab.bytes((int32_t) i);
-        if (!b.empty()) scripts_[i] = classify_utf8_scripts(b);
+        if (!b.empty()) next[i] = classify_utf8_scripts(b);
     }
     for (int32_t e : vocab.end_ids()) {
-        if (e >= 0 && (size_t) e < scripts_.size()) scripts_[(size_t) e] = 0;
+        if (e >= 0 && (size_t) e < next.size()) next[(size_t) e] = 0;
     }
+    std::lock_guard<std::mutex> lock(mu_);
+    scripts_ = std::move(next);
+    bias_cache_.clear();
 }
 
 uint16_t ScriptVocab::prompt_scripts(const int64_t* ids, size_t n) const {
-    if (ids == nullptr || scripts_.empty()) return 0;
+    if (ids == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(mu_);
     uint16_t mask = 0;
     for (size_t i = 0; i < n; ++i) {
         const int64_t id = ids[i];
@@ -128,7 +136,14 @@ void ScriptVocab::combined_bias(const std::vector<float>& req_bias, uint16_t ban
     out = req_bias;
     if (out.size() < sb->size()) out.resize(sb->size(), 0.0f);
     for (size_t i = 0; i < sb->size(); ++i) {
-        if ((*sb)[i] != 0.0f) out[i] += (*sb)[i];
+        const float v = (*sb)[i];
+        if (v == 0.0f) continue;
+        if (v == -std::numeric_limits<float>::infinity())
+            out[i] = v;   // a hard ban wins over a +inf request bias (never NaN)
+        else if (std::isnan(out[i]))
+            out[i] = v;
+        else
+            out[i] += v;
     }
 }
 

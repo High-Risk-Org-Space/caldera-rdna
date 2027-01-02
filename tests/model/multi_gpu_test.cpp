@@ -5,7 +5,9 @@
 #include "basalt/model/peer_hooks.hpp"
 #include "basalt/model/split_hooks.hpp"
 
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -436,6 +438,47 @@ int main() {
         one.cards.pop_back();
         CHECK_EQ(gpu_start_line(one), "gpus: RTX 5090 (nvidia-smi 0)");
         CHECK(one.peers().empty() && c.peers() == std::vector<int>({1}));
+    }
+    // ---- F-16: invalid shares and overflow-shaped sizes never reach the split/deal math
+    {
+        GpuCards c = two(GpuMode::Split);
+        c.given = {std::numeric_limits<double>::quiet_NaN(), 1.0};
+        Shares sh = shares_for(c, ShareUse::Split);
+        CHECK(sh.from != "gpu-share" && std::isfinite(sh.of[0]) && sh.of[0] > 0 && sh.of[0] < 1);
+        c.given = {std::numeric_limits<double>::infinity(), -1.0};
+        sh = shares_for(c, ShareUse::Split);
+        CHECK(std::isfinite(sh.of[0]) && std::isfinite(sh.of[1]));
+        // a valid given share still wins and is normalized
+        c.given = {3.0, 1.0};
+        sh = shares_for(c, ShareUse::Split);
+        CHECK(sh.from == "gpu-share" && near(sh.of[0], 0.75));
+        // deal: a byte count that would wrap used+bytes small does not fit a small room
+        std::vector<int> owner = deal_experts({UINT64_MAX - 10, 100}, {1000}, {1.0});
+        CHECK(owner[0] == -1 && owner[1] == 0);
+        // split: layer bytes near 2^64 saturate, so the need refuses instead of wrapping small
+        SplitSpec big;
+        big.layer = {UINT64_MAX - 10, UINT64_MAX - 10, 16, 16};
+        big.fixed = {0, 0};
+        big.room = {1ull << 40, 1ull << 40};
+        CHECK(!split_cut(two(GpuMode::Split), big).error.empty());
+        // stage cuts with no layers: zeros, no lround of nonsense
+        CHECK(stage_cuts(two(GpuMode::Peer), 0, 0) == std::vector<int>({0, 0}));
+        CHECK(stage_cuts(two(GpuMode::Peer), -5, 0) == std::vector<int>({0, 0}));
+        // per-peer reserves are honoured in the block deal: peer reserve eats the whole room -> nothing held
+        GpuCards pc = two(GpuMode::Peer);
+        PeerSpec ps;
+        ps.deal = PeerDeal::Blocks;
+        ps.unit = {100, 100};
+        ps.block_most = 4;
+        ps.reserve = 0;
+        ps.reserves = {100000};
+        std::string err;
+        PeerPlacement d = deal_peers(pc, ps, {0, 10000}, err);
+        CHECK(d.homes == 0 && !err.empty());
+        ps.reserves = {0};
+        err.clear();
+        d = deal_peers(pc, ps, {0, 10000}, err);
+        CHECK(d.homes == 4 && err.empty());
     }
     if (g_fail) return 1;
     std::printf("multi_gpu_test: ok\n");

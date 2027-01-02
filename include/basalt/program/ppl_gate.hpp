@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <future>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,17 +30,24 @@ class PplGate {
 public:
     /// the base file and the output file, set from --ppl-base and --ppl-out before the first get()
     static void configure(const std::string& base, const std::string& out) {
+        std::lock_guard<std::mutex> lock(mutex());
+        if (frozen()) {   // config after the first get() would race the singleton's reads: refused, loudly
+            basalt::log::error("basalt ppl", "configure after first use ignored");
+            return;
+        }
         paths().first = base;
         paths().second = out;
     }
     static PplGate& get() {
+        std::lock_guard<std::mutex> lock(mutex());
+        frozen() = true;
         static PplGate g;
         return g;
     }
     bool available() const { return fd_ >= 0 && out_ != nullptr; }
     int64_t first() const { return stream_ ? s_first_ : n_ctx_ / 2; }
     int64_t end() const { return stream_ ? (int64_t) tok_.size() - 1 : n_ctx_ - 1; }   // one past the last scored position
-    int32_t token(int64_t pos) const { return tok_[(size_t) pos]; }
+    int32_t token(int64_t pos) const { return pos >= 0 && (size_t) pos < tok_.size() ? tok_[(size_t) pos] : -1; }
 
     // chunk K's tokens; the request's prompt must be the chunk's first n_ctx/2 + 1 tokens
     bool begin(int chunk, const int64_t* ids, int64_t n, int64_t n_vocab, std::string& err) {
@@ -50,8 +58,10 @@ public:
         if (n_vocab != n_vocab_) { err = "ppl: the base has another vocabulary size"; return false; }
         if (chunk < 0 || chunk >= n_chunk_) { err = "ppl: chunk out of range"; return false; }
         if (n != first() + 1) { err = "ppl: the prompt must be the chunk's first n_ctx/2 + 1 tokens"; return false; }
+        const __int128 tok_off = (__int128) 20 + (__int128) chunk * n_ctx_ * 4;
+        if (ids == nullptr || tok_off + (__int128) n_ctx_ * 4 > file_size_) { err = "ppl: chunk tokens outside the base file"; return false; }
         tok_.resize((size_t) n_ctx_);
-        if (!read_at(tok_.data(), tok_.size() * 4, 20 + (uint64_t) chunk * (uint64_t) n_ctx_ * 4)) {
+        if (!read_at(tok_.data(), tok_.size() * 4, (uint64_t) tok_off)) {
             err = "ppl: reading the chunk tokens failed";
             return false;
         }
@@ -68,15 +78,17 @@ public:
         // Drain any abandoned async scoring task before touching stream_ or tok_.
         if (pending_.valid()) (void) pending_.get();
         if (out_ == nullptr) { err = "score: --ppl-out not set or not writable"; return false; }
+        if (ids == nullptr || n < 2 || n > (1 << 24)) { err = "score: the stream length is out of range"; return false; }
+        if (n_vocab <= 0 || n_vocab > INT32_MAX) { err = "score: the vocabulary size is out of range"; return false; }
         if (first < 0 || first >= n - 1) { err = "score: the scored position is not inside the stream"; return false; }
         if (top < 0 || top > 256) { err = "score: score_top is 0 (the whole row) to 256"; return false; }
+        for (int64_t i = 0; i < n; ++i)   // range-check the int64 ids before any narrowing (2^32+5 must not become 5)
+            if (ids[i] < 0 || ids[i] >= n_vocab) { err = "score: a token outside the vocabulary"; return false; }
         tok_.assign(ids, ids + n);
-        for (int32_t t : tok_)
-            if (t < 0 || t >= n_vocab) { err = "score: a token outside the vocabulary"; return false; }
         stream_ = true;
         s_first_ = first;
         s_top_ = top;
-        n_vocab_ = n_vocab;
+        s_vocab_ = n_vocab;   // the base's n_vocab_ is untouched: a later begin() still compares against the base
         return true;
     }
 
@@ -104,6 +116,14 @@ private:
         static std::pair<std::string, std::string> p;
         return p;
     }
+    static std::mutex& mutex() {
+        static std::mutex m;
+        return m;
+    }
+    static bool& frozen() {
+        static bool f = false;
+        return f;
+    }
     PplGate() {
         const char* base = paths().first.c_str();
         const char* out = paths().second.c_str();
@@ -124,10 +144,23 @@ private:
             close_fd();
             return;
         }
+        // Prove the header against the file before it sizes any allocation: the tokens and every scored row the
+        // header claims must actually be in the file (checked in __int128, so the products cannot wrap).
+        uint64_t file_bytes = 0;
+        const int64_t rows = (int64_t) n_ctx - 1 - (int64_t) n_ctx / 2;
+        const int64_t row_u16 = 2 * (((int64_t) nv[0] + 1) / 2) + 4;
+        const __int128 need = (__int128) 20 + (__int128) nv[1] * n_ctx * 4 + (__int128) nv[1] * rows * row_u16 * 2;
+        if (!basalt::platform::file_size(paths().first, file_bytes) || need > file_bytes) {
+            basalt::log::error("basalt ppl", "%s is truncated for its header (n_ctx %u, n_vocab %d, n_chunk %d)", base, n_ctx,
+                               nv[0], nv[1]);
+            close_fd();
+            return;
+        }
+        file_size_ = file_bytes;
         n_ctx_ = n_ctx;
         n_vocab_ = nv[0];
         n_chunk_ = nv[1];
-        row_u16_ = 2 * ((n_vocab_ + 1) / 2) + 4;
+        row_u16_ = row_u16;
     }
     ~PplGate() {
         if (pending_.valid()) pending_.wait();
@@ -152,7 +185,7 @@ private:
 
     // a stream row: its log probabilities, as score=N says
     bool stream_row(int64_t pos, const std::vector<float>& lg) {
-        const int64_t V = n_vocab_;
+        const int64_t V = s_vocab_;
         if (out_ == nullptr || V <= 0 || pos < 0 || (size_t) (pos + 1) >= tok_.size() || (int64_t) lg.size() < V)
             return false;
         const int32_t tgt = tok_[(size_t) pos + 1];
@@ -189,10 +222,11 @@ private:
             return false;
         const int32_t tgt = tok_[(size_t) pos + 1];
         if (tgt < 0 || tgt >= n_vocab_) return false;
-        const uint64_t off = 20 + (uint64_t) n_chunk_ * (uint64_t) n_ctx_ * 4 +
-                             ((uint64_t) chunk_ * (uint64_t) rows + (uint64_t) r) * (uint64_t) row_u16_ * 2;
+        const __int128 off128 = (__int128) 20 + (__int128) n_chunk_ * n_ctx_ * 4 +
+                                ((__int128) chunk_ * rows + r) * row_u16_ * 2;
+        if (off128 < 0 || off128 + (__int128) row_u16_ * 2 > file_size_) return false;
         base_.resize((size_t) row_u16_);
-        if (!read_at(base_.data(), base_.size() * 2, off)) return false;
+        if (!read_at(base_.data(), base_.size() * 2, (uint64_t) off128)) return false;
         float scale, min_lp;
         std::memcpy(&scale, base_.data(), 4);
         std::memcpy(&min_lp, base_.data() + 2, 4);
@@ -223,7 +257,8 @@ private:
 
     int fd_ = -1;
     std::FILE* out_ = nullptr;
-    int64_t n_ctx_ = 0, n_vocab_ = 0, n_chunk_ = 0, row_u16_ = 0;
+    int64_t n_ctx_ = 0, n_vocab_ = 0, n_chunk_ = 0, row_u16_ = 0, s_vocab_ = 0;
+    uint64_t file_size_ = 0;
     int chunk_ = -1;
     bool stream_ = false;   // score=N: the request's own stream, no base
     int64_t s_first_ = 0;

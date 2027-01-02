@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 44 |
-| Open now | 204 |
+| Fixed in phase 6 so far | 52 |
+| Open now | 196 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 204 open + 13 already-fixed + 44 fixed | 261 |
+| Check: 196 open + 13 already-fixed + 52 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/8; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/0; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -66,7 +66,7 @@ already fixed), then fixes what remains item by item.
 | L02 | 0 | serve-engine-models (serve/engine, serve/models) — done, 14 fixed |
 | L03 | 0 | convert-a + convert-b remaining (tools/convert) — done, 12 fixed |
 | L04 | 0 | native-parsing: GGUF/pack_json/tokenizer/grammar arena — done, 8 fixed |
-| L05 | 8 | native-parsing: schema/planner/bench/serve contracts |
+| L05 | 0 | native-parsing: planner/bench/guard/serve contracts — done, 8 fixed |
 | L06 | 13 | engine-core 33-45 (HIP shim, conversation store, trace, platform) |
 | L07 | 13 | engine-core 46-58 (KV/draft math, cache/arena/peer, load plan) |
 | L08 | 13 | engine-misc audio/diffusion/spec/ngram/vision |
@@ -86,7 +86,7 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **204** | |
+| **Total open** | **196** | |
 
 ## serve-core (10 deduped, 0 open)
 
@@ -149,7 +149,7 @@ already fixed), then fixes what remains item by item.
 | convert-b B-10 | silent-fallback | silent corruption — router matching has no margin; bias_vl check skippable | batch2/convert-b-findings.md:152 | fixed | fixed L03: router match requires best/second-best cosine margin; bias/bias_vl presence mismatch refuses instead of skipping; tools/convert/test_converter_integrity.py |
 | convert-b B-11 | pack-parsing | unchecked offsets — parse_stq_layer aliasing/negative offsets; plan geometry unchecked | batch2/convert-b-findings.md:166 | fixed | fixed L03: parse_stq_layer slice bounds + pairwise non-overlap, missing tensors named, rate/geometry positivity, coda split validated against layer count; tools/convert/test_converter_integrity.py |
 
-## native-parsing (17 deduped, 8 open)
+## native-parsing (17 deduped, 0 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
@@ -162,14 +162,14 @@ already fixed), then fixes what remains item by item.
 | native-parsing F-12 | correctness-robustness | Grammar arena growth and vocab-trie 32-bit limits | batch2/native-parsing-findings.md:89 | fixed | fixed L04: arena budget (262144 nodes/65536 sets/4M set elems/1M overflow entries) disables grammar with one log line, budget_exhausted(); Vocab refuses >1MiB token / >256MiB total; grammar_test right-recursive + vocab caps |
 | native-parsing F-13 | correctness-robustness | JSON-schema conversion: $ref recursion and quadratic/exponential blowups | batch2/native-parsing-findings.md:93 | fixed | fixed L04: schema build depth 256 + 100k nodes, collect_variants capped 256, visit_pattern journaled rollback (no map snapshot), optional-property rest rules iterative, not_strings length caps, generated-rule budget 100k/64MiB; grammar_schema_test ($defs chain, 5000 optional, nested unions) |
 | native-parsing F-15 | concurrency-lifetime | GPU trace read allocates from header before proving file length | batch2/native-parsing-findings.md:99 | fixed | fixed L04: trace read proves exact file length before allocating, failed read leaves caller untouched, trailing bytes refused, compare shape-checked, record shape bounded; gpu_check_test wired into CI |
-| native-parsing F-16 | pack-parsing | Memory/peer planner arithmetic on pack-declared sizes | batch2/native-parsing-findings.md:103 | open | L05 |
-| native-parsing F-17 | correctness-robustness | PPL gate crafted base header | batch2/native-parsing-findings.md:107 | open | L05 |
-| native-parsing F-18 | correctness-robustness | Bench KLD base allocation and temp-path handling | batch2/native-parsing-findings.md:111 | open | L05 |
-| native-parsing F-19 | hip-arch | Path traversal via model/architecture strings | batch2/native-parsing-findings.md:116 | open | L05 |
-| native-parsing F-20 | pack-parsing | Quality suite safetensors header: recursion + shape overflow | batch2/native-parsing-findings.md:122 | open | L05 |
-| native-parsing F-26 | concurrency-lifetime | Guard/script globals and caller contracts | batch2/native-parsing-findings.md:127 | open | L05 |
-| native-parsing F-32 | correctness-robustness | Serve internal contracts: trusted counts/pointers across phases | batch2/native-parsing-findings.md:131 | open | L05 |
-| native-parsing F-33 | concurrency-lifetime | Session engine async/lifetime edges | batch2/native-parsing-findings.md:135 | open | L05 |
+| native-parsing F-16 | pack-parsing | Memory/peer planner arithmetic on pack-declared sizes | batch2/native-parsing-findings.md:103 | fixed | fixed L05: saturating planner arithmetic (tier_policy sat_add/sat_mul/round256) across plan_tier/plan_tier_card/plan_split/plan_peers/split_cut/deal_experts/split_by_bytes, shares finite/positive or equal fallback, layer counts capped 100000 for quadratic DPs, per-peer reserves honoured in block+expert deals, deal outputs range-checked before indexing, largest_context step validated; multi_gpu_test wired into CI |
+| native-parsing F-17 | correctness-robustness | PPL gate crafted base header | batch2/native-parsing-findings.md:107 | fixed | fixed L05: base header proven against file size (__int128) before allocating, checked chunk/row offsets, stream ids range-checked before narrowing, stream vocab separate from base vocab, token() bounds-checked, configure frozen at first get under mutex; ppl_gate_test + ppl_gate_crafted_test wired into CI |
+| native-parsing F-18 | correctness-robustness | Bench KLD base allocation and temp-path handling | batch2/native-parsing-findings.md:111 | fixed | fixed L05: bench_guards.hpp - KLD header proven against file before allocating, plan-answer quality_flags allowlisted {--spec,--adapt-swaps,--peer-adapt-swaps,--resident-experts} (injected --model dropped with value), scratch/plan dirs exclusively created under unpredictable names (pre-created symlink never followed/removed), empty prefill body refused; bench_guards_test wired into CI |
+| native-parsing F-19 | hip-arch | Path traversal via model/architecture strings | batch2/native-parsing-findings.md:116 | fixed | fixed L05: path_component.hpp sanitize/validate one component - community slug sanitized (../../x stays in runs/), write atomic via rename with symlink refusal, fixtures_for arch and profile_key arch must be one valid component or are ignored; community_row_test wired into CI |
+| native-parsing F-20 | pack-parsing | Quality suite safetensors header: recursion + shape overflow | batch2/native-parsing-findings.md:122 | fixed | fixed L05: skip_json depth cap 64, shape dims capped 16, shape product checked in __int128 against payload, duplicate tensor/metadata/model/tensor-info keys refused, trailing header garbage refused, I64->I32/U8 truncation refused; quality_suite_test wired into CI |
+| native-parsing F-26 | concurrency-lifetime | Guard/script globals and caller contracts | batch2/native-parsing-findings.md:127 | fixed | fixed L05: reply/tool form globals mutex + snapshot-by-value, Guard scan/refine argument validation (n_in clamped to capacity), null-vocab guards (is_end/feed/mask/begin), decode_pack_bytes negative type + duplicate id/text refused, Vocab oversize throw converted to err; ScriptVocab build swaps under mutex and clears bias cache, combined_bias hard ban wins over +inf/NaN, check_window argument validation; grammar_tests + script_guard_test wired into CI |
+| native-parsing F-32 | correctness-robustness | Serve internal contracts: trusted counts/pointers across phases | batch2/native-parsing-findings.md:131 | fixed | fixed L05: spells_the_prompt/shared_start validate k/pointers, tail-role scan bounds i+1<n, keep_check prompt_cache<=0 keeps nothing + victim bounds, slot_turn_checkpoint slot/victim bounds (all-protected keeps extra), trim_check_pool victim bounds + __int128 pool compare, complete() null finish + fresh clamped, checkpoint_at to<=prompt size, decode_loop validates fold_p0/row_cap/T/TB/accepted against buffers, slot_ck reacquired by index+ids after make_room/park_current; program_header_tests wired into CI |
+| native-parsing F-33 | concurrency-lifetime | Session engine async/lifetime edges | batch2/native-parsing-findings.md:135 | fixed | fixed L05: prompt_sfx task owns a copy of the ids (finish ordering no longer load-bearing), session/slot_session/set_active/set_slot_sampling index-guarded, prepare_image n<=ids.size + embedding header rows/width capped, ENC input capped 64MiB + at most 64 images + symlink/dir output refused (protocol writer is the trusted front-end owning GEN/QUIT on the same pipe; output confinement beyond symlink refusal would break legitimate temp paths) |
 
 ## engine-core (26 deduped, 26 open)
 

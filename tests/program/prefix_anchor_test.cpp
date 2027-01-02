@@ -14,6 +14,7 @@ using basalt::program::serve::meet_held;
 using basalt::program::serve::respell_before_media;
 using basalt::program::serve::respell_fits;
 using basalt::program::serve::shared_start;
+using basalt::program::serve::spells_the_prompt;
 using basalt::program::serve::slot_cover;
 using basalt::program::serve::splice_held;
 using Ids = std::vector<int32_t>;
@@ -214,5 +215,14 @@ int run_prefix_anchor_test() {
     check(respell_fits(6, 6, 16, 8 + 6 + 16 - 100), "a prompt that does not grow always fits");
     check(!respell_fits(7, 6, LLONG_MAX, 1024), "respell_fits does not overflow on LLONG_MAX want");
     check(!respell_fits(7, 6, 1, 4), "respell_fits refuses contexts smaller than the 8-token guard");
+    {   // F-32: spells_the_prompt validates k and the pointers before indexing held[hi]
+        const Ids prompt = {3, 6}, held = {1, 2, 6};
+        check(spells_the_prompt(prompt.data(), 2, held.data(), 3, 0, bytes), "held pieces spell the prompt");
+        check(!spells_the_prompt(prompt.data(), 2, held.data(), 3, 4, bytes), "k past the held ids refused");
+        check(!spells_the_prompt(prompt.data(), 2, held.data(), 3, -1, bytes), "negative k refused");
+        check(!spells_the_prompt(nullptr, 2, held.data(), 3, 0, bytes), "null prompt refused");
+        check(shared_start(nullptr, 2, held.data(), 3) == 0 && shared_start(prompt.data(), -1, held.data(), 3) == 0,
+              "shared_start guards");
+    }
     return failures == 0 ? 0 : 1;
 }

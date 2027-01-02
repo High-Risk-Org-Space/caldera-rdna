@@ -190,6 +190,12 @@ int run_prompt_parts_test() {
               "text admission retains its three-checkpoint policy");
         check(basalt::program::serve::slot_checkpoint_victim(text_kept, -1) == 1,
               "text turn rotation still replaces the oldest non-root checkpoint");
+        {   // F-32: root + only protected media checkpoints: victim is size (caller must not erase it)
+            std::vector<FakeCk> prot{ck(5), ck(30), ck(40)};
+            check(basalt::program::serve::slot_checkpoint_victim(prot, 30, 40) == prot.size(),
+                  "all-protected chain has no victim");
+            check(eviction_victim(nullptr, 0, -1) == 0, "eviction victim of an empty chain is size");
+        }
         for (size_t end = 61; end < 70; ++end) {
             size_t victim = basalt::program::serve::slot_checkpoint_victim(kept, 40);
             check(victim < kept.size() && kept[victim].ids.size() >= 50,

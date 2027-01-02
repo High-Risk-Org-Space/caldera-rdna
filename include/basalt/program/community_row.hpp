@@ -57,7 +57,8 @@ bool community_same_setup(const CommunityRow& a, const CommunityRow& b);
 /// The lowercase hex SHA-256 of `data`.
 std::string sha256_hex(const std::string& data);
 
-/// The folder name of a model's runs: the model's name with its ASCII letters in lower case.
+/// The folder name of a model's runs: the model's name lowercased and sanitized to one safe path component
+/// (separators and ".." can never escape the runs folder).
 std::string community_model_slug(const std::string& model);
 
 /// The file name (without ".json") of a run: the first 12 hex digits of the SHA-256 of the setup the rule above

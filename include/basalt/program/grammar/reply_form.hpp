@@ -18,6 +18,7 @@ struct ReplyForm {
 
 /// The running model's form (the default until a model sets its own); vocab_from_pack reads it.
 void set_reply_form(const ReplyForm& form);
-const ReplyForm& reply_form();
+/// A snapshot copy under a mutex: a config change mid-request cannot tear a reader's form (F-26).
+ReplyForm reply_form();
 
 }  // namespace basalt::program::grammar
