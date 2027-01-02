@@ -30,7 +30,7 @@ files.
 | shell | 7 | 11 |
 
 Total: 2092 source files, 25739 function
-definitions. Call edges: 37694 resolved to one definition,
+definitions. Call edges: 37693 resolved to one definition,
 52800 ambiguous (same name defined in several places; up to
 10 candidate ids recorded), 57396 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not

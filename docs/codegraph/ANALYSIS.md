@@ -3,7 +3,7 @@
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
 25739 function definitions in 2092 source
-files; 37694 call edges resolved to a single definition,
+files; 37693 call edges resolved to a single definition,
 52800 ambiguous, 57396 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8195 are test functions.
@@ -112,7 +112,7 @@ the engine layout.
 | `engine/models/qwen4exp` | `engine/log.hpp` | 371 |
 | `serve/tests` | `serve/engine` | 289 |
 | `serve/tests` | `engine/core` | 275 |
-| `tests/program` | `engine/program` | 262 |
+| `tests/program` | `engine/program` | 261 |
 | `tests/models` | `engine/kernels` | 239 |
 | `tools/convert` | `serve` | 235 |
 | `engine/program` | `engine/core` | 219 |
