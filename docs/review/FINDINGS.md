@@ -523,3 +523,26 @@ safetensors-gated) in CI. No AMD GPU here or in CI and no CUDA
 runtime: cpu tests execute, gpu tests compile/skip only, fp4q CUDA
 path is not runtime-proven; commands in `docs/testing-amd.md`.
 Ledger after L03: 212 open of 261 (13 already-fixed, 36 fixed).
+
+Lane L04 (native-parsing pack/tokenizer/grammar, 8/8 fixed; ledger rows
+native-parsing F-04/F-07/F-08/F-09/F-10/F-12/F-13/F-15): virtual GGUF
+registry mutex-guarded, keyed by canonical path, stamped with file
+size/mtime so a changed file's stale view is refused at open; pack_json
+double-to-int casts replaced by checked int_value/int_saturating (model
+copies routed through them), int_array anchored to a real object member
+outside string literals with errno checked and output cleared on
+failure, tensor_layer capped in int64 in pack_json and its three model
+copies; tokenizer token_bytes bounds-checked, failed load clears all
+state including literals, duplicate vocab keys/ids and negative token
+types refused, merge/pretokenizer guards; grammar arena hard budget
+(262144 stack nodes / 65536 sets) disables the grammar with one log
+line instead of unbounded growth, Vocab refuses oversized tokens;
+JSON-schema build depth/node caps, variant collection capped,
+pattern rollback journaled instead of map snapshots, optional-property
+rules built iteratively, generated-rule budget; GPU trace read proves
+exact file length before allocating and leaves the caller untouched on
+failure. Proof: gguf_reader_test, tokenizer_test, grammar_tests,
+gpu_check_test (newly wired into CI) cpu tests. No AMD GPU here or in
+CI: cpu tests execute, gpu tests compile/skip only, nothing here is
+AMD-runtime-proven; commands in `docs/testing-amd.md`.
+Ledger after L04: 204 open of 261 (13 already-fixed, 44 fixed).

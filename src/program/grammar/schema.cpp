@@ -345,6 +345,9 @@ std::string add_free_text(SchemaConverter& c, const std::string& tag) {
 
 // The object variants of a oneOf/anyOf union, nested unions flattened.
 void collect_variants(const JsonValue* root, const JsonValue* s, std::vector<const JsonValue*>& out, int depth) {
+    // Depth 8 alone does not bound branching: nested unions multiply variants
+    // exponentially, and each variant is then dumped/compared per property.
+    if (out.size() >= 256) return;
     s = deref(root, s);
     if (!s || !s->is(Type::Object) || depth > 8) return;
     bool is_union = false;

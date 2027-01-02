@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1392 | 12666 |
+| cpp | 1392 | 12678 |
 | cuda | 283 | 5510 |
 | javascript | 22 | 543 |
 | powershell | 1 | 3 |
 | python | 362 | 6964 |
 | shell | 7 | 11 |
 
-Total: 2088 source files, 25708 function
-definitions. Call edges: 37605 resolved to one definition,
-52711 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 57305 external/unresolved
+Total: 2088 source files, 25720 function
+definitions. Call edges: 37645 resolved to one definition,
+52737 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 57342 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -67,7 +67,7 @@ in `ANALYSIS.md`.
 | `engine/models/inkling2` | 1157 | 66 | 128 |
 | `tests/models` | 1156 | 152 | 15 |
 | `engine/core` | 1133 | 82 | 4 |
-| `engine/program` | 967 | 74 | 0 |
+| `engine/program` | 972 | 74 | 0 |
 | `engine/models/deepseek41` | 961 | 67 | 139 |
 | `tests/kernels` | 676 | 79 | 11 |
 | `engine/prefill` | 633 | 26 | 182 |
@@ -81,10 +81,10 @@ in `ANALYSIS.md`.
 | `tests/core` | 446 | 60 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 380 | 17 | 0 |
-| `tests/program` | 346 | 60 | 0 |
+| `tests/program` | 348 | 60 | 0 |
 | `serve/engine` | 326 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
-| `engine/model` | 272 | 27 | 0 |
+| `engine/model` | 274 | 27 | 0 |
 | `serve/models` | 263 | 16 | 0 |
 | `engine/models/glm5next` | 251 | 29 | 33 |
 | `engine/dense` | 236 | 6 | 0 |
@@ -95,8 +95,8 @@ in `ANALYSIS.md`.
 | `engine/spec` | 89 | 10 | 0 |
 | `tests/platform` | 88 | 13 | 0 |
 | `engine/diffusion` | 87 | 8 | 16 |
+| `engine/artifact` | 71 | 5 | 0 |
 | `tests/cuda` | 69 | 6 | 0 |
-| `engine/artifact` | 68 | 5 | 0 |
 | `engine/audio` | 68 | 8 | 0 |
 | `engine/models/qwen35` | 66 | 2 | 0 |
 | `tests/model` | 66 | 10 | 3 |

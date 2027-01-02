@@ -9,13 +9,17 @@
 // The fixture is a minimal GGUF v3 written here (header, no metadata, two F32[8] tensors, 32-byte
 // alignment), so the test needs neither gguf-py nor a shard.  The file is closed before it is removed.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/model/pack_json.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -287,6 +291,69 @@ int main() {
         }
         check(opened, "virtual view with tensor inside the file opens and reads");
         std::filesystem::remove(path);
+    }
+    {
+        // Virtual registry (F-04): a differently-spelled path finds the view, concurrent
+        // register/open does not race, and a file changed after registration is refused
+        // as stale instead of read through the old offsets.
+        const auto path = std::filesystem::temp_directory_path() / "gguf_reader_virtual_stale.bin";
+        { std::ofstream(path, std::ios::binary).write(std::string(256, '\x07').data(), 256); }
+        auto v = std::make_shared<basalt::VirtualGguf>();
+        basalt::TensorInfo t;
+        t.name = "blk.0.w"; t.shape = {8}; t.type = 0; t.offset = 64;
+        v->tensors.push_back(t);
+        basalt::gguf_register_virtual(path.string(), v);
+        bool spelled = false;
+        try {
+            basalt::GgufFile g((path.parent_path() / "." / path.filename()).string());
+            spelled = g.is_virtual() && g.find("blk.0.w") != nullptr;
+        } catch (...) {}
+        check(spelled, "virtual view found via a differently-spelled path");
+        std::atomic<int> opened{0};
+        {
+            std::thread reg([&] {
+                for (int i = 0; i < 50; ++i) basalt::gguf_register_virtual(path.string(), v);
+            });
+            std::thread opn([&] {
+                for (int i = 0; i < 50; ++i) {
+                    try { basalt::GgufFile g(path.string()); ++opened; } catch (...) {}
+                }
+            });
+            reg.join(); opn.join();
+        }
+        check(opened == 50, "concurrent virtual register/open all succeed");
+        { std::ofstream(path, std::ios::binary | std::ios::app).put('\x08'); }
+        bool stale = false;
+        try { basalt::GgufFile g(path.string()); } catch (const std::runtime_error&) { stale = true; }
+        check(stale, "file changed after registration: stale virtual view refused");
+        std::filesystem::remove(path);
+    }
+    {
+        // pack_json (F-07/F-08): checked casts, anchored int_array, capped tensor_layer.
+        using namespace basalt::model::pack_json;
+        basalt::core::Json j;
+        int out = 7;
+        j.type = basalt::core::Json::Type::Float; j.f = 3.0;
+        check(int_value(j, out) && out == 3, "pack_json int_value: integral float");
+        j.f = 1e30; check(!int_value(j, out), "pack_json int_value: out-of-range float refused");
+        j.f = std::numeric_limits<double>::quiet_NaN();
+        check(!int_value(j, out) && int_saturating(j) == 0, "pack_json: NaN refused / saturates to 0");
+        j.type = basalt::core::Json::Type::Int; j.neg = true; j.u = 2147483648ull;
+        check(int_value(j, out) && out == std::numeric_limits<int>::min(), "pack_json int_value: INT_MIN exact");
+        j.neg = false; j.u = 9999999999ull;
+        check(!int_value(j, out) && int_saturating(j) == std::numeric_limits<int>::max(),
+              "pack_json: huge int refused / saturates");
+        std::vector<int32_t> arr{9, 9};
+        check(int_array("{\"note\":\"\\\"k\\\":[7]\",\"k\":[1,-2,3]}", "k", arr) &&
+                  (arr == std::vector<int32_t>{1, -2, 3}),
+              "pack_json int_array: string mention skipped, real member read");
+        check(!int_array("{\"k\":[1,99999999999999999999]}", "k", arr) && arr.empty(),
+              "pack_json int_array: overflow refused, output cleared");
+        check(!int_array("{\"k\":[1 2]}", "k", arr) && arr.empty(),
+              "pack_json int_array: missing comma refused, output cleared");
+        check(tensor_layer("blk.12.attn.weight") == 12 && tensor_layer("blk.9999999999.x") == -1 &&
+                  tensor_layer("token_embd.weight") == -1,
+              "pack_json tensor_layer: normal layer, overflow name is no layer");
     }
     std::printf(g_fail ? "gguf_reader_test: %d FAILED\n" : "gguf_reader_test: all passed\n", g_fail);
     return g_fail ? 1 : 0;

@@ -66,9 +66,12 @@ inline float bf16_to_f32(uint16_t u) {
 int tensor_layer(const std::string& name) {
     if (name.compare(0, 4, "blk.") != 0) return -1;
     size_t i = 4;
-    int l = 0;
-    while (i < name.size() && name[i] >= '0' && name[i] <= '9') l = l * 10 + (name[i++] - '0');
-    return i < name.size() && name[i] == '.' && i > 4 ? l : -1;
+    int64_t l = 0;
+    while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+        l = l * 10 + (name[i++] - '0');
+        if (l > 1000000) return -1;   // blk.9999999999.x: no layer, not signed-overflow UB
+    }
+    return i < name.size() && name[i] == '.' && i > 4 ? (int) l : -1;
 }
 
 /// The device bytes `name` takes as it loads (the tensor loop's own roundings: the Q8_0 head, the BF16 routers).

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace basalt::model;
@@ -57,6 +58,26 @@ int main() {
     CHECK(read_gpu_trace(path, r, err) && r.tokens == a.tokens && r.logits == a.logits && r.n_vocab == 64);
     std::remove(path.c_str());
     CHECK(!read_gpu_trace(path, r, err));
+    // crafted header: huge n_vocab in a tiny file is refused before allocating, the
+    // caller's trace is untouched, and trailing bytes are refused (F-15)
+    {
+        GpuTrace keep = a;
+        std::ofstream f(path, std::ios::binary);
+        const char magic[8] = {'B', 'G', 'P', 'U', 'T', 'R', '1', 0};
+        const int64_t head[2] = {2000000000LL, 1};
+        f.write(magic, 8);
+        f.write(reinterpret_cast<const char*>(head), sizeof head);
+        f.close();
+        CHECK(!read_gpu_trace(path, keep, err) && keep.tokens == a.tokens && keep.logits == a.logits);
+        CHECK(write_gpu_trace(path, a, err));
+        { std::ofstream g(path, std::ios::binary | std::ios::app); g.put('x'); }
+        CHECK(!read_gpu_trace(path, keep, err) && keep.tokens == a.tokens);
+        std::remove(path.c_str());
+        // a hand-built trace whose logits do not match steps x vocab compares as refused
+        GpuTrace lying = a;
+        lying.logits.pop_back();
+        CHECK(compare_gpu_traces(a, lying).steps == 0);
+    }
     CHECK(gpu_compare_line(compare_gpu_traces(a, a)).find("BITWISE") != std::string::npos);
     std::printf(g_fail ? "gpu_check_test: FAILED\n" : "gpu_check_test: ok\n");
     return g_fail ? 1 : 0;

@@ -78,7 +78,12 @@ bool req_ints(const Json& obj, const std::string& key, std::vector<int>& out, co
             err = path + ": non-numeric element in meta key " + key;
             return false;
         }
-        out.push_back((int) x.num());
+        int v = 0;
+        if (!basalt::model::pack_json::int_value(x, v)) {
+            err = path + ": non-integer element in meta key " + key;
+            return false;
+        }
+        out.push_back(v);
     }
     return true;
 }

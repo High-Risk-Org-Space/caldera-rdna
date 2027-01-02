@@ -10,6 +10,7 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/q80_screen.hpp"
 #include "basalt/log.hpp"
+#include "basalt/model/pack_json.hpp"
 #include "basalt/models/hy4flash/dfly_kernels.hpp"
 #include "basalt/models/hy4flash/kernels.hpp"
 #include "models/hy4flash/pack.hpp"
@@ -178,10 +179,16 @@ bool dfly_target_layers(const Pack& pack, std::vector<int>& kv, std::vector<int>
         err = "meta.dfly2 names no target_kv_layers and target_index_layers arrays";
         return false;
     }
-    for (const core::Json& v : jkv->items)
-        if (v.is_number()) kv.push_back((int) v.num());
-    for (const core::Json& v : jix->items)
-        if (v.is_number()) idx.push_back((int) v.num());
+    for (const core::Json& v : jkv->items) {
+        int x = 0;
+        if (!model::pack_json::int_value(v, x)) { err = "meta.dfly2 target_kv_layers holds a non-integer"; return false; }
+        kv.push_back(x);
+    }
+    for (const core::Json& v : jix->items) {
+        int x = 0;
+        if (!model::pack_json::int_value(v, x)) { err = "meta.dfly2 target_index_layers holds a non-integer"; return false; }
+        idx.push_back(x);
+    }
     if (kv.empty() || idx.empty()) {
         err = "meta.dfly2's target_kv_layers and target_index_layers are empty";
         return false;

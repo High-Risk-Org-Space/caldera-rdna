@@ -30,6 +30,8 @@
 #include <set>
 #include <stdexcept>
 #include <algorithm>
+#include <filesystem>
+#include <mutex>
 
 #include "basalt/artifact/gguf_split.hpp"
 #include "basalt/platform/file.hpp"
@@ -483,15 +485,61 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0) {
 struct VirtualGguf {
     std::map<std::string, MetaValue> meta;
     std::vector<TensorInfo> tensors;   // offset: absolute, from the start of the file
+    // File identity captured at registration (size + mtime); an open that finds a different
+    // file at the path refuses the stale view instead of reading new bytes through old offsets.
+    uint64_t file_size = 0;
+    int64_t file_mtime = 0;
+    bool has_identity = false;
 };
 
-inline std::map<std::string, std::shared_ptr<const VirtualGguf>>& gguf_virtual_registry() {
-    static std::map<std::string, std::shared_ptr<const VirtualGguf>> r;
+namespace detail {
+// One key per file however the path is spelled (relative, ./, symlinked dir): absolute +
+// weakly_canonical collapses . and .. without requiring the file to exist.
+inline std::string gguf_virtual_key(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(path, ec);
+    if (ec) return path;
+    std::filesystem::path c = std::filesystem::weakly_canonical(p, ec);
+    return ec ? p.string() : c.string();
+}
+inline bool gguf_file_identity(const std::string& path, uint64_t& size, int64_t& mtime) {
+    std::error_code ec;
+    size = std::filesystem::file_size(path, ec);
+    if (ec) return false;
+    auto t = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    mtime = (int64_t) t.time_since_epoch().count();
+    return true;
+}
+struct GgufVirtualRegistry {
+    std::mutex mu;
+    std::map<std::string, std::shared_ptr<const VirtualGguf>> by_path;
+};
+inline GgufVirtualRegistry& gguf_virtual_registry() {
+    static GgufVirtualRegistry r;
     return r;
 }
+}  // namespace detail
 
 inline void gguf_register_virtual(const std::string& path, std::shared_ptr<const VirtualGguf> v) {
-    gguf_virtual_registry()[path] = std::move(v);
+    if (v && !v->has_identity) {
+        // Stamp a copy: the caller's object may be shared const elsewhere.
+        auto stamped = std::make_shared<VirtualGguf>(*v);
+        stamped->has_identity = detail::gguf_file_identity(path, stamped->file_size, stamped->file_mtime);
+        v = std::move(stamped);
+    }
+    auto& reg = detail::gguf_virtual_registry();
+    std::lock_guard<std::mutex> lock(reg.mu);
+    reg.by_path[detail::gguf_virtual_key(path)] = std::move(v);
+}
+
+/// The virtual view registered for `path`, or null. The shared_ptr copy is taken under the
+/// registry lock, so concurrent register/open cannot race the map.
+inline std::shared_ptr<const VirtualGguf> gguf_virtual_lookup(const std::string& path) {
+    auto& reg = detail::gguf_virtual_registry();
+    std::lock_guard<std::mutex> lock(reg.mu);
+    auto it = reg.by_path.find(detail::gguf_virtual_key(path));
+    return it == reg.by_path.end() ? nullptr : it->second;
 }
 
 /// Bytes of a tensor's payload from its shape and block geometry; 0 when unknown or overflowing (defined below).
@@ -567,12 +615,18 @@ private:
             parse();
             return;
         }
-        const auto& reg = gguf_virtual_registry();
-        const auto it = reg.find(path_);
-        if (it != reg.end()) {
+        if (const auto view = gguf_virtual_lookup(path_)) {
+            if (view->has_identity) {
+                uint64_t size = 0;
+                int64_t mtime = 0;
+                if (!detail::gguf_file_identity(path_, size, mtime) || size != view->file_size ||
+                    mtime != view->file_mtime)
+                    throw std::runtime_error("GGUF: the file at " + path_ +
+                                             " changed since its virtual view was registered; refusing the stale view");
+            }
             virtual_ = true;
-            meta_ = it->second->meta;
-            tensors_ = it->second->tensors;
+            meta_ = view->meta;
+            tensors_ = view->tensors;
             version_ = 3;
             data_start_ = 0;
             alignment_ = 1;

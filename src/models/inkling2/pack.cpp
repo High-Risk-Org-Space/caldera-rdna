@@ -23,7 +23,7 @@ std::vector<bool> bools(const Json* j) {
 std::vector<int> ints(const Json* j) {
     std::vector<int> v;
     if (j && j->is_array())
-        for (const Json& x : j->items) v.push_back((int) x.num());
+        for (const Json& x : j->items) v.push_back(pack_json::int_saturating(x));
     return v;
 }
 

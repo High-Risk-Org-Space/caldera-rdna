@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "basalt/program/json_scan.hpp"
 #include "basalt/program/request_limits.hpp"
@@ -69,13 +70,15 @@ inline size_t pair_slot(uint64_t key, uint64_t mask) { return (size_t) (((key * 
 
 }  // namespace
 
-bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, std::string_view types_json,
-                     std::string& err) {
+void Tokenizer::clear_state() {
     raw_.clear();
     special_.clear();
     whole_.clear();
     chars_.clear();
     merges_.clear();
+    merge_mask_ = 0;
+    always_ = LiteralSet();
+    all_ = LiteralSet();
     memo_.clear();
     memo_used_ = 0;
     memo_keys_.clear();
@@ -83,6 +86,20 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
     std::fill(byte_id_, byte_id_ + 256, -1);
     std::fill(spm_ascii_, spm_ascii_ + 128, -1);
     spm_space_id_ = -1;
+}
+
+// A failed load leaves no partial or stale state behind: loaded() is false and no literal
+// from an earlier vocabulary can fire. Config (pretokenize/ignore_merges/sentencepiece) stays.
+bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, std::string_view types_json,
+                     std::string& err) {
+    if (load_tables(vocab_json, merges_txt, types_json, err)) return true;
+    clear_state();
+    return false;
+}
+
+bool Tokenizer::load_tables(std::string_view vocab_json, std::string_view merges_txt, std::string_view types_json,
+                            std::string& err) {
+    clear_state();
     (void) tokenizer::cpt_flag_table();   // built here, not on the first request
 
     std::vector<int8_t> types;
@@ -92,7 +109,7 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
         if (!sc.eat(']')) {
             do {
                 int64_t t = 0;
-                if (!sc.integer(t) || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
+                if (!sc.integer(t) || t < 0 || t > kMaxTokenType) { err = "token_type.json: bad entry"; return false; }
                 if (types.size() >= kMaxVocabEntries) { err = "token_type.json: too many entries"; return false; }
                 types.push_back((int8_t) t);
             } while (sc.eat(','));
@@ -121,6 +138,18 @@ bool Tokenizer::load(std::string_view vocab_json, std::string_view merges_txt, s
         }
     }
     if (max_id < 0) { err = "vocab.json: empty"; return false; }
+    {
+        // Duplicate keys or ids are ambiguous (last-wins raw bytes, accumulating special
+        // literals): refuse the table instead of picking a winner by position.
+        std::unordered_set<std::string_view> seen_keys;
+        std::unordered_set<int64_t> seen_ids;
+        seen_keys.reserve(entries.size() * 2);
+        seen_ids.reserve(entries.size() * 2);
+        for (const auto& [key, id] : entries) {
+            if (!seen_keys.insert(key).second) { err = "vocab.json: duplicate token text"; return false; }
+            if (!seen_ids.insert(id).second) { err = "vocab.json: duplicate token id"; return false; }
+        }
+    }
     // A vocabulary with holes (unused ids omitted) is legitimate, but the id space may not dwarf the entries
     // present: past 16 entries' worth of holes per entry (plus slack) the tables are the payload, not the pack.
     if ((uint64_t) max_id + 1 > (uint64_t) entries.size() * 16 + 4096) {
@@ -261,6 +290,7 @@ void Tokenizer::build_literals(LiteralSet& set, const std::vector<Literal>& all)
 }
 
 int32_t Tokenizer::find_merge(int32_t left, int32_t right, uint32_t& rank) const {
+    if (merges_.empty()) return -1;
     const uint64_t key = pair_key(left, right);
     size_t s = pair_slot(key, merge_mask_);
     for (;;) {
@@ -334,6 +364,7 @@ bool Tokenizer::encode_proposal(std::string_view text, std::vector<int32_t>& out
 }
 
 bool Tokenizer::merge_piece(const uint8_t* p, size_t n, std::vector<int32_t>& out, std::string& err) {
+    if (n > (size_t) std::numeric_limits<int32_t>::max()) { err = "a piece is too long to merge"; return false; }
     if (!whole_.empty()) {   // ignore_merges: a piece that is an entry is that token
         const auto it = whole_.find(std::string_view((const char*) p, n));
         if (it != whole_.end()) { out.push_back(it->second); return true; }
@@ -472,9 +503,18 @@ void Tokenizer::memo_grow() {
 }
 
 bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, std::string& err, size_t max_out) {
+    if (!pretokenize_) { err = "the tokenizer has no pre-tokenizer set"; return false; }
+    if (text.size() > (size_t) std::numeric_limits<int32_t>::max()) {
+        err = "the text is too long to tokenize";
+        return false;
+    }
     pretokenize_(text.data(), text.size(), ends_);
     size_t begin = 0;
     for (const size_t end : ends_) {
+        // The pre-tokenizer's ends are trusted offsets into the text: prove each piece lies
+        // inside it and pieces advance, instead of forming out-of-range views.
+        if (end < begin || end > text.size()) { err = "the pre-tokenizer returned an out-of-range piece"; return false; }
+        if (end == begin) continue;
         const char* p = text.data() + begin;
         const size_t n = end - begin;
         begin = end;
@@ -513,6 +553,7 @@ bool Tokenizer::encode_plain(std::string_view text, std::vector<int32_t>& out, s
             ++memo_used_;
         }
     }
+    if (begin != text.size()) { err = "the pre-tokenizer did not cover the text"; return false; }
     return true;
 }
 

@@ -1223,6 +1223,28 @@ static void test_forced_prefix_and_longest_match() {
     }
 }
 
+static void test_arena_budget_and_vocab_caps() {
+    // Right-recursive grammar mints a stack node per token: the arena budget disables
+    // the grammar (logged) instead of growing without bound (F-12).
+    auto g = parse("root ::= \"a\" root | \"b\"");
+    CHECK(g);
+    GrammarState st(g);
+    bool all = true;
+    for (int i = 0; i < 400000 && !st.budget_exhausted(); ++i) all = st.accept("a") && all;
+    CHECK(all && st.budget_exhausted());
+    CHECK(st.accept("b") && st.accepting() && !st.dead());
+    auto g2 = parse("root ::= \"a\"+ \"b\"");
+    GrammarState st2(g2);
+    bool ok2 = true;
+    for (int i = 0; i < 10000; ++i) ok2 = st2.accept("a") && ok2;
+    CHECK(ok2 && !st2.budget_exhausted() && st2.accept("b") && st2.accepting());
+    bool threw = false;
+    try { Vocab v({std::string((size_t{1} << 20) + 1, 'x')}, {}); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    Vocab okv({"a", "ab"}, {0});
+    CHECK(okv.size() == 2);
+}
+
 int run_grammar_test() {
     set_test_tool_form();
     test_parse();
@@ -1240,6 +1262,7 @@ int run_grammar_test() {
     test_utf8_walk_parity();
     test_lazy_word_bitmask_parity();
     test_forced_prefix_and_longest_match();
+    test_arena_budget_and_vocab_caps();
     if (std::getenv("BASALT_GRAMMAR_BENCH")) bench();
     if (g_fail) { std::printf("grammar_test: %d failures\n", g_fail); return 1; }
     std::printf("grammar_test: ok\n");
