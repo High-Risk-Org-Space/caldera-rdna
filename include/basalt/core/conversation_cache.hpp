@@ -211,7 +211,7 @@ struct PooledAlloc {
                     throw;
                 }
                 p.blocks.push_back({x.first, bytes});   // capacity reserved: cannot throw
-                if (x.second) p.locked_total += bytes;
+                if (x.second) p.locked_total = bytes > ~size_t(0) - p.locked_total ? ~size_t(0) : p.locked_total + bytes;
                 ++done;
             }
         } catch (...) {
@@ -223,7 +223,7 @@ struct PooledAlloc {
                     p.reserved.erase(b);
                     if (got[i].second) {
                         p.locked.erase(b);
-                        p.locked_total -= bytes;
+                        p.locked_total = p.locked_total > bytes ? p.locked_total - bytes : 0;
                     }
                 }
                 if (got[i].second) pin->unpin(b);
@@ -240,7 +240,7 @@ struct PooledAlloc {
         size_t n = 0;
         for (size_t i = p.blocks.size(); i-- > 0;) {
             if (in(p.reserved, p.blocks[i].ptr)) continue;
-            n += p.blocks[i].bytes;
+            n = p.blocks[i].bytes > ~size_t(0) - n ? ~size_t(0) : n + p.blocks[i].bytes;
             drop(p, p.blocks[i].ptr);
             p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) i);
         }
@@ -251,7 +251,7 @@ struct PooledAlloc {
         Pool& p = pool();
         std::lock_guard<std::mutex> lk(p.mu);
         size_t n = 0;
-        for (const auto& r : p.reserved) n += r.second;
+        for (const auto& r : p.reserved) n = r.second > ~size_t(0) - n ? ~size_t(0) : n + r.second;
         return n;
     }
     /// The bytes of the blocks page-locked now, in the pool or held by checkpoints.
@@ -293,7 +293,7 @@ private:
     static void drop(Pool& p, void* ptr) {
         if (auto it = p.locked.find(ptr); it != p.locked.end()) {
             it->second.first->unpin(ptr);
-            p.locked_total -= it->second.second;
+            p.locked_total = p.locked_total > it->second.second ? p.locked_total - it->second.second : 0;
             p.locked.erase(it);
         }
         ::operator delete(ptr, std::align_val_t(kAlign));
@@ -593,8 +593,9 @@ public:
         reuse_owner_ = owner;
         ConversationKvReuse candidate{std::move(kv), tokens, tokens, {}};
         for (auto& k : stage_kv) candidate.stages.push_back(ConversationKvReuse{std::move(k), tokens, tokens, {}});
-        if (enabled() && prefault_bytes() <= budget_ - (bytes_ - slot_bytes_) &&
-            candidate.bytes() <= budget_ - (bytes_ - slot_bytes_) - prefault_bytes()) reuse_ = std::move(candidate);
+        const size_t budgeted = bytes_ > slot_bytes_ ? bytes_ - slot_bytes_ : 0;
+        if (enabled() && budgeted <= budget_ && prefault_bytes() <= budget_ - budgeted &&
+            candidate.bytes() <= budget_ - budgeted - prefault_bytes()) reuse_ = std::move(candidate);
     }
     void limit_reuse(int64_t first_dirty) {
         reuse_.unchanged_tokens = std::min(reuse_.unchanged_tokens, first_dirty);
@@ -615,8 +616,9 @@ public:
     }
     size_t retained_bytes() const { return reuse_.bytes(); }
     bool can_fit(size_t incoming, size_t held = 0) const {
+        const size_t budgeted_count = entries_.size() > slot_count_ ? entries_.size() - slot_count_ : 0;
         return enabled() && held <= budget_ && incoming <= budget_ - held &&
-               entries_.size() - slot_count_ < slots_ && prefault_bytes() <= budget_ - held - incoming &&
+               budgeted_count < slots_ && prefault_bytes() <= budget_ - held - incoming &&
                budgeted_bytes() <= budget_ - held - incoming - prefault_bytes();
     }
 
@@ -660,6 +662,7 @@ public:
     /// Re-park the image found by covers_park without copying its payload or losing its hits.
     size_t refresh_park(size_t index, const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
                         const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) {
+        if (index >= entries_.size()) return 0;
         const auto at = entries_.begin() + (std::ptrdiff_t) index;
         std::rotate(at, at + 1, entries_.end());
         auto& newest = entries_.back();
@@ -720,9 +723,13 @@ public:
         held += extra;
         if (!enabled() || held > budget_ || incoming > budget_ - held) return false;
         if (budgeted_bytes() > budget_ - held - incoming) reuse_ = {};
-        while (entries_.size() - slot_count_ >= slots_ || bytes_ - slot_bytes_ > budget_ - held - incoming)
+        const auto budgeted_count = [&] { return entries_.size() > slot_count_ ? entries_.size() - slot_count_ : 0; };
+        const auto budgeted = [&] { return bytes_ > slot_bytes_ ? bytes_ - slot_bytes_ : 0; };
+        while (budgeted_count() >= slots_ || budgeted() > budget_ - held - incoming)
             if (!evict_oldest(false)) break;
-        return true;
+        // The answer is the room actually made, not the attempt: drifted
+        // accounting or an unevictable set must refuse, not admit over budget.
+        return budgeted_count() < slots_ && budgeted() <= budget_ - held - incoming;
     }
 
     /// An idle batch slot's conversation, out of VRAM: kept up to `keep` slots regardless of the byte budget (the caller
@@ -734,7 +741,8 @@ public:
         const size_t limit = keep == 0 ? 0 : (enabled() ? std::max(keep, slots_) : keep);
         const size_t n = image.bytes();
         while (slot_count_ > 0 &&
-               (slot_count_ >= limit || (enabled() && slot_count_ >= keep && slot_bytes_ + n > budget_)) &&
+               (slot_count_ >= limit ||
+                (enabled() && slot_count_ >= keep && (slot_bytes_ > budget_ || n > budget_ - slot_bytes_))) &&
                evict_oldest(true, recycle_limit)) {}
         if (limit == 0) {
             if (spill_) spilled_.push_back(std::move(image));
@@ -846,7 +854,11 @@ public:
     }
 
 private:
-    size_t budgeted_bytes() const { return bytes_ - slot_bytes_ + reuse_.bytes(); }
+    size_t budgeted_bytes() const {
+        const size_t budgeted = bytes_ > slot_bytes_ ? bytes_ - slot_bytes_ : 0;
+        const size_t reuse = reuse_.bytes();
+        return reuse > ~size_t(0) - budgeted ? ~size_t(0) : budgeted + reuse;
+    }
     std::shared_ptr<std::atomic<size_t>> prefault_reserved_;
     /// Every K/V range of an image, segment by segment: the buffers a restore copies back into the device.
     template <class Fn>
@@ -873,17 +885,22 @@ private:
                 const size_t ask = std::min(n, cap - locked_);
                 const size_t got = range_lock_->lock(p, ask);
                 if (got == 0) return;
-                locked_ranges_[p] = got;
-                locked_ += got;
+                // The same range can be locked by two parked images (shared
+                // segments): every lock is recorded, or the second overwrites
+                // the first and its unlock is leaked.
+                locked_ranges_[p].push_back(got);
+                locked_ = got > ~size_t(0) - locked_ ? ~size_t(0) : locked_ + got;
             });
             return;
         }
         each_kv_range(e, [&](const void* p, size_t) {
             const auto it = locked_ranges_.find(p);
-            if (it == locked_ranges_.end()) return;
-            range_lock_->unlock(p, it->second);
-            locked_ = locked_ > it->second ? locked_ - it->second : 0;
-            locked_ranges_.erase(it);
+            if (it == locked_ranges_.end() || it->second.empty()) return;
+            const size_t got = it->second.back();
+            it->second.pop_back();
+            if (it->second.empty()) locked_ranges_.erase(it);
+            range_lock_->unlock(p, got);
+            locked_ = locked_ > got ? locked_ - got : 0;
         });
     }
     // the bookkeeping of an entry that has left `entries_`: its lock goes with it, whether the image goes back to a
@@ -891,8 +908,11 @@ private:
     void forget(const SavedConversation& e) {
         lock_image(e, false);
         const size_t n = e.bytes();
-        bytes_ -= n;
-        if (e.from_slot) { slot_bytes_ -= n; --slot_count_; }
+        bytes_ = bytes_ > n ? bytes_ - n : 0;
+        if (e.from_slot) {
+            slot_bytes_ = slot_bytes_ > n ? slot_bytes_ - n : 0;
+            if (slot_count_ > 0) --slot_count_;
+        }
     }
     // the entry that leaves first: under Lru the oldest of one kind (an idle slot's or a budgeted one); under the
     // value policy the lowest score instead -- expected prefill tokens saved per MiB of RAM kept, (1 + hits) over
@@ -936,7 +956,7 @@ private:
     const HostRangeLock* range_lock_ = nullptr;   // parks K/V out of the OS's reach while it stays parked
     std::function<size_t()> cap_of_;              // the most bytes held locked at once, read at each park
     size_t locked_ = 0;
-    std::map<const void*, size_t> locked_ranges_;   // what is locked now, by range start: what to hand back
+    std::map<const void*, std::vector<size_t>> locked_ranges_;   // what is locked now, by range start: every lock to hand back
     bool value_eviction_ = false;
     std::deque<SavedConversation> entries_; // oldest first; the value policy removes budgeted entries by score
     bool spill_ = false;

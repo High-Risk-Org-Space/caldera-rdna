@@ -1962,9 +1962,19 @@ void ArenaExpertSource::close() {
         delete (PinnedArena*) arena_;
         arena_ = nullptr;
     }
+    // Every derived view goes with the arena: a stale dev_slice_/pinned
+    // count beside a null base is exactly the half-open state a later
+    // pinned()/device_alias() must never read.
+    dev_slice_.clear();
+    slice_bytes_ = 0;
+    pinned_bytes_ = 0;
     base_ = nullptr;
     blobs_ = 0;
     n_expert_ = 0;
+    reads_ = 0;
+    note_.clear();
+    ram_warning_.clear();
+    gib_per_s_ = 0.0;
 }
 
 void ArenaExpertSource::prefetch(int64_t layer, int64_t expert) {
@@ -1982,31 +1992,36 @@ uint64_t ArenaExpertSource::release(int64_t layer, int64_t expert) {
 }
 
 bool ArenaExpertSource::pinned(int64_t layer, int64_t expert) const {
-    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_) return false;
+    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || n_expert_ == 0 ||
+        layer >= blobs_ / n_expert_)
+        return false;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    return lay.blob_offset(layer, expert) + lay.blob_size(layer, expert) <= pinned_bytes_;
+    const uint64_t off = lay.blob_offset(layer, expert), size = lay.blob_size(layer, expert);
+    return off <= pinned_bytes_ && size <= pinned_bytes_ - off;
 }
 
 const uint8_t* ArenaExpertSource::device_alias(int64_t layer, int64_t expert) const {
     if (dev_slice_.empty() || !pinned(layer, expert)) return nullptr;
     const auto& lay = basalt::kernels::cpu::expert_layout();
-    if (slice_bytes_ == 0) return dev_slice_[0] + lay.blob_offset(layer, expert);
+    if (slice_bytes_ == 0) return dev_slice_[0] ? dev_slice_[0] + lay.blob_offset(layer, expert) : nullptr;
     // one registration slice per layer
-    if ((size_t) layer >= dev_slice_.size()) return nullptr;
-    return dev_slice_[(size_t) layer] + (lay.blob_offset(layer, expert) - lay.layer_offset(layer));
+    if ((size_t) layer >= dev_slice_.size() || dev_slice_[(size_t) layer] == nullptr) return nullptr;
+    const uint64_t off = lay.blob_offset(layer, expert), layer_off = lay.layer_offset(layer);
+    if (off < layer_off) return nullptr;
+    return dev_slice_[(size_t) layer] + (off - layer_off);
 }
 
 const uint8_t* ArenaExpertSource::resident_blob(int64_t layer, int64_t expert) const {
-    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || layer * n_expert_ + expert >= blobs_)
+    if (base_ == nullptr || layer < 0 || expert < 0 || expert >= n_expert_ || n_expert_ == 0 ||
+        layer >= blobs_ / n_expert_)
         return nullptr;
     return base_ + basalt::kernels::cpu::expert_layout().blob_offset(layer, expert);
 }
 
 const uint8_t* ArenaExpertSource::blob(int64_t layer, int64_t expert) {
     if (base_ == nullptr) return nullptr;
-    if (layer < 0 || expert < 0 || expert >= n_expert_) return nullptr;
-    const int64_t idx = layer * n_expert_ + expert;
-    if (idx < 0 || idx >= blobs_) return nullptr;
+    if (layer < 0 || expert < 0 || expert >= n_expert_ || n_expert_ == 0 || layer >= blobs_ / n_expert_)
+        return nullptr;
     ++reads_;
     // Pointer arithmetic into resident memory.  No fault, no copy, no mapping - which is the entire point of
     // this class over `FileExpertSource`.

@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <string>
 
 namespace basalt::core {
@@ -509,18 +510,38 @@ void model_sources(const ModelFile& m, ModelSources& s) {
 // ================================ the hc8 table ================================
 
 namespace {
-std::map<std::string, Hc8Copy>& hc8_table() {
-    static std::map<std::string, Hc8Copy> t;
-    return t;
+// Immutable snapshots under a mutex: a find hands out a shared handle, so a
+// concurrent replace/clear can never dangle a copy in use.
+struct Hc8State {
+    std::mutex mu;
+    std::shared_ptr<const std::map<std::string, std::shared_ptr<const Hc8Copy>>> table =
+        std::make_shared<const std::map<std::string, std::shared_ptr<const Hc8Copy>>>();
+};
+Hc8State& hc8_state() {
+    static Hc8State st;
+    return st;
 }
 }  // namespace
 
-void hc8_set_table(std::map<std::string, Hc8Copy> table) { hc8_table() = std::move(table); }
+void hc8_set_table(std::map<std::string, Hc8Copy> table) {
+    auto snap = std::make_shared<std::map<std::string, std::shared_ptr<const Hc8Copy>>>();
+    for (auto& [name, copy] : table)
+        snap->emplace(name, std::make_shared<const Hc8Copy>(std::move(copy)));
+    Hc8State& st = hc8_state();
+    const std::lock_guard<std::mutex> lk(st.mu);
+    st.table = std::move(snap);
+}
 
-const Hc8Copy* hc8_find(const std::string& name, int rows, int cols) {
-    const auto it = hc8_table().find(name);
-    if (it == hc8_table().end() || (int) it->second.rows != rows || (int) it->second.cols != cols) return nullptr;
-    return &it->second;
+std::shared_ptr<const Hc8Copy> hc8_find(const std::string& name, int rows, int cols) {
+    Hc8State& st = hc8_state();
+    std::shared_ptr<const std::map<std::string, std::shared_ptr<const Hc8Copy>>> table;
+    {
+        const std::lock_guard<std::mutex> lk(st.mu);
+        table = st.table;
+    }
+    const auto it = table->find(name);
+    if (it == table->end() || (int) it->second->rows != rows || (int) it->second->cols != cols) return nullptr;
+    return it->second;
 }
 
 bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::string& err) {
@@ -567,17 +588,30 @@ bool hc8_read(const FileRange& r, std::map<std::string, Hc8Copy>& out, std::stri
 // ================================ the hc_fp8 table ================================
 
 namespace {
-std::map<std::string, HcFp8Copy>& hc_fp8_table() {
-    static std::map<std::string, HcFp8Copy> t;
-    return t;
+struct HcFp8State {
+    std::mutex mu;
+    std::shared_ptr<const std::map<std::string, HcFp8Copy>> table =
+        std::make_shared<const std::map<std::string, HcFp8Copy>>();
+};
+HcFp8State& hc_fp8_state() {
+    static HcFp8State st;
+    return st;
+}
+void hc_fp8_publish(std::map<std::string, HcFp8Copy> table) {
+    auto snap = std::make_shared<const std::map<std::string, HcFp8Copy>>(std::move(table));
+    HcFp8State& st = hc_fp8_state();
+    const std::lock_guard<std::mutex> lk(st.mu);
+    st.table = std::move(snap);
 }
 }  // namespace
 
 bool hc_fp8_read(const ModelFile& mf, std::string& err) {
-    auto& t = hc_fp8_table();
-    t.clear();
+    std::map<std::string, HcFp8Copy> t;   // built aside, published whole: readers never see it half-read
     const Json* rec = mf.meta().get("hc_fp8");
-    if (rec == nullptr) return true;
+    if (rec == nullptr) {
+        hc_fp8_publish({});
+        return true;
+    }
     const FileRange r = mf.range("hc_fp8");
     const Json* tensors = rec->get("tensors");
     if (r.empty() || tensors == nullptr || !tensors->is_object()) {
@@ -599,24 +633,30 @@ bool hc_fp8_read(const ModelFile& mf, std::string& err) {
                         mul_u64(rows->u64(), cols->u64(), q_bytes) && mul_u64(rows->u64(), 2, s_bytes) &&
                         codes->u64() <= r.bytes && q_bytes <= r.bytes - codes->u64() &&
                         scales->u64() <= r.bytes && s_bytes <= r.bytes - scales->u64();
-        if (!ok) {
+        if (!ok || r.offset > ~uint64_t(0) - codes->u64() || r.offset > ~uint64_t(0) - scales->u64()) {
             err = "meta.hc_fp8: " + name + " lies outside the section";
-            t.clear();
+            hc_fp8_publish({});
             return false;
         }
         t[name] = HcFp8Copy{r.path, (uint32_t) rows->u64(), (uint32_t) cols->u64(), r.offset + codes->u64(),
                             r.offset + scales->u64()};
     }
+    hc_fp8_publish(std::move(t));
     return true;
 }
 
-const HcFp8Copy* hc_fp8_find(const std::string& name, int rows, int cols) {
-    const auto it = hc_fp8_table().find(name);
-    if (it == hc_fp8_table().end() || (int) it->second.rows != rows || (int) it->second.cols != cols) return nullptr;
-    return &it->second;
+std::shared_ptr<const HcFp8Copy> hc_fp8_find(const std::string& name, int rows, int cols) {
+    const auto table = hc_fp8_all();
+    const auto it = table->find(name);
+    if (it == table->end() || (int) it->second.rows != rows || (int) it->second.cols != cols) return nullptr;
+    return std::shared_ptr<const HcFp8Copy>(table, &it->second);   // aliasing: the snapshot outlives the handle
 }
 
-bool hc_fp8_loaded() { return !hc_fp8_table().empty(); }
-const std::map<std::string, HcFp8Copy>& hc_fp8_all() { return hc_fp8_table(); }
+bool hc_fp8_loaded() { return !hc_fp8_all()->empty(); }
+std::shared_ptr<const std::map<std::string, HcFp8Copy>> hc_fp8_all() {
+    HcFp8State& st = hc_fp8_state();
+    const std::lock_guard<std::mutex> lk(st.mu);
+    return st.table;
+}
 
 }  // namespace basalt::core

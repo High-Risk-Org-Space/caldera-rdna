@@ -96,35 +96,43 @@ bool ck(cudaError_t e, const char* what, std::string& err) {
 PeerExperts::~PeerExperts() { close(); }
 
 void PeerExperts::close() {
-    if (wake_thread_.joinable()) wake_thread_.join();
-    if (device_ < 0) return;
-    {
+    // Raise before joining the wake thread: an armed share's wait ends
+    // first, so nothing the wake copies wait on can deadlock the join.
+    if (device_ >= 0) {
         std::string e;
         raise(0, nullptr, nullptr, e);   // an armed share's wait ends
+    }
+    if (wake_thread_.joinable()) wake_thread_.join();
+    wake_failed_.store(false, std::memory_order_relaxed);
+    if (device_ < 0) {
+        asleep_.clear();
+        return;
+    }
+    {
         On on(device_);
-        if (stream_) cudaStreamSynchronize(stream_);
-        if (refill_) cudaStreamSynchronize(refill_);
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(stream_));
+        if (refill_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(refill_));
         cache_.close();
-        if (d_x_) cudaFree(d_x_);
-        if (d_out_) cudaFree(d_out_);
-        if (d_meta_) cudaFree(d_meta_);
-        if (d_q8_) cudaFree(d_q8_);
-        if (d_scratch_) cudaFree(d_scratch_);
-        if (h_x_) cudaFreeHost(h_x_);
-        if (h_out_) cudaFreeHost(h_out_);
-        if (h_meta_) cudaFreeHost(h_meta_);
-        if (go_) cudaFreeHost(go_);
-        if (refill_ev_) cudaEventDestroy(refill_ev_);
-        if (evict_ev_) cudaEventDestroy(evict_ev_);
-        if (stream_) cudaStreamDestroy(stream_);
-        if (refill_) cudaStreamDestroy(refill_);
-        for (cudaEvent_t e : marks_) cudaEventDestroy(e);
-        if (fetch_) cudaStreamSynchronize(fetch_);
-        if (scratch_base_) cudaFree(scratch_base_);
-        if (d_fplan_) cudaFree(d_fplan_);
-        if (h_fplan_) cudaFreeHost(h_fplan_);
-        if (fetch_ev_) cudaEventDestroy(fetch_ev_);
-        if (fetch_) cudaStreamDestroy(fetch_);
+        if (d_x_) BASALT_GPU_CHECK_QUIET(cudaFree(d_x_));
+        if (d_out_) BASALT_GPU_CHECK_QUIET(cudaFree(d_out_));
+        if (d_meta_) BASALT_GPU_CHECK_QUIET(cudaFree(d_meta_));
+        if (d_q8_) BASALT_GPU_CHECK_QUIET(cudaFree(d_q8_));
+        if (d_scratch_) BASALT_GPU_CHECK_QUIET(cudaFree(d_scratch_));
+        if (h_x_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_x_));
+        if (h_out_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_out_));
+        if (h_meta_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_meta_));
+        if (go_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(go_));
+        if (refill_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(refill_ev_));
+        if (evict_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(evict_ev_));
+        if (stream_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(stream_));
+        if (refill_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(refill_));
+        for (cudaEvent_t e : marks_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(e));
+        if (fetch_) BASALT_GPU_CHECK_QUIET(cudaStreamSynchronize(fetch_));
+        if (scratch_base_) BASALT_GPU_CHECK_QUIET(cudaFree(scratch_base_));
+        if (d_fplan_) BASALT_GPU_CHECK_QUIET(cudaFree(d_fplan_));
+        if (h_fplan_) BASALT_GPU_CHECK_QUIET(cudaFreeHost(h_fplan_));
+        if (fetch_ev_) BASALT_GPU_CHECK_QUIET(cudaEventDestroy(fetch_ev_));
+        if (fetch_) BASALT_GPU_CHECK_QUIET(cudaStreamDestroy(fetch_));
     }
     scratch_base_ = nullptr;
     scratch_.clear();
@@ -148,6 +156,13 @@ void PeerExperts::close() {
     go_ = go_map_ = nullptr;
     go_seq_ = 0;
     queued_ = false;
+    armed_ = false;
+    asleep_.clear();
+    res_.clear();
+    hold_.clear();
+    row_of_.clear();
+    resident_ = 0;
+    src_ = nullptr;
     loaded_.clear();
     evicting_.clear();
     pending_.clear();
@@ -923,7 +938,18 @@ bool PeerExperts::sleep(std::string& err) {
 }
 
 bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_t)> ready) {
+    if (wake_thread_.joinable()) {
+        wake_thread_.join();   // assigning over a joinable thread terminates
+        if (wake_failed_.load(std::memory_order_acquire)) {
+            err = "peer experts: copying the experts back failed";
+            return false;
+        }
+    }
     if (asleep_.empty()) return true;
+    if (n_expert_ <= 0 || src_ == nullptr) {
+        err = "peer experts: wake without a source";
+        return false;
+    }
     {
         On on(device_);
         if (!cache_.grow(std::numeric_limits<int64_t>::max(), err)) return false;   // every segment, the last one too
@@ -941,19 +967,19 @@ bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_
     }
     std::sort(copies.begin(), copies.end(),
               [](const Copy& x, const Copy& y) { return std::less<const uint8_t*>()(x.src, y.src); });
-    wake_failed_ = false;
+    wake_failed_.store(false, std::memory_order_release);
     wake_thread_ = std::thread([this, ready, copies = std::move(copies)] {
         On on(device_);
         for (const Copy& c : copies)
             if (!ready(c.src, c.bytes) ||
                 cudaMemcpyAsync(c.dst, c.src, (size_t) c.bytes, cudaMemcpyHostToDevice, refill_) != cudaSuccess) {
                 (void) cudaGetLastError();
-                wake_failed_ = true;
+                wake_failed_.store(true, std::memory_order_release);
                 return;
             }
         if (cudaEventRecord(refill_ev_, refill_) != cudaSuccess) {
             (void) cudaGetLastError();
-            wake_failed_ = true;
+            wake_failed_.store(true, std::memory_order_release);
         }
     });
     return true;
@@ -962,7 +988,7 @@ bool PeerExperts::wake(std::string& err, std::function<bool(const void*, uint64_
 bool PeerExperts::wake_wait(std::string& err) {
     if (wake_thread_.joinable()) {
         wake_thread_.join();
-        if (wake_failed_) {
+        if (wake_failed_.load(std::memory_order_acquire)) {
             err = "peer experts: copying the experts back failed";
             return false;
         }

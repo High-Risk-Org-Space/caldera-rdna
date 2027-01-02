@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace basalt::core {
@@ -33,18 +34,20 @@ inline int expert_map_cells(int64_t total) { return total <= 0 ? 0 : total < kEx
 /// The first pair of cell c (cell c holds [begin(c), begin(c + 1))); begin(cells) is `total`.
 inline int64_t expert_map_begin(int64_t total, int c) {
     const int cells = expert_map_cells(total);
-    return cells <= 0 ? 0 : (int64_t) c * total / cells;   // c <= 576: fits 64 bits for any model
+    if (cells <= 0 || c <= 0) return 0;
+    if (c >= cells) return total;
+    return (int64_t) ((__int128) c * total / cells);   // c * total overflows int64 for a crafted total
 }
 
 /// The cell's home from its lookups and its experts per tier: the slowest tier above a quarter of the lookups, with
 /// none, above a quarter of the experts.
 inline uint8_t expert_map_home(const uint64_t look[4], const uint64_t held[4]) {
-    uint64_t sl = 0, sh = 0;
+    __int128 sl = 0, sh = 0;
     for (int h = 0; h < 4; ++h) sl += look[h], sh += held[h];
     const uint64_t* by = sl > 0 ? look : held;
-    const uint64_t sum = sl > 0 ? sl : sh;
+    const __int128 sum = sl > 0 ? sl : sh;
     for (int h = 3; h >= 0; --h)
-        if (by[h] * 4 > sum) return (uint8_t) h;
+        if ((__int128) by[h] * 4 > sum) return (uint8_t) h;
     for (int h = 3; h >= 0; --h)
         if (by[h] > 0) return (uint8_t) h;
     return 0;
@@ -64,8 +67,8 @@ inline void expert_map_build(const std::vector<uint8_t>& pair_home, const std::v
             const int h = std::min<int>(pair_home[(size_t) p], 3);
             const uint64_t n = (size_t) p < lookups.size() ? lookups[(size_t) p] : 0;
             ++held[h];
-            look[h] += n;
-            sum += n;
+            look[h] = n > ~uint64_t(0) - look[h] ? ~uint64_t(0) : look[h] + n;
+            sum = n > ~uint64_t(0) - sum ? ~uint64_t(0) : sum + n;
         }
         homes[(size_t) c] = expert_map_home(look, held);
         routed[(size_t) c] = (uint32_t) std::min<uint64_t>(sum, 0xffffffffu);
@@ -78,17 +81,23 @@ inline void expert_map_build(const std::vector<uint8_t>& pair_home, const std::v
 inline void weight_map_build(const std::vector<uint64_t>& bytes, const std::vector<uint8_t>& home,
                              std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
     uint64_t B = 0;
-    for (const uint64_t b : bytes) B += b;
+    for (const uint64_t b : bytes) B = b > ~uint64_t(0) - B ? ~uint64_t(0) : B + b;
+    if (B > std::numeric_limits<int64_t>::max()) B = std::numeric_limits<int64_t>::max();   // the map is a picture; its total stays in int64
     const int cells = expert_map_cells((int64_t) B);
     homes.assign((size_t) cells, 0);
     routed.assign((size_t) cells, 0u);
     size_t part = 0;
     uint64_t part_end = bytes.empty() ? 0 : bytes[0];   // the end offset of `part`
     for (int c = 0; c < cells; ++c) {
-        const uint64_t lo = (uint64_t) c * B / cells, hi = (uint64_t) (c + 1) * B / cells;   // 576 x the bytes fits 64 bits
+        const uint64_t lo = (uint64_t) ((__int128) c * B / cells);
+        const uint64_t hi = (uint64_t) ((__int128) (c + 1) * B / cells);
         uint64_t n[4] = {0, 0, 0, 0}, at = lo;
         while (at < hi) {
-            while (part_end <= at && part + 1 < bytes.size()) part_end += bytes[++part];
+            while (part_end <= at && part + 1 < bytes.size()) {
+                const uint64_t next = bytes[++part];
+                part_end = next > ~uint64_t(0) - part_end ? ~uint64_t(0) : part_end + next;
+            }
+            if (part_end <= at) break;   // zero-byte trailing parts: nothing more to attribute, never spin
             const uint64_t take = std::min(hi, part_end) - at;
             n[std::min<int>(part < home.size() ? home[part] : 0, 3)] += take;
             at += take;
@@ -105,16 +114,21 @@ class ExpertMapTally {
 public:
     /// Starts counting the pairs of n_layers * n_expert (again from zero).
     void open(int n_layers, int n_expert) {
-        n_expert_ = n_expert;
-        total_ = n_layers > 0 && n_expert > 0 ? (int64_t) n_layers * n_expert : 0;
+        n_expert_ = n_expert > 0 ? n_expert : 0;
+        const __int128 total = n_layers > 0 && n_expert > 0 ? (__int128) n_layers * n_expert : 0;
+        // A pair count no model has must not become a multi-gigabyte assign.
+        total_ = total > ((__int128) 1 << 31) ? 0 : (int64_t) total;
+        if (total_ == 0) n_expert_ = 0;
         n_.assign((size_t) total_, 0);
     }
     bool is_open() const { return !n_.empty(); }
     int64_t total() const { return total_; }
     /// One lookup of (layer, e); nothing before open().
     void note(int layer, int e) {
-        if (n_.empty()) return;
-        ++n_[(size_t) layer * (size_t) n_expert_ + (size_t) e];
+        if (n_.empty() || layer < 0 || e < 0 || e >= n_expert_) return;
+        const size_t at = (size_t) layer * (size_t) n_expert_ + (size_t) e;
+        if (at >= n_.size()) return;
+        if (n_[at] < ~uint32_t(0)) ++n_[at];   // saturate: a wrapped count reads as never looked up
     }
     /// The counts since the last take, per pair; they start again from zero.
     void take(std::vector<uint32_t>& lookups) {

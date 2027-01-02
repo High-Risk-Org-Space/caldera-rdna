@@ -44,12 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
-| Fixed in phase 6 so far | 65 |
-| Open now | 183 |
+| Fixed in phase 6 so far | 78 |
+| Open now | 170 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 183 open + 13 already-fixed + 65 fixed | 261 |
+| Check: 170 open + 13 already-fixed + 78 fixed | 261 |
 
-By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/0; engine-core 26/13; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/0; convert-a 7/0; convert-b 10/0; native-parsing 17/0; engine-core 26/0; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -68,7 +68,7 @@ already fixed), then fixes what remains item by item.
 | L04 | 0 | native-parsing: GGUF/pack_json/tokenizer/grammar arena — done, 8 fixed |
 | L05 | 0 | native-parsing: planner/bench/guard/serve contracts — done, 8 fixed |
 | L06 | 0 | engine-core 33-45 (HIP shim, conversation store, trace, platform) — done, 13 fixed |
-| L07 | 13 | engine-core 46-58 (KV/draft math, cache/arena/peer, load plan) |
+| L07 | 0 | engine-core 46-58 (KV/draft math, cache/arena/peer, load plan) — done, 13 fixed |
 | L08 | 13 | engine-misc audio/diffusion/spec/ngram/vision |
 | L09 | 6 | engine-misc dense |
 | L10 | 15 | kernels-a |
@@ -188,19 +188,19 @@ already fixed), then fixes what remains item by item.
 | engine-core 43 | correctness-robustness | Windows DirectFile drain can return with inflight IO | batch3/engine-core-findings.md:1598 | fixed | fixed L06: Windows DirectFile drain returns failure with IO outstanding and close quarantines (leaks) handles/Reqs instead of resetting inflight; destructor leaks quarantined state. Windows runtime unproven; direct_file_async_test on Windows per docs/testing-amd.md |
 | engine-core 44 | silent-fallback | Windows MappedFile maps whole file and prefetch/release no-op | batch3/engine-core-findings.md:1645 | fixed | fixed L06: Windows MappedFile maps the requested window at allocation granularity (region_bytes observable), prefetch via PrefetchVirtualMemory, release drops whole pages from the working set and reports them; mapped_file_test. Windows runtime unproven |
 | engine-core 45 | bounds-overflow | Tier policy helpers trust negative/overflow inputs | batch3/engine-core-findings.md:1690 | fixed | fixed L06: tier_policy helpers clamp/saturate negative, NaN/inf and overflow inputs (count_use, crosses, repeat_miss, unified_*, place_of_rank, split_layers/owner_of, uniform_peer_slots, split_by_bytes size cap, local_slot, layer_slots bulk distribution, bus counts/shares, peer_groups, pieces, grow/holds_exact, pick_victim); tier_policy_test |
-| engine-core 46 | bounds-overflow | KV floor size/fit arithmetic can overflow or underflow | batch3/engine-core-findings.md:1735 | open | L07 |
-| engine-core 47 | bounds-overflow | Draft cumulative helpers divide/index without guards | batch3/engine-core-findings.md:1780 | open | L07 |
-| engine-core 48 | bounds-overflow | Weight map can stall on zero-byte trailing part; tally note unchecked | batch3/engine-core-findings.md:1825 | open | L07 |
-| engine-core 49 | concurrency-lifetime | FileReads reopen/start can overwrite live batch/thread | batch3/engine-core-findings.md:1870 | open | L07 |
-| engine-core 50 | concurrency-lifetime | host_alloc frees held block before allocation success | batch3/engine-core-findings.md:1915 | open | L07 |
-| engine-core 51 | concurrency-lifetime | Trace rings can be replaced while producers push | batch3/engine-core-findings.md:1955 | open | L07 |
-| engine-core 52 | correctness-robustness | RAM pin accounting/failure propagation gaps | batch3/engine-core-findings.md:1987 | open | L07 |
-| engine-core 53 | unchecked-errors | Device benchmark ignores copy/sync/free failures | batch3/engine-core-findings.md:2032 | open | L07 |
-| engine-core 54 | concurrency-lifetime | Cache budget/lock accounting can exceed or leak | batch3/engine-core-findings.md:2077 | open | L07 |
-| engine-core 55 | correctness-robustness | Arena close leaves pinned/dev-slice state stale | batch3/engine-core-findings.md:2122 | open | L07 |
-| engine-core 56 | concurrency-lifetime | Peer close/wake ordering and wake thread assignment hazards | batch3/engine-core-findings.md:2167 | open | L07 |
-| engine-core 57 | correctness-robustness | LoadPlan append/to_host trusts file index and ranges | batch3/engine-core-findings.md:2214 | open | L07 |
-| engine-core 58 | concurrency-lifetime | Global hc8/hc_fp8 tables return pointers without synchronization | batch3/engine-core-findings.md:2259 | open | L07 |
+| engine-core 46 | bounds-overflow | KV floor size/fit arithmetic can overflow or underflow | batch3/engine-core-findings.md:1735 | fixed | fixed L07: kv_floor_size/fit/kv_pages saturate (slots*context in __int128, negative non-full floor holds nothing, first-conversation swap saturates); engine_core_mediums_test |
+| engine-core 47 | bounds-overflow | Draft cumulative helpers divide/index without guards | batch3/engine-core-findings.md:1780 | fixed | fixed L07: draft helpers guard NaN/negative/null and zero/non-finite costs (acc bin, keep, log-odds clamp, adapt/window/skip fallbacks); engine_core_mediums_test |
+| engine-core 48 | bounds-overflow | Weight map can stall on zero-byte trailing part; tally note unchecked | batch3/engine-core-findings.md:1825 | fixed | fixed L07: weight_map_build skips zero-byte trailing parts without spinning, cell/home arithmetic in __int128, tally note bounds-checked and saturating, open caps pair count; engine_core_mediums_test |
+| engine-core 49 | concurrency-lifetime | FileReads reopen/start can overwrite live batch/thread | batch3/engine-core-findings.md:1870 | fixed | fixed L07: FileReads reopen refused, start waits for the live batch and refuses with no reader, worker copies its batch, started_ atomic, blob range/dst validated; engine_core_mediums_test |
+| engine-core 50 | concurrency-lifetime | host_alloc frees held block before allocation success | batch3/engine-core-findings.md:1915 | fixed | fixed L07: host_alloc restores the held reservation when the pinned allocation is refused, null out-pointer refused, host_plan emplace failure frees, byte totals saturate; engine_core_mediums_test |
+| engine-core 51 | concurrency-lifetime | Trace rings can be replaced while producers push | batch3/engine-core-findings.md:1955 | fixed | fixed L07: trace ring table is atomic per lane, enable-once under a mutex (re-enable replaces nothing), Ring size clamped; engine_core_mediums_test |
+| engine-core 52 | correctness-robustness | RAM pin accounting/failure propagation gaps | batch3/engine-core-findings.md:1987 | fixed | fixed L07: RAM pin locked accounting clamped to the asked span, null base refused, alias-failure error captured, unregister failures logged (QUIET), ram_padded/alloc_ram and span totals saturate; engine_core_mediums_test |
+| engine-core 53 | unchecked-errors | Device benchmark ignores copy/sync/free failures | batch3/engine-core-findings.md:2032 | fixed | fixed L07: device benchmark returns 0 (unmeasured) on any copy/sync/record/elapsed failure with cleanup and device restore always run and checked; device_memory/devices_allocate check free and restore; engine_core_mediums_test |
+| engine-core 54 | concurrency-lifetime | Cache budget/lock accounting can exceed or leak | batch3/engine-core-findings.md:2077 | fixed | fixed L07: make_room returns the room actually made, refresh_park bounds-checked, shared-range locks recorded per lock and all handed back, accounting saturates (note_hit was already bounds-checked); engine_core_mediums_test |
+| engine-core 55 | correctness-robustness | Arena close leaves pinned/dev-slice state stale | batch3/engine-core-findings.md:2122 | fixed | fixed L07: arena close clears dev slices/pinned/note/rate, pinned/device_alias/resident/blob bounds-check layer without overflow; engine_core_mediums_test |
+| engine-core 56 | concurrency-lifetime | Peer close/wake ordering and wake thread assignment hazards | batch3/engine-core-findings.md:2167 | fixed | fixed L07: peer close raises before joining the wake thread, wake joins a previous thread before assigning, wake_failed atomic, close cleanup checked and state cleared; engine_core_mediums_test |
+| engine-core 57 | correctness-robustness | LoadPlan append/to_host trusts file index and ranges | batch3/engine-core-findings.md:2214 | fixed | fixed L07: LoadPlan append/append_reusing snapshot (self-append safe) and drop bad file indices, to_host moves only wholly-inside items, merge/count/conversion arithmetic saturates, run validates ranges/devices (file/destination validation already present); engine_core_mediums_test |
+| engine-core 58 | concurrency-lifetime | Global hc8/hc_fp8 tables return pointers without synchronization | batch3/engine-core-findings.md:2259 | fixed | fixed L07: hc8/hc_fp8 tables are immutable shared snapshots under a mutex, find/all hand out shared handles, hc_fp8_read builds aside and publishes whole; engine_core_mediums_test |
 
 ## engine-misc (19 deduped, 19 open)
 

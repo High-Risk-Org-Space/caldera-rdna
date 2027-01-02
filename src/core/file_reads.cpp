@@ -35,11 +35,18 @@ FileReads::~FileReads() {
 }
 
 bool FileReads::open(const std::string& path, int fd, std::string& err) {
+    // Reopening over a live reader would assign a joinable thread (terminate)
+    // and leak the first staging/direct state: refused, the old reader stays.
+    if (thread_.joinable()) {
+        err = "file reads are already open";
+        return false;
+    }
     fd_ = fd;
     std::string why;
     if (direct_.open(path, why, kReaders, /*mapped_elsewhere=*/true)) {
         stage_ = (uint8_t*) platform::alloc_aligned(kStage * kDepth, kAlign);
         if (stage_ == nullptr) {
+            direct_.close();
             err = "cannot allocate the file read buffers";
             return false;
         }
@@ -49,6 +56,9 @@ bool FileReads::open(const std::string& path, int fd, std::string& err) {
     try {
         thread_ = std::thread([this] { run(); });
     } catch (const std::exception& e) {
+        direct_.close();
+        platform::free_aligned(stage_);
+        stage_ = nullptr;
         err = std::string("cannot start the file read thread: ") + e.what();
         return false;
     }
@@ -56,21 +66,26 @@ bool FileReads::open(const std::string& path, int fd, std::string& err) {
 }
 
 void FileReads::start(const std::vector<Blob>& blobs) {
+    if (!thread_.joinable()) return;   // no reader: a batch here would wait forever
+    if (started_.load(std::memory_order_acquire)) {
+        std::string e;
+        wait(e);   // the previous batch lands first; its destinations are never overwritten mid-read
+    }
     {
         std::lock_guard<std::mutex> g(mu_);
         batch_ = blobs;
         ready_ = true;
         done_ = false;
     }
+    started_.store(true, std::memory_order_release);
     cv_.notify_all();
-    started_ = true;
 }
 
 bool FileReads::wait(std::string& err) {
-    if (!started_) return true;
+    if (!started_.load(std::memory_order_acquire)) return true;
     std::unique_lock<std::mutex> lk(mu_);
     cv_.wait(lk, [&] { return done_; });
-    started_ = false;
+    started_.store(false, std::memory_order_release);
     if (ok_) return true;
     ok_ = true;
     err = "cannot read an expert from the pack";
@@ -83,8 +98,9 @@ void FileReads::run() {
         cv_.wait(lk, [&] { return quit_ || ready_; });
         if (quit_) return;
         ready_ = false;
+        const std::vector<Blob> batch = batch_;   // the worker's own copy: start() can never rewrite it mid-read
         lk.unlock();
-        const bool ok = direct_.is_open() ? read_direct(batch_) : read_buffered(batch_);
+        const bool ok = direct_.is_open() ? read_direct(batch) : read_buffered(batch);
         lk.lock();
         ok_ = ok;
         done_ = true;
@@ -94,7 +110,11 @@ void FileReads::run() {
 
 bool FileReads::read_buffered(const std::vector<Blob>& blobs) {
     bool ok = true;
-    for (const Blob& b : blobs) ok = platform::pread_all(fd_, b.dst, b.bytes, b.off) && ok;
+    for (const Blob& b : blobs) {
+        if (b.bytes == 0) continue;
+        if (b.dst == nullptr || b.off > ~uint64_t(0) - b.bytes) { ok = false; continue; }
+        ok = platform::pread_all(fd_, b.dst, b.bytes, b.off) && ok;
+    }
     return ok;
 }
 
@@ -103,6 +123,8 @@ bool FileReads::read_buffered(const std::vector<Blob>& blobs) {
 bool FileReads::read_direct(const std::vector<Blob>& blobs) {
     pieces_.clear();
     for (const Blob& b : blobs) {
+        if (b.bytes == 0) continue;
+        if (b.dst == nullptr || b.off > ~uint64_t(0) - b.bytes) return false;
         const uint64_t end = b.off + b.bytes;
         for (uint64_t at = b.off / kAlign * kAlign; at < end; at += kPiece) {
             const uint64_t lo = std::max(at, b.off), hi = std::min(at + kPiece, end);
