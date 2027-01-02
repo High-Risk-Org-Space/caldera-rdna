@@ -79,6 +79,7 @@ const BTBar = (function () {
     eye: `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m4 17 5-4 4 3 3-2.5 4 3.5"/></svg>`,   // the landing page's Images icon
     film: `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="1.5"/><path d="m16 10.5 5-3v9l-5-3z"/></svg>`,   // and its Video icon
     globe: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12"/><path d="M8 2c1.9 1.8 2.6 3.8 2.6 6S9.9 12.2 8 14c-1.9-1.8-2.6-3.8-2.6-6S6.1 3.8 8 2z"/></svg>`,
+    lock: `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>`,
     dots: `<svg width="16" height="4" viewBox="0 0 16 4" aria-hidden="true"><circle cx="2" cy="2" r="1.5" fill="currentColor"/><circle cx="8" cy="2" r="1.5" fill="currentColor"/><circle cx="14" cy="2" r="1.5" fill="currentColor"/></svg>`,
   };
 
@@ -229,7 +230,9 @@ const BTBar = (function () {
     if (!sv.hidden) un = `${un || '<div class="hr"></div>'}<button type="button" class="mi un" data-k="s:${sv.act}" data-act="${sv.act}"${sv.disabled ? " disabled" : ""} title="${esc(sv.title)}">${ICO[sv.act]}<span class="tx">${esc(sv.label)}</span></button>`;
     return pp(" r", `<div class="lab">${esc(t("topbar.address"))}</div><div class="fld"><span>${esc(location.host)}</span>`
       + `<button type="button" data-k="copy" data-act="copy" class="${copied ? "ok" : ""}" aria-label="${esc(t("topbar.copyAddress"))}" title="${esc(t("topbar.copyAddress"))}">${copied ? ICO.check : ICO.copy}</button></div>`
-      + `<div class="hr"></div><div class="lab">${ICO.globe}<span>${esc(t("topbar.language"))}</span></div><div style="height:6px"></div>${langs}${un}`, t("topbar.menu"));
+      + `<div class="hr"></div><div class="lab">${ICO.globe}<span>${esc(t("topbar.language"))}</span></div><div style="height:6px"></div>${langs}`
+      + (key() ? `<div class="hr"></div><button type="button" class="mi un" data-k="forget-key" data-act="forget-key">${ICO.lock}<span class="tx">${esc(t("topbar.forgetKey"))}</span></button>` : "")
+      + `${un}`, t("topbar.menu"));
   }
   function sharePop(v) {
     const can = !v.off && !v.none && !!shareData();
@@ -301,6 +304,11 @@ const BTBar = (function () {
     }
     else if (a === "copy") {
       copyText(location.host).then(ok => { if (!ok) return; copied = true; render(); clearTimeout(copyTimer); copyTimer = setTimeout(() => { copied = false; render(); }, 1500); });
+    }
+    else if (a === "forget-key") {
+      // clear the kept key everywhere it lives; the streams then go out without it and a keyed server answers 401,
+      // which brings the lock panel back. A keyless server simply keeps serving.
+      BTLock.forget(); open = null; render();
     }
     else if (a === "chat") { open = null; render(); BTChat.toggle(); }
     else if (a === "best") { const d = shareData(); if (d) { open = null; render(); BTShare.open(d); } }

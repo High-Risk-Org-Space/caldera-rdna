@@ -22,17 +22,17 @@ files.
 | Language | Files | Functions |
 |---|---|---|
 | cmake | 21 | 11 |
-| cpp | 1392 | 12651 |
-| cuda | 283 | 5507 |
-| javascript | 22 | 542 |
+| cpp | 1392 | 12666 |
+| cuda | 283 | 5510 |
+| javascript | 22 | 543 |
 | powershell | 1 | 3 |
-| python | 359 | 6842 |
+| python | 360 | 6854 |
 | shell | 7 | 11 |
 
-Total: 2085 source files, 25567 function
-definitions. Call edges: 37353 resolved to one definition,
-52410 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56983 external/unresolved
+Total: 2086 source files, 25598 function
+definitions. Call edges: 37416 resolved to one definition,
+52511 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 56973 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -60,16 +60,16 @@ in `ANALYSIS.md`.
 
 | Subsystem | Functions | Files | GPU kernels |
 |---|---|---|---|
-| `serve/tests` | 3305 | 134 | 0 |
-| `engine/models/qwen4exp` | 3241 | 285 | 545 |
-| `engine/kernels` | 2282 | 128 | 356 |
+| `serve/tests` | 3315 | 135 | 0 |
+| `engine/models/qwen4exp` | 3242 | 285 | 545 |
+| `engine/kernels` | 2281 | 128 | 356 |
 | `tools/convert` | 1493 | 78 | 1 |
 | `engine/models/inkling2` | 1157 | 66 | 128 |
-| `tests/models` | 1151 | 151 | 15 |
+| `tests/models` | 1156 | 152 | 15 |
 | `engine/core` | 1133 | 82 | 4 |
 | `engine/program` | 967 | 74 | 0 |
-| `engine/models/deepseek41` | 959 | 66 | 139 |
-| `tests/kernels` | 675 | 79 | 11 |
+| `engine/models/deepseek41` | 961 | 67 | 139 |
+| `tests/kernels` | 676 | 79 | 11 |
 | `engine/prefill` | 633 | 26 | 182 |
 | `engine/models/hy4flash` | 617 | 28 | 65 |
 | `serve` | 545 | 15 | 0 |
@@ -77,11 +77,11 @@ in `ANALYSIS.md`.
 | `engine/models/museglimmer` | 543 | 43 | 59 |
 | `tools` | 503 | 39 | 1 |
 | `engine/models/ernie55` | 494 | 22 | 111 |
-| `serve/web` | 446 | 11 | 0 |
-| `tests/core` | 444 | 58 | 0 |
+| `serve/web` | 447 | 11 | 0 |
+| `tests/core` | 446 | 60 | 0 |
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 380 | 17 | 0 |
-| `tests/program` | 342 | 58 | 0 |
+| `tests/program` | 346 | 60 | 0 |
 | `serve/engine` | 318 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
 | `engine/model` | 272 | 27 | 0 |
@@ -99,7 +99,7 @@ in `ANALYSIS.md`.
 | `engine/artifact` | 68 | 5 | 0 |
 | `engine/audio` | 68 | 8 | 0 |
 | `engine/models/qwen35` | 66 | 2 | 0 |
-| `tests/model` | 64 | 10 | 3 |
+| `tests/model` | 66 | 10 | 3 |
 | `tools/quality_suite` | 58 | 6 | 0 |
 | `engine/models/qwen3_moe` | 48 | 2 | 0 |
 | `engine/models/llama_qwen3` | 46 | 2 | 0 |
@@ -110,12 +110,12 @@ in `ANALYSIS.md`.
 | `tests/audio` | 29 | 4 | 0 |
 | `tools/migrations` | 28 | 4 | 0 |
 | `tests/ngram` | 27 | 3 | 0 |
-| `tools/codegraph` | 22 | 1 | 3 |
+| `tools/codegraph` | 23 | 1 | 3 |
 | `tests/spec` | 14 | 4 | 0 |
 | `engine/log.hpp` | 13 | 1 | 0 |
 | `tests/common` | 11 | 2 | 0 |
+| `tests/prefill` | 11 | 4 | 2 |
 | `tests/serve` | 10 | 1 | 0 |
-| `tests/prefill` | 8 | 1 | 2 |
 | `root` | 6 | 1 | 0 |
 | `engine/protocol.hpp` | 6 | 1 | 0 |
 | `cmake` | 5 | 2 | 0 |
@@ -154,6 +154,7 @@ in `ANALYSIS.md`.
 | `main` | `src/models/deepseek41/ops_parity.cpp:36` |
 | `main` | `src/models/deepseek41/pack_test.cpp:152` |
 | `main` | `src/models/deepseek41/prefill_ffn_parity.cpp:205` |
+| `main` | `src/models/deepseek41/prefill_plan_test.cpp:17` |
 | `main` | `src/models/deepseek41/vision/parity.cpp:14` |
 | `main` | `src/models/deepseek41/vision/plan_test.cpp:36` |
 | `main` | `src/models/deepseek41/vision/reserve_test.cpp:255` |
@@ -169,7 +170,6 @@ in `ANALYSIS.md`.
 | `main` | `src/models/hy4flash/context_policy_test.cpp:8` |
 | `main` | `src/models/hy4flash/dfly_parity.cpp:612` |
 | `main` | `src/models/hy4flash/dfly_real.cpp:120` |
-| `main` | `src/models/hy4flash/dfly_test.cpp:429` |
 
 ## Files
 

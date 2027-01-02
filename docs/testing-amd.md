@@ -461,3 +461,30 @@ compare outputs against a CPU reference on the same prompts; serve real
 gemma4, glm5next and ernie55 packs and compare against the pre-group-4
 build (legitimate geometry and embeddings are unchanged, so outputs must
 match exactly).
+
+## Phase 5 group 5 (tools/tests theme-6, final): runtime-unproven parts
+
+The 4 tools/tests Highs (tools F1/F2/F3, tests-native-b F1,
+docs/review/HIGHS-LEDGER.md) are proven where CI can run them:
+`serve/tests/test_tools_highs.py` and the web suites in the serve job, and
+`tools/codegraph/codegraph.py --verify` in CI. What CI cannot run is the
+container on a real card (non-root GPU device access) and the web UI in a
+browser under the new CSP. On the RX 9060 XT:
+
+```bash
+docker build -t basalt .
+# /data writable by uid 10001; host render/video group ids passed through
+docker run --rm --device=/dev/kfd --device=/dev/dri \
+    --group-add "$(stat -c %g /dev/kfd)" --group-add "$(stat -c %g /dev/dri)" \
+    -v "$PWD/appdata/basalt:/data" -v "$PWD/models:/models" \
+    -v "$PWD/api-key.txt:/run/secrets/api-key:ro" \
+    -p 127.0.0.1:8080:8080 basalt --host 0.0.0.0 --api-key-file /run/secrets/api-key
+docker ps   # STATUS shows (healthy) once /health answers
+curl -sI http://127.0.0.1:8080/ | grep -i content-security-policy
+```
+
+Then in a browser: load a model, chat, open Bench/Share (the share card's
+data:/blob: images must still render under the CSP), then use the topbar
+menu's Forget API key and confirm the lock panel returns and the old key
+no longer authenticates. Also confirm the default entrypoint (no --host
+argument) is not reachable through a mapped port.

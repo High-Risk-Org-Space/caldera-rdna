@@ -273,6 +273,7 @@ window.BASALT_LOCALES.en = {
   "bench.prefill": "Prefill (16K)",
   "bench.wallNote": "The server sent no timings: rates here come from the wall clock.",
   "topbar.menu": "Server menu",
+  "topbar.forgetKey": "Forget API key",
   "topbar.pages": "Pages",
   "topbar.models": "Models",
   "topbar.factGpu": "GPU",

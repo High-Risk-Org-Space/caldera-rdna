@@ -34,6 +34,11 @@ jobs:
       # One pre-existing failure (test_salty_api.RealDocs.test_ranking) is
       # named in the script, still run and printed, but does not fail the
       # job; every other failure does. See docs/review/FINDINGS.md.
+      # Codegraph inventory must match the tree, and every CMake-registered
+      # tests/** source must have at least one inventoried function
+      # (tests-native-b F1: five registered files were invisible).
+      - name: Codegraph inventory verify (stale graph or uninventoried test source fails)
+        run: python3 tools/codegraph/codegraph.py --verify
       - name: Unchecked GPU call lint (no new bare cuda/hip sites; baseline is the allowlist)
         run: |
           python3 scripts/test_check_gpu_calls.py

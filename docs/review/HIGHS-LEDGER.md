@@ -28,12 +28,13 @@ the enumerated count, not the table sum.
 | Open after phase 5 group 2 (audio/spec) | 12 listed (11 distinct, all theme 6) |
 | Open after phase 5 group 3 (kernels) | 9 listed (8 distinct, all theme 6) |
 | Open after phase 5 group 4 (models) | 5 listed (4 distinct, all theme 6) |
+| Open after phase 5 group 5 (tools/tests, final) | 0 (theme 6 22/22; all 89 enumerated Highs dispositioned) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
 | Theme 4 — request-surface DoS leftovers | 4 (closed) |
 | Theme 5 — F-03 / named leftovers | 4 (closed) |
-| Theme 6 — fits no theme (listed individually below) | 23 (22 open; kernels-a F3 closed with theme 1) |
+| Theme 6 — fits no theme (listed individually below) | 23 (0 open; kernels-a F3 closed with theme 1, the other 22 in phase 5 groups 1-5) |
 | Check: 13 + 6 + 10 + 4 + 4 + 23 | 60 at start; 47 open after theme 1 |
 
 Closed before phase 4 (29), by the work that closed them: embeddings bounds
@@ -107,7 +108,7 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 | kernels-b F04 | expert ids used as shared-memory indices without an upper bound (FINDINGS top-10 #9) | closed (phase 4 theme 5) |
 | tests-serve F-03 | /v1/images/generations has zero tests | closed (phase 4 theme 5) |
 
-## Theme 6 — fits no theme (23 listed, 22 open), with recommended disposition
+## Theme 6 — fits no theme (23 listed, 0 open), with recommended disposition
 
 Dispositions re-confirmed current at theme 5 close (2026-12-31): none of the
 theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
@@ -115,8 +116,9 @@ with theme 1, noted in its row). Phase 5 takes theme 6 item by item in
 groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; group 2
 (audio/spec F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3) closed
 2027-01-02; group 3 (kernels-a F1/F4/F6) closed 2027-01-02; group 4 (models-b
-gemma4/qwen3_moe/glm5next/ernie55) closed 2027-01-02; 4 distinct remain
-(tools 3, tests 1).
+gemma4/qwen3_moe/glm5next/ernie55) closed 2027-01-02; group 5 (tools
+F1-F3, tests-native-b F1) closed 2027-01-02. None remain: theme 6 is
+22/22 and every enumerated High is dispositioned.
 
 | ID | Finding | Recommended disposition |
 |---|---|---|
@@ -139,10 +141,10 @@ gemma4/qwen3_moe/glm5next/ernie55) closed 2027-01-02; 4 distinct remain
 | models-b qwen3_moe | shared-expert requirement rejects packs without shexp tensors | closed (phase 5 group 4): shared expert optional in the dense stack (n_ff == 0 beside routed experts; router E rows, combine's gated term absent); qwen3_moe and qwen35moe adapters load shexp-less packs and refuse width/tensor disagreement |
 | models-b glm5next | copy_row_logits guards logit_rows_ but row_rows_ may be null | closed (phase 5 group 4): logit_rows_ is 0 until a window's head lands (1 = session buffer); copy_row_logits requires a multi-row buffer sized for the claimed rows (row_logits_copyable) |
 | models-b ernie55 | embedding tensor rows/bytes not validated; token_embd may be missing | closed (phase 5 group 4): plan requires token_embd via embedding_tensor_ok (BF16 [n_embd][rows >= vocab], bytes covering the shape) before mapping; embedding_row refuses a null embedding |
-| tools F1 | install scripts: download-and-execute advice, unpinned; false CMake uv claim | Pin + hash, or document a verified install; delete the false claim |
-| tools F2 | container runs as root, bound to all interfaces, API key optional | Non-root USER, loopback default, documented/required key, HEALTHCHECK |
-| tools F3 | API key in sessionStorage, no CSP, no clear-key path | CSP header/meta, key clearing; consider HttpOnly session |
-| tests-native-b F1 | codegraph functions.jsonl vs five files (inventory drift) | Regenerate + verify in CI so drift fails loudly |
+| tools F1 | install scripts: download-and-execute advice, unpinned; false CMake uv claim | closed (phase 5 group 5): no pipe-to-shell advice, false claim deleted, uv documented optional with vendor verified-install docs |
+| tools F2 | container runs as root, bound to all interfaces, API key optional | closed (phase 5 group 5): non-root USER uid/gid 10001 (video/render), loopback entrypoint, explicit documented --host 0.0.0.0 + --api-key-file exposure, HEALTHCHECK on /health |
+| tools F3 | API key in sessionStorage, no CSP, no clear-key path | closed (phase 5 group 5): CSP header on every response + identical meta (script-src 'self'), nosniff, Forget API key clears memory+sessionStorage and reconnects keyless; HttpOnly session not adopted (bearer API shared with non-browser clients, reason in FINDINGS 6g) |
+| tests-native-b F1 | codegraph functions.jsonl vs five files (inventory drift) | closed (phase 5 group 5): macro-continuation blanking fixed (the cause), protocol_test.py wrapped in main(), inventory regenerated (25,598 functions), --verify fails on any CMake-registered tests/** source with zero inventoried functions and runs in CI |
 
 ## Mediums/lows
 
