@@ -94,7 +94,7 @@ inline constexpr bool expert_plan_shape_ok(int k, int n_expert) { return k >= 1 
 /// The cuBLAS math modes the HIP shim honours: only the default (0). A
 /// TF32/tensor-op request returns not-supported instead of success while
 /// changing nothing (engine-core 35).
-inline constexpr bool cublas_math_mode_supported(int mode) { return mode == 0; }
+inline constexpr bool math_mode_supported(int mode) { return mode == 0; }
 
 /// NVDEC is a CUDA-only path: on HIP there is no CUDA context to hand
 /// FFmpeg, so video decode must stay on the CPU with a stated reason

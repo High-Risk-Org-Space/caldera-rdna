@@ -19,7 +19,7 @@ inline constexpr cublasPointerMode_t CUBLAS_POINTER_MODE_DEVICE = HIPBLAS_POINTE
 // passes CUBLAS_DEFAULT_MATH. A TF32/tensor-op request must fail loudly
 // (engine-core 35) instead of returning success while changing nothing.
 inline cublasStatus_t cublasSetMathMode(cublasHandle_t, int mode) {
-    return basalt::gpu::cublas_math_mode_supported(mode) ? CUBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_NOT_SUPPORTED;
+    return basalt::gpu::math_mode_supported(mode) ? CUBLAS_STATUS_SUCCESS : HIPBLAS_STATUS_NOT_SUPPORTED;
 }
 inline cublasStatus_t cublasSetPointerMode(cublasHandle_t h, cublasPointerMode_t m) {
     return hipblasSetPointerMode(h, m);

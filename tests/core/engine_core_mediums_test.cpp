@@ -96,10 +96,10 @@ static void directed_cases() {
 }
 
 // 35: only the default cuBLAS math mode is honoured.
-static void cublas_cases() {
-    check(basalt::gpu::cublas_math_mode_supported(0), "35: default math mode supported");
-    check(!basalt::gpu::cublas_math_mode_supported(1), "35: TF32 math mode refused, not silently ignored");
-    check(!basalt::gpu::cublas_math_mode_supported(-1), "35: negative math mode refused");
+static void blas_cases() {
+    check(basalt::gpu::math_mode_supported(0), "35: default math mode supported");
+    check(!basalt::gpu::math_mode_supported(1), "35: TF32 math mode refused, not silently ignored");
+    check(!basalt::gpu::math_mode_supported(-1), "35: negative math mode refused");
 }
 
 // 37: exact-arch acceptance against an injected compiled list.
@@ -242,7 +242,7 @@ static void conversation_cases() {
 
 int main() {
     directed_cases();
-    cublas_cases();
+    blas_cases();
     arch_cases();
     granule_cases();
     conversation_cases();
