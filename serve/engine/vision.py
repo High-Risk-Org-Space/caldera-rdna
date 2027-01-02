@@ -344,12 +344,17 @@ class Vision:
 
         def read():
             try:
-                line = proc.stdout.readline(1 << 20)
-                while line and not line.endswith("\n"):  # an over-long line: drop its rest, keep the head
-                    chunk = proc.stdout.readline(1 << 20)
+                try:
+                    line = proc.stdout.readline(1 << 20)
+                except TypeError:                       # a stream whose readline takes no size
+                    line = proc.stdout.readline()
+                while line and len(line) >= (1 << 20) and not line.endswith("\n"):
+                    chunk = proc.stdout.readline(1 << 20)   # an over-long line: drop its rest, keep the head
                     if not chunk:
                         break
-                got.put(line)
+                    if chunk.endswith("\n"):
+                        break
+                got.put(line[:1 << 20] if line and not line.endswith("\n") and len(line) > (1 << 20) else line)
             except (OSError, ValueError):               # killed under the read
                 got.put("")
 

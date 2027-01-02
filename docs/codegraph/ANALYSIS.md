@@ -2,9 +2,9 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25688 function definitions in 2088 source
-files; 37546 call edges resolved to a single definition,
-52682 ambiguous, 57213 external or
+25687 function definitions in 2088 source
+files; 37544 call edges resolved to a single definition,
+52681 ambiguous, 57213 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
 sites); 8176 are test functions.
 
@@ -46,7 +46,7 @@ can appear twice.
 | `engine/vision` | 421 | 18 | 198 | 720 | 0 |
 | `engine/platform` | 380 | 17 | 274 | 765 | 0 |
 | `tests/program` | 346 | 60 | 78 | 837 | 346 |
-| `serve/engine` | 327 | 12 | 366 | 828 | 0 |
+| `serve/engine` | 326 | 12 | 366 | 828 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 277 | 405 | 32 |
 | `engine/model` | 272 | 27 | 118 | 178 | 0 |
 | `serve/models` | 263 | 16 | 112 | 517 | 0 |
@@ -169,7 +169,7 @@ the engine layout.
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 | 3 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 206 | 0 |
 | `main` | `tests/models/qwen4exp/kernels/qsa_parity.cpp:371` | 0 | 193 |
-| `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 189 | 0 |
+| `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 188 | 0 |
 | `basalt::log::warn` | `include/basalt/log.hpp:91` | 183 | 3 |
 | `basalt::core::device_copy` | `include/basalt/core/device_copy.hpp:42` | 156 | 3 |
 | `main` | `tests/kernels/gqa_attn_parity.cpp:181` | 0 | 152 |
@@ -191,11 +191,11 @@ the engine layout.
 | `PooledKv::back` | `src/core/pooled_kv.cpp:176` | 235 |
 | `basalt::log::info` | `include/basalt/log.hpp:84` | 232 |
 | `basalt::program::empty` | `include/basalt/program/script_guard.hpp:49` | 206 |
-| `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 189 |
+| `basalt::models::inkling2::any` | `src/models/inkling2/spill.hpp:37` | 188 |
 | `basalt::log::warn` | `include/basalt/log.hpp:91` | 183 |
 | `basalt::core::device_copy` | `include/basalt/core/device_copy.hpp:42` | 156 |
 | `basalt::models::qwen4exp::serve::grid` | `src/models/qwen4exp/serve/engine.hpp:354` | 144 |
-| `WakeEvent.set` | `serve/engine/process.py:153` | 134 |
+| `WakeEvent.set` | `serve/engine/process.py:131` | 134 |
 | `basalt::core::erase` | `tests/core/layout_check_test.cpp:20` | 118 |
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6789 non-test, non-entry, non-kernel functions have zero resolved
+6788 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.

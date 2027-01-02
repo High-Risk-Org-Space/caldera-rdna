@@ -79,40 +79,18 @@ BATCH_SLOTS_MAX = 1024          # engine-reported batch_slots beyond this is a m
 def bounded_lines(stream):
     """`stream`'s lines, each at most LINE_BYTES_MAX characters: an over-long line's tail is read and
     dropped, so a flooding engine cannot grow one line without bound."""
+    readline = getattr(stream, "readline", None)
+    if readline is None:                                # an iterable of lines: cap each as it comes
+        for line in stream:
+            yield line if len(line) <= LINE_BYTES_MAX else line[:LINE_BYTES_MAX] + "\n"
+        return
     while True:
-        line = stream.readline(LINE_BYTES_MAX + 1)
+        line = readline(LINE_BYTES_MAX + 1)
         if not line:
             return
         if len(line) > LINE_BYTES_MAX and not line.endswith("\n"):
             while True:
-                chunk = stream.readline(LINE_BYTES_MAX + 1)
-                if not chunk or chunk.endswith("\n"):
-                    break
-            line = line[:LINE_BYTES_MAX] + "\n"
-        yield line
-
-
-def protocol_word(value, what: str) -> str:
-    """`value` as one protocol word; whitespace or control characters would split/inject a line."""
-    text = str(value)
-    if not text or any(c.isspace() or ord(c) < 32 for c in text):
-        raise ValueError(f"{what} {text!r} cannot go on the engine protocol line")
-    return text
-QUEUE_LINES_MAX = 4096          # engine lines buffered per queue; the pump blocks past it (backpressure)
-LINE_BYTES_MAX = 1 << 20        # one engine stdout line; the rest of an over-long line is dropped
-BATCH_SLOTS_MAX = 1024          # engine-reported batch_slots beyond this is a malformed start
-
-
-def bounded_lines(stream):
-    """`stream`'s lines, each at most LINE_BYTES_MAX characters: an over-long line's tail is read and
-    dropped, so a flooding engine cannot grow one line without bound."""
-    while True:
-        line = stream.readline(LINE_BYTES_MAX + 1)
-        if not line:
-            return
-        if len(line) > LINE_BYTES_MAX and not line.endswith("\n"):
-            while True:
-                chunk = stream.readline(LINE_BYTES_MAX + 1)
+                chunk = readline(LINE_BYTES_MAX + 1)
                 if not chunk or chunk.endswith("\n"):
                     break
             line = line[:LINE_BYTES_MAX] + "\n"
@@ -347,6 +325,13 @@ class ProcessEngine:
     silent_note = None                   # why the server ended a silent engine
     last_err = None                      # an ERR that was the last stdout line
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
+
+    wlock = threading.Lock()             # class fallback; __new__ gives each engine its own
+
+    def __new__(cls, *args, **kwargs):
+        obj = super().__new__(cls)
+        obj.wlock = threading.Lock()                    # exists before any __init__ path runs
+        return obj
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
@@ -1042,11 +1027,6 @@ class ProcessEngine:
             raise EngineDied("the engine is not running")
         what = command.split()[0]
         q = getattr(self, "reply_q", None) or self.lines
-        while True:                                     # a stale answer is not this command's
-            try:
-                q.get_nowait()
-            except queue.Empty:
-                break
         self._awaiting_vram = True
         try:
             self._send(command)
@@ -1171,11 +1151,6 @@ class ProcessEngine:
             except StopIteration:
                 have_ctl = True
         q = getattr(self, "reply_q", None) or self.lines
-        while True:
-            try:
-                q.get_nowait()
-            except queue.Empty:
-                break
         try:
             self._send(command)
             deadline = time.monotonic() + timeout

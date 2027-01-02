@@ -26,12 +26,12 @@ files.
 | cuda | 283 | 5510 |
 | javascript | 22 | 543 |
 | powershell | 1 | 3 |
-| python | 362 | 6944 |
+| python | 362 | 6943 |
 | shell | 7 | 11 |
 
-Total: 2088 source files, 25688 function
-definitions. Call edges: 37546 resolved to one definition,
-52682 ambiguous (same name defined in several places; up to
+Total: 2088 source files, 25687 function
+definitions. Call edges: 37544 resolved to one definition,
+52681 ambiguous (same name defined in several places; up to
 10 candidate ids recorded), 57213 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
@@ -82,7 +82,7 @@ in `ANALYSIS.md`.
 | `engine/vision` | 421 | 18 | 55 |
 | `engine/platform` | 380 | 17 | 0 |
 | `tests/program` | 346 | 60 | 0 |
-| `serve/engine` | 327 | 12 | 0 |
+| `serve/engine` | 326 | 12 | 0 |
 | `engine/models/gemma4` | 291 | 22 | 14 |
 | `engine/model` | 272 | 27 | 0 |
 | `serve/models` | 263 | 16 | 0 |
