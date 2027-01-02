@@ -165,21 +165,23 @@ static void dynlib_cases() {
 // unlock must not release it, and a double unlock must not release a
 // neighbour's page.
 #if !defined(_WIN32)
-static uint64_t locked_kib(const void* p) {
+// Locked KiB summed over every VMA overlapping [p, p + bytes): munlock
+// splits the mapping, so the first VMA alone no longer tells the story.
+static uint64_t locked_kib(const void* p, size_t bytes) {
+    const uintptr_t lo = (uintptr_t) p, hi = lo + bytes;
     std::ifstream in("/proc/self/smaps");
     std::string line;
     bool in_vma = false;
-    char want[64];
-    std::snprintf(want, sizeof want, "%lx-", (unsigned long) (uintptr_t) p);
+    uint64_t total = 0;
     while (std::getline(in, line)) {
-        if (line.rfind(want, 0) == 0) in_vma = true;
-        else if (in_vma && line.rfind("Locked:", 0) == 0)
-            return std::strtoull(line.c_str() + 7, nullptr, 10);
-        else if (in_vma && !line.empty() && line[0] >= '0' && line.find('-') != std::string::npos &&
-                 line.find(" kB") == std::string::npos)
-            in_vma = false;
+        unsigned long start = 0, end = 0;
+        if (std::sscanf(line.c_str(), "%lx-%lx", &start, &end) == 2 && line.find(" kB") == std::string::npos) {
+            in_vma = start < hi && lo < end;
+            continue;
+        }
+        if (in_vma && line.rfind("Locked:", 0) == 0) total += std::strtoull(line.c_str() + 7, nullptr, 10);
     }
-    return 0;
+    return total;
 }
 static void page_lock_cases() {
     const long ps = sysconf(_SC_PAGESIZE);
@@ -209,15 +211,15 @@ static void page_lock_cases() {
         munmap(base, page * 4);
         return;
     }
-    check(locked_kib(base) >= 4 * (page / 1024), "page lock: all four pages locked");
+    check(locked_kib(base, page * 4) >= 4 * (page / 1024), "page lock: all four pages locked");
     unlock_resident(base + 100, page);   // releases page 0; page 1 is still held by b
-    check(locked_kib(base) >= 3 * (page / 1024), "page lock: shared page stays locked after one unlock");
+    check(locked_kib(base, page * 4) >= 3 * (page / 1024), "page lock: shared page stays locked after one unlock");
     unlock_resident(base + 100, page);   // double unlock: must not touch b or c
-    check(locked_kib(base) >= 3 * (page / 1024), "page lock: a double unlock releases nothing more");
+    check(locked_kib(base, page * 4) >= 3 * (page / 1024), "page lock: a double unlock releases nothing more");
     unlock_resident(base + page + 100, page);
-    check(locked_kib(base) >= page / 1024, "page lock: the neighbour's page survives both unlocks");
+    check(locked_kib(base, page * 4) >= page / 1024, "page lock: the neighbour's page survives both unlocks");
     unlock_resident(base + 3 * page, page);
-    check(locked_kib(base) == 0, "page lock: everything released at the end");
+    check(locked_kib(base, page * 4) == 0, "page lock: everything released at the end");
     munmap(base, page * 4);
 }
 #endif
