@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace basalt::audio {
@@ -63,6 +64,7 @@ inline std::vector<uint8_t> make_wav_header(uint32_t sample_rate = 24000, uint16
 
 /// Converts normalized float samples in [-1, 1] to signed 16-bit PCM.
 inline void float_to_pcm16(const float* samples, size_t count, int16_t* out) {
+    if (!samples || !out) return;
     for (size_t i = 0; i < count; ++i) {
         const float s = samples[i];
         const float clamped = std::isfinite(s) ? std::clamp(s, -1.0f, 1.0f) : 0.0f;
@@ -73,7 +75,9 @@ inline void float_to_pcm16(const float* samples, size_t count, int16_t* out) {
 
 /// Appends little-endian PCM16 bytes for `samples[0..count)` to `out`.
 inline void encode_pcm16_bytes(const float* samples, size_t count, std::vector<uint8_t>& out) {
+    if (!samples && count != 0) return;
     const size_t base = out.size();
+    if (count > (std::numeric_limits<size_t>::max() - base) / 2) return;
     out.resize(base + count * 2);
     for (size_t i = 0; i < count; ++i) {
         const float s = samples[i];
@@ -85,8 +89,13 @@ inline void encode_pcm16_bytes(const float* samples, size_t count, std::vector<u
 }
 
 /// Encodes normalized float samples as a complete 16-bit PCM WAV file in memory.
+/// Returns an empty vector when the payload cannot be represented in the
+/// 32-bit RIFF sizes (or samples is null with count > 0): truncating
+/// data_bytes would write a header that lies about the payload length.
 inline std::vector<uint8_t> encode_wav_pcm16(const float* samples, size_t count,
                                              uint32_t sample_rate = 24000, uint16_t channels = 1) {
+    if ((!samples && count != 0) || count > (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(int16_t))
+        return {};
     const uint32_t data_bytes = static_cast<uint32_t>(count * sizeof(int16_t));
     std::vector<uint8_t> wav(44);
     write_wav_header(wav.data(), sample_rate, channels, 16, data_bytes, false);
@@ -95,8 +104,13 @@ inline std::vector<uint8_t> encode_wav_pcm16(const float* samples, size_t count,
 }
 
 /// Encodes normalized float samples as a complete IEEE float32 WAV file in memory.
+/// Returns an empty vector when the payload cannot be represented in the
+/// 32-bit RIFF sizes (or samples is null with count > 0): truncating
+/// data_bytes would shrink the allocation below the loop's write extent.
 inline std::vector<uint8_t> encode_wav_f32(const float* samples, size_t count,
                                            uint32_t sample_rate = 24000, uint16_t channels = 1) {
+    if ((!samples && count != 0) || count > (std::numeric_limits<uint32_t>::max() - 36u) / sizeof(float))
+        return {};
     const uint32_t data_bytes = static_cast<uint32_t>(count * sizeof(float));
     std::vector<uint8_t> wav(44 + data_bytes);
     write_wav_header(wav.data(), sample_rate, channels, 32, data_bytes, true);

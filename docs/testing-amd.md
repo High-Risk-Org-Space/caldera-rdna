@@ -394,3 +394,23 @@ logit bias, a grammar-masked redraw and logprobs (outputs must match the
 pre-group-1 build on the same prompts). On Windows: load FFmpeg from PATH
 and from beside the executable, and lock/unlock overlapping arenas while
 watching the working-set minimum return to its original value.
+
+## Phase 5 group 2 (audio/spec theme-6): runtime-unproven parts
+
+The 5 audio/spec Highs (F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3,
+docs/review/HIGHS-LEDGER.md) are cpu-proven: `snac_test`, `qwen3_tts_test`
+and `spec_tests` execute in HIP CI. The one part CI cannot run is the
+dflash2 launch path itself (F-SPEC-3's validator is cpu-proven; the
+kernels it guards are compile/skip-proven only, CI has no AMD GPU). On
+the RX 9060 XT, after the configure/build above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^(snac_test|qwen3_tts_test|spec_tests)$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then, with a real museglimmer pack: serve a batched draft round (several
+sessions drafting at once) and compare drafts against the pre-group-2
+build on the same prompts (legitimate segment counts are unchanged, so
+outputs must match exactly); decode a real SNAC/Qwen3-TTS pack and
+compare the PCM against the pre-group-2 build.

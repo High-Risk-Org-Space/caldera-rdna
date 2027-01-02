@@ -39,9 +39,13 @@ struct Qwen3TtsConfig {
     std::vector<int> dilations = {1, 3, 9};
 
     int total_upsample_factor() const {
-        int factor = 1;
-        for (int r : upsample_rates) factor *= r;
-        return factor;
+        int64_t factor = 1;
+        for (int r : upsample_rates) {
+            if (r <= 0) return 0;
+            factor *= r;
+            if (factor > INT32_MAX) return INT32_MAX;
+        }
+        return static_cast<int>(factor);
     }
 };
 

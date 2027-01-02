@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 
 namespace basalt::audio {
 
@@ -44,6 +45,39 @@ Conv1DWeights make_synth_conv_t1d(int in_ch, int out_ch, int kernel, float scale
     return w;
 }
 
+// One validation for every Qwen3-TTS config source. num_codebooks is
+// capped at the frame struct's fixed 16: more used to zero-fill silently.
+bool qwen3_config_valid(const Qwen3TtsConfig& cfg) {
+    if (cfg.num_codebooks <= 0 || cfg.num_codebooks > kQwen3TtsNumCodebooks ||
+        cfg.codebook_size <= 0 || cfg.codebook_size > 65536 || cfg.latent_dim <= 0 ||
+        cfg.latent_dim > 16384 || cfg.upsample_rates.empty() ||
+        cfg.upsample_rates.size() > 16 || cfg.dilations.size() > 16)
+        return false;
+    int64_t product = 1;
+    for (int r : cfg.upsample_rates) {
+        if (r <= 0 || r > 64) return false;
+        product *= r;
+        if (product > (int64_t{1} << 20)) return false;
+    }
+    for (int d : cfg.dilations)
+        if (d <= 0 || d > 1024) return false;
+    return true;
+}
+
+// Exact weight/bias sizes for one conv, checked before any conv reads them
+// (F-AUDIO-4: short vectors used to be read past their end).
+bool conv_weights_valid(const Conv1DWeights& w, int in_ch, int out_ch, bool transpose) {
+    if (w.in_ch != in_ch || w.out_ch != out_ch || w.kernel <= 0 || w.kernel > 65536 ||
+        w.groups <= 0 || in_ch % w.groups != 0 || out_ch % w.groups != 0)
+        return false;
+    if (transpose && w.groups != 1) return false;
+    const int64_t expected = transpose
+        ? static_cast<int64_t>(in_ch) * out_ch * w.kernel
+        : static_cast<int64_t>(out_ch) * (in_ch / w.groups) * w.kernel;
+    if (static_cast<int64_t>(w.weight.size()) != expected) return false;
+    return w.bias.empty() || static_cast<int64_t>(w.bias.size()) == out_ch;
+}
+
 }  // namespace
 
 bool qwen3_tts_rvq_sum(const int32_t* codes, size_t n_frames, const float* const* codebooks,
@@ -53,8 +87,12 @@ bool qwen3_tts_rvq_sum(const int32_t* codes, size_t n_frames, const float* const
         err = "qwen3_tts_rvq_sum: invalid null input or zero frames";
         return false;
     }
-    if (cfg.num_codebooks <= 0 || cfg.codebook_size <= 0 || cfg.latent_dim <= 0) {
+    if (!qwen3_config_valid(cfg)) {
         err = "qwen3_tts_rvq_sum: invalid Qwen3TtsConfig dimensions";
+        return false;
+    }
+    if (n_frames > static_cast<size_t>(INT_MAX) / static_cast<size_t>(cfg.latent_dim)) {
+        err = "qwen3_tts_rvq_sum: frame count too large";
         return false;
     }
     for (int q = 0; q < cfg.num_codebooks; ++q) {
@@ -88,6 +126,10 @@ bool qwen3_tts_rvq_sum(const std::vector<Qwen3TtsFrame>& frames,
                        const std::vector<std::vector<float>>& codebooks,
                        const Qwen3TtsConfig& cfg, std::vector<float>& latents_out,
                        std::string& err) {
+    if (!qwen3_config_valid(cfg)) {
+        err = "qwen3_tts_rvq_sum: invalid Qwen3TtsConfig dimensions";
+        return false;
+    }
     if (frames.empty()) {
         err = "qwen3_tts_rvq_sum: empty frame vector";
         return false;
@@ -109,7 +151,7 @@ bool qwen3_tts_rvq_sum(const std::vector<Qwen3TtsFrame>& frames,
 
     std::vector<int32_t> flat_codes(frames.size() * static_cast<size_t>(cfg.num_codebooks));
     for (size_t t = 0; t < frames.size(); ++t) {
-        for (int q = 0; q < cfg.num_codebooks && q < kQwen3TtsNumCodebooks; ++q) {
+        for (int q = 0; q < cfg.num_codebooks; ++q) {  // cfg validated <= 16 above
             flat_codes[t * static_cast<size_t>(cfg.num_codebooks) + static_cast<size_t>(q)] =
                 frames[t].codec_tokens[q];
         }
@@ -119,6 +161,11 @@ bool qwen3_tts_rvq_sum(const std::vector<Qwen3TtsFrame>& frames,
 
 void init_synthetic_qwen3_tts_weights(const Qwen3TtsConfig& cfg, Qwen3TtsDecoderWeights& out,
                                       int decoder_dim, float fill_scale) {
+    if (!qwen3_config_valid(cfg) || decoder_dim <= 0 || decoder_dim > 4096 ||
+        static_cast<int64_t>(cfg.latent_dim) * decoder_dim > (int64_t{1} << 28)) {
+        out = Qwen3TtsDecoderWeights{};
+        return;
+    }
     uint32_t seed = 4242u;
     out.in_conv = make_synth_conv1d(cfg.latent_dim, decoder_dim, 7, 1, fill_scale, seed += 101u);
 
@@ -163,10 +210,51 @@ bool qwen3_tts_upsample_decode(const float* latents, size_t n_frames,
         err = "qwen3_tts_upsample_decode: block count does not match upsample_rates";
         return false;
     }
-    if (weights.in_conv.in_ch != cfg.latent_dim || weights.in_conv.out_ch <= 0 ||
-        weights.in_conv.kernel <= 0) {
+    if (!qwen3_config_valid(cfg) ||
+        n_frames > static_cast<size_t>(INT_MAX) /
+                       static_cast<size_t>(std::max(1, cfg.total_upsample_factor()))) {
+        err = "qwen3_tts_upsample_decode: invalid config or frame count";
+        return false;
+    }
+    // Validate every weight vector against the channel walk before the
+    // first conv reads any of them.
+    if (weights.in_conv.out_ch <= 0 || weights.in_conv.out_ch > 16384 ||
+        !conv_weights_valid(weights.in_conv, cfg.latent_dim, weights.in_conv.out_ch, false)) {
         err = "qwen3_tts_upsample_decode: invalid in_conv weights";
         return false;
+    }
+    {
+        int ch = weights.in_conv.out_ch;
+        for (size_t b = 0; b < weights.blocks.size(); ++b) {
+            const DecoderBlockWeights& blk = weights.blocks[b];
+            const int stride = cfg.upsample_rates[b];
+            const int next_ch = blk.up_conv.out_ch;
+            if (static_cast<int>(blk.snake_alpha.size()) != ch || next_ch <= 0 ||
+                next_ch > 16384 || blk.up_conv.kernel < stride ||
+                (blk.up_conv.kernel - stride) % 2 != 0 ||
+                !conv_weights_valid(blk.up_conv, ch, next_ch, true)) {
+                err = "qwen3_tts_upsample_decode: invalid decoder block weights";
+                return false;
+            }
+            for (size_t r = 0; r < blk.res_units.size(); ++r) {
+                const ResidualUnitWeights& ru = blk.res_units[r];
+                const int dil = r < cfg.dilations.size() ? cfg.dilations[r] : 1;
+                if (dil <= 0 || dil > 1024 ||
+                    static_cast<int>(ru.snake1_alpha.size()) != next_ch ||
+                    static_cast<int>(ru.snake2_alpha.size()) != next_ch ||
+                    !conv_weights_valid(ru.conv1, next_ch, next_ch, false) ||
+                    !conv_weights_valid(ru.conv2, next_ch, next_ch, false)) {
+                    err = "qwen3_tts_upsample_decode: invalid residual unit weights";
+                    return false;
+                }
+            }
+            ch = next_ch;
+        }
+        if (static_cast<int>(weights.out_snake_alpha.size()) != ch ||
+            !conv_weights_valid(weights.out_conv, ch, 1, false)) {
+            err = "qwen3_tts_upsample_decode: invalid output layer weights";
+            return false;
+        }
     }
 
     int cur_ch = weights.in_conv.out_ch;
@@ -197,11 +285,13 @@ bool qwen3_tts_upsample_decode(const float* latents, size_t n_frames,
         const int next_ch = blk.up_conv.out_ch;
         const int kernel = blk.up_conv.kernel;
         const int padding = (kernel - stride) / 2;
-        const int next_len = (cur_len - 1) * stride - 2 * padding + kernel;
-        if (next_ch <= 0 || next_len <= 0) {
+        const int64_t next_len64 =
+            static_cast<int64_t>(cur_len - 1) * stride - 2 * padding + kernel;
+        if (next_ch <= 0 || next_len64 <= 0 || next_len64 > INT_MAX) {
             err = "qwen3_tts_upsample_decode: invalid conv_transpose1d output shape";
             return false;
         }
+        const int next_len = static_cast<int>(next_len64);
 
         cur.resize(static_cast<size_t>(next_ch) * static_cast<size_t>(next_len));
         snac_ops::conv_transpose1d(tmp.data(), cur_ch, cur_len, blk.up_conv.weight.data(),

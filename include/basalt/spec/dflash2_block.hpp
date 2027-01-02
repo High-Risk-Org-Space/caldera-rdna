@@ -27,11 +27,14 @@
 #include "basalt/kernels/gqa_attn.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/window_segs.hpp"
+#include "basalt/spec/dflash2_validate.hpp"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 namespace basalt::spec::dflash2 {
 
@@ -89,11 +92,40 @@ struct Seg {
     const int32_t* pos_dev = nullptr;   ///< a captured pass's position on the device (pos at capture), else null
 };
 
+namespace detail {
+inline ShapeView shape_view(const Shape& sh) {
+    return {sh.H, sh.n_head, sh.n_kv, sh.head_dim, sh.conv_group, sh.ld_dyn, sh.window};
+}
+[[noreturn]] inline void invalid(const char* fn, const char* why) {
+    std::fprintf(stderr, "dflash2::%s: invalid arguments: %s\n", fn, why);
+    std::abort();
+}
+}  // namespace detail
+
 /// The drafter's layers over a pass of S blocks (`segs`, rows r0[k] .. r0[k + 1] - 1 of block k, R rows in all) in
 /// b.x, the input embeddings on entry, the last layer's residual on return. `cells`: the attention scratch's cells.
 template <class Ops, class X>
 void block_layers(Ops& ops, int n_layers, const Shape& sh, const Scratch<X>& b, const Seg* segs, int S, const int* r0, int R,
                   int64_t cells, cudaStream_t s) {
+    // F-SPEC-3: S, the shape products and the segment rows are validated
+    // before gs[kWindowSegsMax] / wsegs.row0 are indexed by them.
+    {
+        SegView views[kernels::kWindowSegsMax];
+        const int shown = segs && S > 0 ? std::min(S, kernels::kWindowSegsMax) : 0;
+        for (int k = 0; k < shown; ++k)
+            views[k] = {segs[k].B, segs[k].pos, segs[k].cap, segs[k].min_pos,
+                        segs[k].dk != nullptr, segs[k].dv != nullptr};
+        if (const char* why = validate_block_layers(n_layers, detail::shape_view(sh), S,
+                                                    segs ? views : nullptr, r0, R, cells))
+            detail::invalid("block_layers", why);
+        if (!b.x || !b.xn || !b.bq || !b.bk || !b.bv || !b.bqo || !b.battn || !b.bao ||
+            !b.tmp || !b.h || !b.bpos || (sh.conv_group > 0 && (!b.dyn || !b.bh)))
+            detail::invalid("block_layers", "null scratch buffer");
+        for (int k = 0; k < S; ++k)
+            for (int l = 0; l < n_layers; ++l)
+                if (!segs[k].dk[l] || !segs[k].dv[l])
+                    detail::invalid("block_layers", "null per-layer cache");
+    }
     const int H = sh.H, AQ = sh.n_head * sh.head_dim;
     const bool has_conv = sh.conv_group > 0;
     const int groups = sh.groups();
@@ -167,6 +199,12 @@ template <class Ops>
 void context_layers(Ops& ops, int n_layers, const Shape& sh, const void* ctx_act, float* bk, float* bv, const int32_t* bpos,
                     int n, uint16_t* const* dk, uint16_t* const* dv, int64_t pos, int64_t cap, cudaStream_t s,
                     const int32_t* pos_dev = nullptr) {
+    if (const char* why = validate_context_layers(n_layers, detail::shape_view(sh), n,
+                                                  dk != nullptr, dv != nullptr, pos, cap))
+        detail::invalid("context_layers", why);
+    if (!ctx_act || !bk || !bv || !bpos) detail::invalid("context_layers", "null buffer");
+    for (int l = 0; l < n_layers; ++l)
+        if (!dk[l] || !dv[l]) detail::invalid("context_layers", "null per-layer cache");
     for (int l = 0; l < n_layers; ++l) {
         ops.kv(l, ctx_act, bk, bv, n);
         kernels::attn_qk_prepare(nullptr, bk, bv, nullptr, ops.layer(l).k_norm, sh.eps, sh.rope, bpos, n, 0, sh.n_kv, nullptr,
@@ -181,6 +219,10 @@ inline void draft_path(const float* hl, int nv, int B, const int32_t* tok, int t
                        const float* sel, const uint16_t* pred, const uint16_t* succ, int rank, const int32_t* anchor,
                        int32_t* ids, float* conf, const kernels::CandidateDraw& draw, cudaStream_t s,
                        const float* u_scale = nullptr, const float* c_scale = nullptr) {
+    if (const char* why = validate_draft_path(
+            nv, B, top_k, rank,
+            hl && lp && lp_scratch && sel && pred && succ && anchor && ids && conf))
+        detail::invalid("draft_path", why);
     kernels::row_logprobs(hl, B - 1, nv, tok, top_k, lp, lp_scratch, s);
     kernels::candidate_path(lp, kernels::kLogprobStride, top_k, sel, pred, succ, rank, anchor, B - 1, ids, conf, draw, s,
                             u_scale, c_scale);

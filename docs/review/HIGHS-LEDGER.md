@@ -25,6 +25,7 @@ the enumerated count, not the table sum.
 | Open after theme 4 | 27 listed (26 distinct) |
 | Open after theme 5 | 23 listed (22 distinct, all theme 6) |
 | Open after phase 5 group 1 (engine-core) | 17 listed (16 distinct, all theme 6) |
+| Open after phase 5 group 2 (audio/spec) | 12 listed (11 distinct, all theme 6) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
@@ -109,8 +110,9 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 Dispositions re-confirmed current at theme 5 close (2026-12-31): none of the
 theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
 with theme 1, noted in its row). Phase 5 takes theme 6 item by item in
-groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; 16
-distinct remain (audio/spec 5, kernels 3, models 4, tools 3, tests 1).
+groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; group 2
+(audio/spec F-AUDIO-3/F-AUDIO-4/F-AUDIO-1/F-SPEC-1/F-SPEC-3) closed
+2027-01-02; 11 distinct remain (kernels 3, models 4, tools 3, tests 1).
 
 | ID | Finding | Recommended disposition |
 |---|---|---|
@@ -120,11 +122,11 @@ distinct remain (audio/spec 5, kernels 3, models 4, tools 3, tests 1).
 | engine-core 25 | open_app searches PATH/prefer_dir, accepts traversal in file name | closed (phase 5 group 1): bare file name only (no separator/drive colon/traversal), prefer_dir absolute with no `..` component; Windows PATH entries already absolute-only, current directory never searched |
 | engine-core 27 | Page lock/unlock affects shared pages and process-global quota | closed (phase 5 group 1): per-page interval refcounts inside lock/unlock_resident; OS lock and Windows working-set quota taken only for newly held pages, released only at refcount zero |
 | engine-core 32 | HeadDraws negative vocab/row/count can become huge sizes | closed (phase 5 group 1): vocab/row/row-map/count/top/pointer validation at every entry before sizing or copying |
-| engine-misc F-AUDIO-3 | SNAC GGUF conv tensor shape not validated against in/out/groups | Shape check at load, malformed-GGUF falsifier |
-| engine-misc F-AUDIO-4 | Qwen3-TTS upsample decode: no weight-size validation; >16 codebooks zero-filled | Size validation at entry; reject num_codebooks > 16 |
-| engine-misc F-AUDIO-1 | encode_wav_f32 heap OOB write past ~1G samples | Reject count past the RIFF size limit before allocating |
-| engine-misc F-SPEC-1 | Controller::observe / mtp_accept OOB on k or position > K_MAX | Clamp/reject at the public API |
-| engine-misc F-SPEC-3 | dflash2 block_layers segment count unchecked vs fixed stack arrays | Reject S > kWindowSegsMax at entry |
+| engine-misc F-AUDIO-3 | SNAC GGUF conv tensor shape not validated against in/out/groups | closed (phase 5 group 2): exact ne vs in/out/groups and up-kernel vs rate at load; rates/dilations/decoder_dim range-checked in one config validator |
+| engine-misc F-AUDIO-4 | Qwen3-TTS upsample decode: no weight-size validation; >16 codebooks zero-filled | closed (phase 5 group 2): every weight/bias/alpha size validated against the channel walk before the first conv; num_codebooks > 16 and negative dims rejected |
+| engine-misc F-AUDIO-1 | encode_wav_f32 heap OOB write past ~1G samples | closed (phase 5 group 2): f32 and pcm16 encoders return empty past the 32-bit RIFF limit, before allocating or reading samples |
+| engine-misc F-SPEC-1 | Controller::observe / mtp_accept OOB on k or position > K_MAX | closed (phase 5 group 2): observe clamps k to K_MAX; mtp_accept outside [0,K_MAX) reads 0 |
+| engine-misc F-SPEC-3 | dflash2 block_layers segment count unchecked vs fixed stack arrays | closed (phase 5 group 2): pure validator (S, shape products, row partition, caches) checked at block_layers/context_layers/draft_path entry, aborting loudly on a reason |
 | kernels-a F1 | FP8 cp.async kernel prefetches stages beyond K | Bound prefetch by tiles present, or reject K < S*BK in the launcher |
 | kernels-a F3 | Split-K FP8 path does not validate the partials buffer | Closed with theme 1 (same launcher site): split-K plan with null partials aborts |
 | kernels-a F4 | Expert-layout text parser: header can shrink n_expert after per-expert validation | Reject headers after data lines; range-checked parsing |

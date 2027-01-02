@@ -38,9 +38,13 @@ struct SnacConfig {
     bool causal = false;
 
     int samples_per_frame() const {
-        int upsample = 4;  // 4 fine tokens per frame
-        for (int r : rates) upsample *= r;
-        return upsample;
+        int64_t upsample = 4;  // 4 fine tokens per frame
+        for (int r : rates) {
+            if (r <= 0) return 0;
+            upsample *= r;
+            if (upsample > INT32_MAX) return INT32_MAX;
+        }
+        return static_cast<int>(upsample);
     }
 };
 

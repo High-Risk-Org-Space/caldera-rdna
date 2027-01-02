@@ -2,11 +2,11 @@
 
 Computed from `functions.jsonl` by `tools/codegraph/codegraph.py`. Every
 count below is derived from the graph, not hand-typed. Coverage:
-25535 function definitions in 2081 source
-files; 37370 call edges resolved to a single definition,
-52277 ambiguous, 56938 external or
+25546 function definitions in 2082 source
+files; 37396 call edges resolved to a single definition,
+52294 ambiguous, 56960 external or
 unresolved. 1829 functions are GPU kernels (`__global__` or launch
-sites); 8074 are test functions.
+sites); 8076 are test functions.
 
 Parser honesty: Python functions come from `ast` and are exact. C/C++/CUDA
 functions come from a brace-tracking definition scanner — accurate for
@@ -56,13 +56,13 @@ can appear twice.
 | `tests/vision` | 136 | 12 | 0 | 319 | 136 |
 | `serve/api` | 124 | 12 | 30 | 343 | 0 |
 | `serve/util` | 111 | 11 | 55 | 237 | 0 |
+| `engine/spec` | 89 | 10 | 76 | 66 | 0 |
 | `tests/platform` | 88 | 13 | 1 | 310 | 88 |
 | `engine/diffusion` | 87 | 8 | 87 | 157 | 0 |
-| `engine/spec` | 83 | 9 | 68 | 63 | 0 |
 | `tests/cuda` | 69 | 6 | 0 | 263 | 69 |
 | `engine/artifact` | 68 | 5 | 60 | 48 | 0 |
+| `engine/audio` | 68 | 8 | 61 | 152 | 0 |
 | `engine/models/qwen35` | 66 | 2 | 60 | 48 | 0 |
-| `engine/audio` | 65 | 8 | 52 | 141 | 0 |
 | `tests/model` | 64 | 10 | 5 | 68 | 64 |
 | `tools/quality_suite` | 58 | 6 | 29 | 244 | 25 |
 | `engine/models/qwen3_moe` | 48 | 2 | 39 | 22 | 0 |
@@ -71,8 +71,8 @@ can appear twice.
 | `engine/ngram` | 36 | 1 | 22 | 58 | 0 |
 | `scripts` | 34 | 6 | 9 | 67 | 10 |
 | `tests/diffusion` | 30 | 3 | 0 | 72 | 30 |
+| `tests/audio` | 29 | 4 | 0 | 86 | 29 |
 | `tools/migrations` | 28 | 4 | 23 | 113 | 20 |
-| `tests/audio` | 27 | 4 | 0 | 78 | 27 |
 | `tests/ngram` | 27 | 3 | 0 | 143 | 27 |
 | `tools/codegraph` | 22 | 1 | 3 | 75 | 0 |
 | `tests/spec` | 14 | 4 | 0 | 29 | 14 |
@@ -200,7 +200,7 @@ the engine layout.
 
 ## Risky-function surface (cross-reference SECURITY-REVIEW.md)
 
-Tag counts across all functions: auth=75, entry-point=495, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8074, vendored=32.
+Tag counts across all functions: auth=75, entry-point=495, filesystem=1071, gpu-kernel=1829, network=386, parser=890, subprocess=189, test=8076, vendored=32.
 Non-test functions per risk tag, with examples:
 
 | Tag | Functions | Examples |
@@ -219,7 +219,7 @@ packs.
 
 ## Dead / unreferenced candidates
 
-6763 non-test, non-entry, non-kernel functions have zero resolved
+6764 non-test, non-entry, non-kernel functions have zero resolved
 callers. This is a candidate list, not proof of dead code: virtual
 overrides, exported/header-inline APIs, macro or template instantiation,
 function-pointer tables, and cross-language entry points all show up here.
@@ -269,7 +269,7 @@ that duplication in this graph.
 
 ## Error-handling shape
 
-External/unresolved edges (56938) are dominated by
+External/unresolved edges (56960) are dominated by
 standard-library, CUDA/HIP runtime, and macro calls — the engine checks
 runtime return codes inline rather than throwing across kernel boundaries,
 while the Python serve layer raises/returns HTTP errors at the handler

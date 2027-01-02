@@ -6,7 +6,8 @@
 namespace basalt::spec {
 
 double CostModel::step_ms(int k, bool mtp) const {
-    const int n = std::clamp(k + 1, 1, K_MAX + 1);
+    k = std::clamp(k, 0, K_MAX);
+    const int n = k + 1;
     const double dense = dense_ms * dense_ratio[n - 1];
     // CPU misses: distinct experts grow as U(n); each extra token routed to a missed expert adds a fraction of a
     // read. Tokens per distinct expert = n / U(n)-ratio (U in units of one token's 10 experts).
@@ -56,9 +57,12 @@ Choice Controller::choose(int lookup_available, int lookup_match, bool mtp_ready
 
 void Controller::observe(const Choice& c, int accepted, int lookup_match) {
     if (c.source == Source::None || c.k <= 0) return;
-    accepted = std::clamp(accepted, 0, c.k);
+    // choose() caps k at K_MAX, but observe() is public: a hand-built Choice
+    // with k > K_MAX must not index past mtp_p_[K_MAX].
+    const int k = std::min(c.k, K_MAX);
+    accepted = std::clamp(accepted, 0, k);
     // Positions 0..accepted-1 were accepted given their prefix; position `accepted` (if drafted) was rejected.
-    const int seen = std::min(c.k, accepted + 1);
+    const int seen = std::min(k, accepted + 1);
     for (int i = 0; i < seen; ++i) {
         const double hit = i < accepted ? 1.0 : 0.0;
         if (c.source == Source::Mtp) mtp_p_[i] += ema_ * (hit - mtp_p_[i]);
@@ -66,8 +70,8 @@ void Controller::observe(const Choice& c, int accepted, int lookup_match) {
     }
     // Everything drafted was accepted: the positions beyond the window were never tested, so without this they
     // keep their prior forever and the window can never grow. Pull them toward the deepest observed rate.
-    if (c.source == Source::Mtp && accepted == c.k && c.k < K_MAX)
-        for (int i = c.k; i < K_MAX; ++i) mtp_p_[i] += ema_ * (mtp_p_[c.k - 1] - mtp_p_[i]);
+    if (c.source == Source::Mtp && accepted == k && k < K_MAX)
+        for (int i = k; i < K_MAX; ++i) mtp_p_[i] += ema_ * (mtp_p_[k - 1] - mtp_p_[i]);
 }
 
 }  // namespace basalt::spec
