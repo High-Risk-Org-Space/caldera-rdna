@@ -378,9 +378,13 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
                                             bool allow_extend, bool record_stats, int max_extend_kept) {
     if (n_in < 0) n_in = 0;
     if (max_k < 0) max_k = 0;
-    if (n_in > max_k) n_in = max_k;   // the buffer holds max_k: extra drafts are dropped, never written past it
-    DraftRefinement res{n_in, n_in, false, false};
-    if (!on_ || drafts == nullptr || (n_in == 0 && max_k == 0)) return res;
+    int dropped = 0;
+    if (n_in > max_k) { dropped = n_in - max_k; n_in = max_k; }   // the buffer holds max_k: extra drafts are dropped
+    DraftRefinement res{n_in, n_in, dropped > 0, false};
+    if (!on_ || drafts == nullptr || (n_in == 0 && max_k == 0)) {
+        if (record_stats && dropped > 0) drafts_pruned_ += dropped;
+        return res;
+    }
     auto check_ban_only = [&]() -> int {
         bool after = state_.after_header;
         int kept = 0;
@@ -398,8 +402,8 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
         if (!ban_think_ || n_in == 0) return res;
         const int kept = check_ban_only();
         res.n = res.kept = kept;
-        res.pruned = kept < n_in;
-        if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (n_in - kept);
+        res.pruned = dropped > 0 || kept < n_in;
+        if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (dropped + n_in - kept);
         return res;
     }
     // 2. Inside a thinking block: unless a draft closes the block (or opens a new block / ends the reply), every
@@ -428,8 +432,8 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
             if (!ban_think_) return res;
             const int kept = check_ban_only();
             res.n = res.kept = kept;
-            res.pruned = kept < n_in;
-            if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (n_in - kept);
+            res.pruned = dropped > 0 || kept < n_in;
+            if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (dropped + n_in - kept);
             return res;
         }
     }
@@ -438,8 +442,8 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
     int kept = 0;
     while (kept < n_in && feed_state(cur, drafts[kept])) ++kept;
     res.kept = kept;
-    res.pruned = kept < n_in;
-    if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (n_in - kept);
+    res.pruned = dropped > 0 || kept < n_in;
+    if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (dropped + n_in - kept);
     int added = 0;
     const bool can_extend = allow_extend && (max_extend_kept < 0 || kept <= max_extend_kept);
     if (allow_append && kept < max_k && (kept == 0 || can_extend)) {
