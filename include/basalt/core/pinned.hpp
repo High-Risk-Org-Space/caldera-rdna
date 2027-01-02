@@ -10,6 +10,8 @@
 //     engine adapts to the machine it is on" is only true if the engine says what it got.
 #pragma once
 
+#include "basalt/platform/memory.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -37,11 +39,11 @@ struct PinnedArena {
     /// slices of different sizes (one per layer of a native pack), given as their start offsets followed by the end of
     /// the last one.  `slice_starts` holds the registered ones.
     /// `shared_file`: use a file-backed MAP_SHARED mapping instead of anonymous memory.
-    /// `shared_hash` identifies the model that is allowed to populate that backing.  The file carries a small
-    /// header and is refused when its stored hash does not match.  Empty `shared_file` preserves the existing
-    /// allocation path.  Population/coordination and backing-file lifetime remain the caller's job.
+    /// `shared_id` identifies the model that is allowed to populate that backing: the SHA-256 of every byte that
+    /// defines the pack.  The file carries a small header and is refused when its stored identity does not match.
+    /// Empty `shared_file` preserves the existing allocation path.
     PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
-                const std::string& shared_file = {}, uint64_t shared_hash = 0);
+                const std::string& shared_file = {}, const platform::SharedArenaId& shared_id = {});
     std::vector<uint64_t> slice_starts;
     void* mapping_base = nullptr;     ///< actual mapping start; differs from base when a shared-file header exists
     uint64_t mapping_bytes = 0;       ///< bytes to release from mapping_base

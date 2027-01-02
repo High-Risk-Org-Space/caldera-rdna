@@ -21,6 +21,7 @@
 #include "basalt/core/ram_load.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/platform/mapped_file.hpp"
+#include "basalt/platform/memory.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -113,7 +114,7 @@ bool home_region_used(const HomeRegion& r, const std::vector<uint64_t>& offsets)
 
 
 
-/// The files the experts come from: the blobs, and (for the shared arena's fingerprint) the index and layout they
+/// The files the experts come from: the blobs, and (for the shared arena's identity) the index and layout they
 /// were converted with.
 struct ExpertFiles {
     FileRange experts, index, layout;
@@ -125,6 +126,14 @@ struct ExpertFiles {
         return f;
     }
 };
+
+/// The shared arena's identity for these files: SHA-256 over the geometry,
+/// the index and layout in full, and every byte of the experts range.
+/// Sampled hashing let two packs that differ only outside the samples share
+/// (and overwrite) one arena; the full digest does not. False with `err`
+/// when a range cannot be read in full.
+bool shared_arena_identity(const ExpertFiles& files, const basalt::kernels::cpu::ExpertLayout& lay,
+                           platform::SharedArenaId& out, std::string& err);
 
 /// Where one routed expert's bytes come from.
 ///

@@ -1,4 +1,4 @@
-# Remaining-Highs ledger — phase 4
+# Remaining-Highs ledger — phase 5
 
 Every High finding from the batch files (`docs/review/batch*/`), enumerated
 2026-12-31 against `dev` 7772b17, with its disposition. Later theme workers
@@ -24,6 +24,7 @@ the enumerated count, not the table sum.
 | Open after theme 3 | 31 |
 | Open after theme 4 | 27 listed (26 distinct) |
 | Open after theme 5 | 23 listed (22 distinct, all theme 6) |
+| Open after phase 5 group 1 (engine-core) | 17 listed (16 distinct, all theme 6) |
 | Theme 1 — silent no-op / truncate fallbacks | 13 (closed) |
 | Theme 2 — wave32 / HIP arch divergence | 6 (closed) |
 | Theme 3 — async lifetime | 10 (closed) |
@@ -107,17 +108,18 @@ kernels-b F06, models-b ernie55 ring-copy); qwen4exp HIP trio
 
 Dispositions re-confirmed current at theme 5 close (2026-12-31): none of the
 theme 1-5 sweeps closed or changed these sites except kernels-a F3 (closed
-with theme 1, noted in its row). Phase 4 ends here; theme 6 is the remaining
-work, taken item by item against these dispositions.
+with theme 1, noted in its row). Phase 5 takes theme 6 item by item in
+groups: group 1 (engine-core 10/20/22/25/27/32) closed 2027-01-02; 16
+distinct remain (audio/spec 5, kernels 3, models 4, tools 3, tests 1).
 
 | ID | Finding | Recommended disposition |
 |---|---|---|
-| engine-core 10 | Shared expert arena identity uses sampled non-cryptographic hash | Decide threat model; if packs are untrusted, hash full ranges or verify on attach |
-| engine-core 20 | Weight index sizing and loading validate differently | Unify on one validation path (the pack-bounds helper pattern) |
-| engine-core 22 | Linux shared arena has no lock or ownership check | Add flock + owner record, or document single-process contract and enforce |
-| engine-core 25 | open_app searches PATH/prefer_dir, accepts traversal in file name | Containment check like the converter path guard |
-| engine-core 27 | Page lock/unlock affects shared pages and process-global quota | Track locked ranges per owner; unlock only own pages |
-| engine-core 32 | HeadDraws negative vocab/row/count can become huge sizes | Entry validation with named errors |
+| engine-core 10 | Shared expert arena identity uses sampled non-cryptographic hash | closed (phase 5 group 1): SHA-256 over geometry + index/layout/experts in full, 32-byte identity in header v2 |
+| engine-core 20 | Weight index sizing and loading validate differently | closed (phase 5 group 1): one strict parser for pool_bytes/pool_bytes_by_layer/index_code_bits/load; duplicates, overlapping destinations, kind/align/flag ranges, header count, negative unsigned tokens refused |
+| engine-core 22 | Linux shared arena has no lock or ownership check | closed (phase 5 group 1): O_NOFOLLOW, regular-file/owner/owner-only-mode checks, flock across create+header validation, owner uid + creator pid in header, fsync file+dir |
+| engine-core 25 | open_app searches PATH/prefer_dir, accepts traversal in file name | closed (phase 5 group 1): bare file name only (no separator/drive colon/traversal), prefer_dir absolute with no `..` component; Windows PATH entries already absolute-only, current directory never searched |
+| engine-core 27 | Page lock/unlock affects shared pages and process-global quota | closed (phase 5 group 1): per-page interval refcounts inside lock/unlock_resident; OS lock and Windows working-set quota taken only for newly held pages, released only at refcount zero |
+| engine-core 32 | HeadDraws negative vocab/row/count can become huge sizes | closed (phase 5 group 1): vocab/row/row-map/count/top/pointer validation at every entry before sizing or copying |
 | engine-misc F-AUDIO-3 | SNAC GGUF conv tensor shape not validated against in/out/groups | Shape check at load, malformed-GGUF falsifier |
 | engine-misc F-AUDIO-4 | Qwen3-TTS upsample decode: no weight-size validation; >16 codebooks zero-filled | Size validation at entry; reject num_codebooks > 16 |
 | engine-misc F-AUDIO-1 | encode_wav_f32 heap OOB write past ~1G samples | Reject count past the RIFF size limit before allocating |

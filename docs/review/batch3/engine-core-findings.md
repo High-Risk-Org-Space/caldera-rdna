@@ -267,6 +267,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 ## 10. [High] Shared expert arena identity uses sampled non-cryptographic hash
 
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
+
 - Severity: High
 - Category: integrity
 - Location: `src/core/expert_source.cpp:1712`-1750
@@ -628,6 +630,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 ## 20. [High] Weight index sizing and loading validate differently
 
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
+
 - Severity: High
 - Category: weights
 - Location: `src/core/weights.cpp:1`-220
@@ -719,6 +723,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 - Unverified: Unverified: exact test — concurrent submit_batch/wait/close stress under TSan with O_DIRECT file.
 
 ## 22. [High] Linux shared arena has no lock or ownership check
+
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
 
 - Severity: High
 - Category: platform/memory
@@ -857,6 +863,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 
 ## 25. [High] open_app searches PATH/prefer_dir and accepts traversal in file name
 
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
+
 - Severity: High
 - Category: dynamic loading
 - Location: `src/platform/dynlib.cpp:47`-110
@@ -948,6 +956,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 - Unverified: Unverified: exact test — Windows concurrent open/close/read stress with fd reuse.
 
 ## 27. [High] Page lock/unlock affects shared pages and process-global quota
+
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
 
 - Severity: High
 - Category: memory locking
@@ -1173,6 +1183,8 @@ Findings by severity: Critical 9, High 23, Medium 26, Low 5 (total 63).
 - Fix: Guard initialized state in copy/wait; fail fast.
 
 ## 32. [High] HeadDraws negative vocab/row/count can become huge sizes
+
+- Status: closed (phase 5 group 1, 2027-01-02; see docs/review/HIGHS-LEDGER.md and FINDINGS.md 6c).
 
 - Severity: High
 - Category: bounds

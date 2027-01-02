@@ -371,3 +371,26 @@ and leave the running cache untouched); serve a MoE model through prefill
 (moe_sort) and decode (moe group) and compare against the pre-theme-5 build
 on the same prompts (legitimate router ids are unchanged, so outputs must
 match exactly).
+
+## Phase 5 group 1 (engine-core theme-6): runtime-unproven parts
+
+The 6 engine-core Highs (10/20/22/25/27/32, docs/review/HIGHS-LEDGER.md)
+are cpu/compile-proven: `engine_core_highs_test` and `pinned_shared_test`
+execute in HIP CI, but CI has no AMD GPU and no Windows runner, so the
+Windows halves of open_app containment (25) and page-lock quota accounting
+(27), a live two-engine shared arena (10/22), and HeadDraws draws (32) have
+not run on hardware. On the RX 9060 XT, after the configure/build above:
+
+```bash
+ctest --test-dir build-hip --output-on-failure -R '^(engine_core_highs_test|pinned_shared_test|platform_memory_test|platform_system_test|platform_region_test)$'
+ctest --test-dir build-hip --output-on-failure -L gpu
+```
+
+Then, with real packs: start two engines on the same pack with
+`--shared-expert-arena` (both must load and answer identically to a
+non-shared run); point a second pack with the same geometry at the same
+arena file (must refuse naming the model identity); serve a request with a
+logit bias, a grammar-masked redraw and logprobs (outputs must match the
+pre-group-1 build on the same prompts). On Windows: load FFmpeg from PATH
+and from beside the executable, and lock/unlock overlapping arenas while
+watching the working-set minimum return to its original value.

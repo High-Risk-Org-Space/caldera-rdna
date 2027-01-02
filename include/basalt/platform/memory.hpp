@@ -5,6 +5,7 @@
 // minimum plus VirtualLock on Windows.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -32,9 +33,14 @@ using LockProgress = std::function<void(uint64_t done)>;
 
 /// Lock [p, p + bytes) into physical memory. Partial success is reported, not hidden. With `progress` the region is
 /// locked in chunks (a prefix stays locked when a later chunk is refused) and `progress` hears each one finish.
+/// Locked pages are reference-counted per page inside the platform layer: overlapping or unaligned ranges that
+/// share a page each hold their own reference, and the OS lock (and, on Windows, the working-set quota) is taken
+/// only for pages no other live range holds.
 LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress = nullptr);
 
-/// Undo lock_resident for the same region (best effort).
+/// Undo one lock_resident of the same region (best effort). Only pages this process locked through lock_resident
+/// and whose reference count reaches zero are unlocked: an unlock of a range that was never locked, or a second
+/// unlock of the same range, cannot release pages a neighbouring allocation still holds.
 void unlock_resident(void* p, uint64_t bytes);
 
 /// Host memory whose address is a multiple of `alignment`, which has to be a power of two: a range registered with
@@ -136,16 +142,23 @@ bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint6
 /// What backs a host region from `alloc_region`.
 enum class RegionBacking { LargePages, NormalPages };
 
+/// The identity of the pack a shared arena file belongs to: the SHA-256 of
+/// every byte that defines its contents. All-zero means "no identity" and is
+/// refused for a shared file.
+using SharedArenaId = std::array<uint8_t, 32>;
+
 /// A host region of `bytes` for a large arena, with the best page size the OS gives it: 2 MiB huge pages (hugetlb on
 /// Linux, large pages on Windows) first, then ordinary pages the OS is asked to back with huge ones where it can.
 /// `got` says which, and `note` says what was done or why the better one was refused, for the startup print. The
 /// bytes are zero-filled and committed (Windows) or demand-faulted (Linux). A non-empty `shared_file` instead maps one
-/// file whose first 4 KiB identify the pack (`shared_hash`, which must not be 0) and whose remaining bytes are the
-/// region - Linux only, meant for tmpfs; elsewhere it fails with a note. `mapping_base` and `mapping_bytes` are what
-/// `free_region` releases: the region itself, or the file mapping that its header precedes; both are 0 when nothing
-/// was allocated. nullptr on failure.
+/// file whose first 4 KiB identify the pack (`shared_id`, which must not be all zero) and whose remaining bytes are
+/// the region - Linux only, meant for tmpfs; elsewhere it fails with a note. The file is opened without following
+/// symlinks, must be a regular file owned by this user with owner-only permissions, and creation/header validation
+/// run under an exclusive file lock so two processes cannot race create/truncate/map; the header records the
+/// owner's uid. `mapping_base` and `mapping_bytes` are what `free_region` releases: the region itself, or the file
+/// mapping that its header precedes; both are 0 when nothing was allocated. nullptr on failure.
 void* alloc_region(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
-                   uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes);
+                   const SharedArenaId& shared_id, void*& mapping_base, uint64_t& mapping_bytes);
 /// Releases what `alloc_region` returned through `mapping_base` and `mapping_bytes`. A null is fine.
 void free_region(void* mapping_base, uint64_t mapping_bytes);
 

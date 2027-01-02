@@ -2867,6 +2867,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(pinned_shared_test PRIVATE core ${_gpu_runtime_target})
   basalt_cpu_test(NAME pinned_shared_test COMMAND pinned_shared_test)
 endif()
+# phase-5 engine-core theme-6 highs (10/20/22/25/27/32): crafted inputs refused, legitimate ones beside them
+add_executable(engine_core_highs_test tests/core/engine_core_highs_test.cpp)
+target_link_libraries(engine_core_highs_test PRIVATE tiers session_core platform ${_gpu_runtime_target})
+basalt_embed_manifest(engine_core_highs_test)
+basalt_cpu_test(NAME engine_core_highs_test COMMAND engine_core_highs_test)
+set_tests_properties(engine_core_highs_test PROPERTIES TIMEOUT 120)
 
 add_executable(loader_test tests/core/loader_test.cpp)
 target_link_libraries(loader_test PRIVATE core ${_gpu_runtime_target})

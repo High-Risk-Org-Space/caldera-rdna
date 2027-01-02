@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <sstream>
 #include <mutex>
 #include <string>
@@ -26,6 +28,7 @@
 #include <fcntl.h>
 #include <malloc.h>   // malloc_trim
 #include <linux/mman.h>   // MAP_HUGE_2MB
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -119,83 +122,279 @@ void release_working_set(uint64_t bytes) {
 }  // namespace
 #endif
 
+namespace {
+// Page ownership for lock_resident/unlock_resident. The OS lock is per page
+// and process-global, so an unaligned range locks whole pages it shares with
+// neighbours, and a bare munlock/VirtualUnlock of one range releases pages
+// another live range still needs (and their quota). Every page locked
+// through lock_resident is therefore reference-counted here, as disjoint
+// intervals (an arena is millions of pages; the interval count stays at the
+// number of distinct overlapping ranges). The OS call is made only for pages
+// entering the set (0 -> 1) and leaving it (1 -> 0); an unlock of pages that
+// are not in the set does nothing.
+struct PageLockRegistry {
+    std::mutex mu;
+    // start -> {end, refs}, disjoint, sorted, adjacent equal-ref intervals merged.
+    std::map<uintptr_t, std::pair<uintptr_t, uint32_t>> held;
+};
+PageLockRegistry& page_locks() {
+    static PageLockRegistry* r = new PageLockRegistry;
+    return *r;
+}
+uintptr_t lock_page_size() {
+    static const uintptr_t ps = [] {
+#if defined(_WIN32)
+        SYSTEM_INFO si{};
+        GetSystemInfo(&si);
+        return si.dwPageSize > 0 ? (uintptr_t) si.dwPageSize : (uintptr_t) 4096;
+#else
+        const long v = sysconf(_SC_PAGESIZE);
+        return v > 0 ? (uintptr_t) v : (uintptr_t) 4096;
+#endif
+    }();
+    return ps;
+}
+// The page range [lo, hi) a byte range touches.
+bool page_range(const void* p, uint64_t bytes, uintptr_t& lo, uintptr_t& hi) {
+    const uintptr_t ps = lock_page_size();
+    const uintptr_t start = (uintptr_t) p;
+    if (bytes > (uint64_t) (UINTPTR_MAX - start)) return false;
+    const uintptr_t end = start + (uintptr_t) bytes;
+    lo = start & ~(ps - 1);
+    hi = end & ~(ps - 1);
+    if (hi < end) {
+        if (hi > UINTPTR_MAX - ps) return false;
+        hi += ps;
+    }
+    return hi > lo;
+}
+// Subranges of [lo, hi) not currently held (caller holds the mutex).
+std::vector<std::pair<uintptr_t, uintptr_t>> unheld_parts(const PageLockRegistry& r, uintptr_t lo, uintptr_t hi) {
+    std::vector<std::pair<uintptr_t, uintptr_t>> out;
+    uintptr_t at = lo;
+    auto it = r.held.upper_bound(lo);
+    if (it != r.held.begin()) {
+        auto prev = std::prev(it);
+        if (prev->second.first > lo) it = prev;
+    }
+    for (; it != r.held.end() && it->first < hi; ++it) {
+        if (it->first > at) out.emplace_back(at, std::min(it->first, hi));
+        at = std::max(at, it->second.first);
+        if (at >= hi) return out;
+    }
+    if (at < hi) out.emplace_back(at, hi);
+    return out;
+}
+// Add one reference to every page in [lo, hi) (caller holds the mutex).
+void page_ref_add(PageLockRegistry& r, uintptr_t lo, uintptr_t hi) {
+    // Split at lo and hi so intervals align with the range, then bump.
+    auto split = [&](uintptr_t at) {
+        auto it = r.held.upper_bound(at);
+        if (it == r.held.begin()) return;
+        auto prev = std::prev(it);
+        if (prev->first < at && at < prev->second.first) {
+            const auto rest = prev->second;
+            prev->second.first = at;
+            r.held[at] = rest;
+        }
+    };
+    split(lo);
+    split(hi);
+    uintptr_t at = lo;
+    for (auto it = r.held.lower_bound(lo); it != r.held.end() && it->first < hi;) {
+        if (it->first > at) {
+            r.held[at] = {it->first, 1};
+            at = it->first;
+            continue;
+        }
+        ++it->second.second;
+        at = it->second.first;
+        ++it;
+    }
+    if (at < hi) r.held[at] = {hi, 1};
+    // Merge adjacent equal-ref intervals around the range.
+    auto it = r.held.lower_bound(lo);
+    if (it != r.held.begin()) it = std::prev(it);
+    while (it != r.held.end()) {
+        auto next = std::next(it);
+        if (next == r.held.end() || next->first > hi) break;
+        if (it->second.first == next->first && it->second.second == next->second.second) {
+            it->second.first = next->second.first;
+            r.held.erase(next);
+        } else {
+            ++it;
+        }
+    }
+}
+// Drop one reference from the held pages in [lo, hi); returns the subranges
+// whose count reached zero (caller holds the mutex). Pages not held are
+// untouched: they were never locked here, or were already released.
+std::vector<std::pair<uintptr_t, uintptr_t>> page_ref_drop(PageLockRegistry& r, uintptr_t lo, uintptr_t hi) {
+    std::vector<std::pair<uintptr_t, uintptr_t>> gone;
+    auto split = [&](uintptr_t at) {
+        auto it = r.held.upper_bound(at);
+        if (it == r.held.begin()) return;
+        auto prev = std::prev(it);
+        if (prev->first < at && at < prev->second.first) {
+            const auto rest = prev->second;
+            prev->second.first = at;
+            r.held[at] = rest;
+        }
+    };
+    split(lo);
+    split(hi);
+    for (auto it = r.held.lower_bound(lo); it != r.held.end() && it->first < hi;) {
+        if (--it->second.second == 0) {
+            gone.emplace_back(it->first, it->second.first);
+            it = r.held.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return gone;
+}
+bool os_lock_pages(uintptr_t lo, uintptr_t hi, int& err_out, bool& raised) {
+#if defined(_WIN32)
+    if (VirtualLock((void*) lo, (SIZE_T) (hi - lo))) return true;
+    err_out = (int) GetLastError();
+    return false;
+#else
+    if (mlock((void*) lo, (size_t) (hi - lo)) == 0) return true;
+    err_out = errno;
+    if (err_out == ENOMEM || err_out == EPERM) {
+        // The soft locked-memory limit is raised to the hard one the first
+        // time it stops a lock, as other servers do; only a hard limit below
+        // the region needs the user.
+        struct rlimit rl {};
+        if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < rl.rlim_max) {
+            rl.rlim_cur = rl.rlim_max;
+            if (setrlimit(RLIMIT_MEMLOCK, &rl) == 0) {
+                raised = true;
+                if (mlock((void*) lo, (size_t) (hi - lo)) == 0) return true;
+            }
+            err_out = errno;
+        }
+    }
+    return false;
+#endif
+}
+void os_unlock_pages(uintptr_t lo, uintptr_t hi) {
+#if defined(_WIN32)
+    VirtualUnlock((void*) lo, (SIZE_T) (hi - lo));
+#else
+    munlock((void*) lo, (size_t) (hi - lo));
+#endif
+}
+}  // namespace
+
 LockResult lock_resident(void* p, uint64_t bytes, const LockProgress& progress) {
     LockResult r;
     if (p == nullptr || bytes == 0) { r.note = "nothing to lock"; return r; }
+    uintptr_t lo = 0, hi = 0;
+    if (!page_range(p, bytes, lo, hi)) { r.note = "the region wraps the address space"; return r; }
+    PageLockRegistry& reg = page_locks();
+    std::unique_lock<std::mutex> lk(reg.mu);
 #if defined(_WIN32)
-    // Locked pages count against the minimum working set: VirtualLock can lock no more pages than it holds.
-    const std::string quota_note = hold_working_set(bytes);
-    // Chunked, because one call over the whole region loses everything past the first page that does not fit.
+    // Locked pages count against the minimum working set: VirtualLock can lock
+    // no more pages than it holds. Only pages no live range already holds take
+    // new room in the minimum.
+    uint64_t new_bytes = 0;
+    for (const auto& part : unheld_parts(reg, lo, hi)) new_bytes += (uint64_t) (part.second - part.first);
+    const std::string quota_note = hold_working_set(new_bytes);
+    uint64_t quota_held = new_bytes;
+#endif
+    // Chunked by whole pages, so a refusal leaves the exact locked prefix and
+    // no page is counted twice at a chunk boundary. One call over the whole
+    // region would lose everything past the first page that does not fit.
+    #if defined(_WIN32)
     const uint64_t chunk = progress ? 256ull << 20 : 1ull << 30;
-    uint8_t* base = (uint8_t*) p;
-    for (uint64_t off = 0; off < bytes; off += chunk) {
-        const uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-        if (!VirtualLock(base + off, (SIZE_T) n)) {
-            r.note = (quota_note.empty() ? "" : quota_note + "; ") + "VirtualLock stopped at " +
-                     std::to_string((unsigned long long) (off >> 20)) + " of " +
-                     std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
-                     std::to_string(GetLastError()) + ")";
-            r.ok = off > 0;   // what it did lock stays locked; the rest of the region is merely pageable
-            release_working_set(bytes - r.locked_bytes);   // the room of what stayed unlocked
-            return r;
-        }
-        r.locked_bytes = off + n;
-        if (progress) progress(r.locked_bytes);
-    }
-    r.ok = true;
-    const std::string locked = std::to_string((unsigned long long) (bytes >> 20)) + " MiB";
-    r.note = quota_note.empty() ? "locked " + locked + " via working-set minimum + VirtualLock"
-                                : quota_note + "; locked " + locked + " with the quota already in place";
-    return r;
 #else
-    // Chunked, so a refusal leaves the exact locked size. The soft locked-memory limit is raised to the hard one the
-    // first time it stops a chunk, as other servers do; only a hard limit below the region needs the user.
     const uint64_t chunk = 256ull << 20;
+    (void) progress;
+#endif
+    const uintptr_t ps = lock_page_size();
+    const uintptr_t chunk_pages = (uintptr_t) std::max<uint64_t>(chunk / ps, 1) * ps;
+    uint64_t locked_new_bytes = 0;   // pages this call newly took (the quota it holds on Windows)
     bool raised = false;
-    for (uint64_t off = 0; off < bytes; off += chunk) {
-        const uint64_t n = bytes - off < chunk ? bytes - off : chunk;
-        int rc = mlock((uint8_t*) p + off, (size_t) n);
-        if (rc != 0 && (errno == ENOMEM || errno == EPERM) && !raised) {
-            raised = true;
-            struct rlimit rl {};
-            if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < rl.rlim_max) {
-                rl.rlim_cur = rl.rlim_max;
-                if (setrlimit(RLIMIT_MEMLOCK, &rl) == 0) rc = mlock((uint8_t*) p + off, (size_t) n);
-            }
+    for (uintptr_t at = lo; at < hi;) {
+        const uintptr_t chunk_hi = hi - at <= chunk_pages ? hi : at + chunk_pages;
+        const auto fresh = unheld_parts(reg, at, chunk_hi);
+        std::vector<std::pair<uintptr_t, uintptr_t>> done;
+        int os_err = 0;
+        bool failed = false;
+        for (const auto& part : fresh) {
+            if (!os_lock_pages(part.first, part.second, os_err, raised)) { failed = true; break; }
+            done.push_back(part);
         }
-        if (rc != 0) {
-            const int err = errno;
-            r.ok = off > 0;   // what it did lock stays locked; the rest of the region is merely pageable
+        if (failed) {
+            // The chunk counts as unlocked: give back the pages this chunk
+            // newly locked, keep the prefix before it.
+            for (const auto& part : done) os_unlock_pages(part.first, part.second);
+            r.ok = r.locked_bytes > 0;
+#if defined(_WIN32)
+            release_working_set(quota_held - locked_new_bytes);
+            r.note = (quota_note.empty() ? "" : quota_note + "; ") + "VirtualLock stopped at " +
+                     std::to_string((unsigned long long) (r.locked_bytes >> 20)) + " of " +
+                     std::to_string((unsigned long long) (bytes >> 20)) + " MiB (error " +
+                     std::to_string(os_err) + ")";
+#else
             std::ostringstream o;
             o << "mlock locked " << (r.locked_bytes >> 20) << " of " << (bytes >> 20) << " MiB: ";
             struct rlimit rl {};
-            auto mib = [](rlim_t v) { return v == RLIM_INFINITY ? std::string("unlimited") : std::to_string((unsigned long long) (v >> 20)) + " MiB"; };
-            if ((err == ENOMEM || err == EPERM) && getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)
-                o << "the locked-memory limit is " << mib(rl.rlim_cur) << " (hard " << mib(rl.rlim_max) << "); set it to at least "
-                  << (bytes >> 20) << " MiB plus the engine's other locks: `ulimit -l unlimited`, systemd LimitMEMLOCK=infinity, or memlock in /etc/security/limits.conf";
+            auto mib = [](rlim_t v) {
+                return v == RLIM_INFINITY ? std::string("unlimited")
+                                          : std::to_string((unsigned long long) (v >> 20)) + " MiB";
+            };
+            if ((os_err == ENOMEM || os_err == EPERM) && getrlimit(RLIMIT_MEMLOCK, &rl) == 0 &&
+                rl.rlim_cur != RLIM_INFINITY)
+                o << "the locked-memory limit is " << mib(rl.rlim_cur) << " (hard " << mib(rl.rlim_max)
+                  << "); set it to at least " << (bytes >> 20)
+                  << " MiB plus the engine's other locks: `ulimit -l unlimited`, systemd "
+                     "LimitMEMLOCK=infinity, or memlock in /etc/security/limits.conf";
             else
-                o << std::strerror(err);
+                o << std::strerror(os_err);
             r.note = o.str();
+#endif
             return r;
         }
-        r.locked_bytes = off + n;
-        if (progress) progress(r.locked_bytes);
+        page_ref_add(reg, at, chunk_hi);
+        for (const auto& part : fresh) locked_new_bytes += (uint64_t) (part.second - part.first);
+        at = chunk_hi;
+        r.locked_bytes = at >= (uintptr_t) p + bytes ? bytes : (uint64_t) (at - (uintptr_t) p);
+        if (progress) {
+            const uint64_t done_bytes = r.locked_bytes;
+            lk.unlock();
+            progress(done_bytes);
+            lk.lock();
+        }
     }
     r.ok = true;
+#if defined(_WIN32)
+    const std::string locked = std::to_string((unsigned long long) (bytes >> 20)) + " MiB";
+    r.note = quota_note.empty() ? "locked " + locked + " via working-set minimum + VirtualLock"
+                                : quota_note + "; locked " + locked + " with the quota already in place";
+#else
     r.note = raised ? "mlock, soft limit raised to the hard limit" : "mlock";
-    return r;
 #endif
+    return r;
 }
 
 void unlock_resident(void* p, uint64_t bytes) {
     if (p == nullptr || bytes == 0) return;
+    uintptr_t lo = 0, hi = 0;
+    if (!page_range(p, bytes, lo, hi)) return;
+    PageLockRegistry& reg = page_locks();
+    std::lock_guard<std::mutex> lk(reg.mu);
+    const auto gone = page_ref_drop(reg, lo, hi);
+    uint64_t gone_bytes = 0;
+    for (const auto& part : gone) {
+        os_unlock_pages(part.first, part.second);
+        gone_bytes += (uint64_t) (part.second - part.first);
+    }
 #if defined(_WIN32)
-    const uint64_t chunk = 1ull << 30;
-    for (uint64_t off = 0; off < bytes; off += chunk)
-        VirtualUnlock((uint8_t*) p + off, (SIZE_T) (bytes - off < chunk ? bytes - off : chunk));
-    release_working_set(bytes);   // the room the lock took in the minimum goes back with it
+    release_working_set(gone_bytes);   // the room the lock took in the minimum goes back with it
 #else
-    munlock(p, bytes);
+    (void) gone_bytes;
 #endif
 }
 
@@ -1383,8 +1582,8 @@ std::optional<uint64_t> available_commit() {
 
 
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
-                              uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes) {
-    (void) shared_hash;
+                              const SharedArenaId& shared_id, void*& mapping_base, uint64_t& mapping_bytes) {
+    (void) shared_id;
     mapping_base = nullptr;
     mapping_bytes = 0;
     if (bytes == 0) {
@@ -1513,15 +1712,20 @@ bool pin_budget(uint64_t& limit, std::string& why, const char* luid, uint32_t no
 
 namespace {
 constexpr uint64_t kSharedArenaHeaderBytes = 4096;
-constexpr char kSharedArenaMagic[16] = "BASALT-ARENA-V1";
+constexpr char kSharedArenaMagic[16] = "BASALT-ARENA-V2";
 
+// Version 2: the full SHA-256 identity of the pack (not a sampled 64-bit
+// hash) and the uid that created the file. A version-1 file is refused as
+// incompatible; it is a cache, so deleting it is the fix.
 struct SharedArenaHeader {
     char magic[16];
     uint32_t version;
     uint32_t header_bytes;
     uint64_t arena_bytes;
-    uint64_t arena_hash;
-    uint64_t reserved[4];
+    uint8_t arena_id[32];
+    uint64_t owner_uid;
+    uint64_t creator_pid;
+    uint64_t reserved[2];
 };
 static_assert(sizeof(SharedArenaHeader) <= kSharedArenaHeaderBytes);
 
@@ -1561,7 +1765,7 @@ bool pread_exact(int fd, void* buf, size_t n, off_t off) {
 }  // namespace
 
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
-                              uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes) {
+                              const SharedArenaId& shared_id, void*& mapping_base, uint64_t& mapping_bytes) {
     mapping_base = nullptr;
     mapping_bytes = 0;
     if (bytes == 0) {
@@ -1569,8 +1773,9 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
         return nullptr;
     }
     if (!shared_file.empty()) {
-        if (shared_hash == 0) {
-            note = "shared arena requires a nonzero model hash";
+        const SharedArenaId zero_id{};
+        if (shared_id == zero_id) {
+            note = "shared arena requires a nonzero model identity";
             return nullptr;
         }
         if (bytes > (uint64_t) INT64_MAX - kSharedArenaHeaderBytes) {
@@ -1578,17 +1783,50 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
             return nullptr;
         }
         const uint64_t file_bytes = kSharedArenaHeaderBytes + bytes;
-        const int fd = open(shared_file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        // No symlink following, owner-only on creation: the arena is writable
+        // shared memory, so who can open the file decides who can corrupt the
+        // experts. A pre-planted symlink or another user's file is refused,
+        // never adopted.
+        const int fd = open(shared_file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) {
-            note = "cannot open shared arena " + shared_file + ": " + std::strerror(errno);
+            note = "cannot open shared arena " + shared_file + ": " + std::strerror(errno) +
+                   (errno == ELOOP ? " (a symlink is refused; name the real file)" : "");
             return nullptr;
         }
-        struct stat st{};
-        if (fstat(fd, &st) != 0) {
+        // Creation and header validation run under an exclusive lock, so two
+        // processes racing first creation cannot truncate or map a half-made
+        // file: the second waits, then validates the finished header. The
+        // lock is released once mapped; sharing the finished arena is the
+        // point of the file, and the identity check is what keeps a different
+        // pack out of it.
+        while (flock(fd, LOCK_EX) != 0) {
+            if (errno == EINTR) continue;
             const int e = errno;
             close(fd);
-            note = "cannot stat shared arena " + shared_file + ": " + std::strerror(e);
+            note = "cannot lock shared arena " + shared_file + ": " + std::strerror(e);
             return nullptr;
+        }
+        auto refuse = [&](const std::string& why) -> void* {
+            flock(fd, LOCK_UN);
+            close(fd);
+            note = why;
+            return nullptr;
+        };
+        struct stat st {};
+        if (fstat(fd, &st) != 0)
+            return refuse("cannot stat shared arena " + shared_file + ": " + std::strerror(errno));
+        if (!S_ISREG(st.st_mode))
+            return refuse("shared arena " + shared_file + " is not a regular file");
+        if (st.st_uid != geteuid())
+            return refuse("shared arena " + shared_file + " is owned by uid " +
+                          std::to_string((unsigned long long) st.st_uid) + ", not this user (uid " +
+                          std::to_string((unsigned long long) geteuid()) + "); refusing to map another user's arena");
+        if ((st.st_mode & 0077) != 0) {
+            char mode[16];
+            std::snprintf(mode, sizeof mode, "%03o", (unsigned) (st.st_mode & 0777));
+            return refuse("shared arena " + shared_file + " has mode " + mode +
+                          "; it must be owner-only (0600), because anyone who can write it can corrupt the "
+                          "experts. chmod 600 it or delete it");
         }
 
         const bool fresh = st.st_size == 0;
@@ -1596,53 +1834,66 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
             while (ftruncate(fd, (off_t) file_bytes) != 0) {
                 if (errno == EINTR) continue;
                 const int e = errno;
-                close(fd);
-                note = "cannot size shared arena " + shared_file + ": " + std::strerror(e);
-                return nullptr;
+                return refuse("cannot size shared arena " + shared_file + ": " + std::strerror(e));
             }
-            SharedArenaHeader hdr{};
+            SharedArenaHeader hdr {};
             std::memcpy(hdr.magic, kSharedArenaMagic, sizeof hdr.magic);
-            hdr.version = 1;
+            hdr.version = 2;
             hdr.header_bytes = (uint32_t) kSharedArenaHeaderBytes;
             hdr.arena_bytes = bytes;
-            hdr.arena_hash = shared_hash;
+            std::memcpy(hdr.arena_id, shared_id.data(), sizeof hdr.arena_id);
+            hdr.owner_uid = (uint64_t) geteuid();
+            hdr.creator_pid = (uint64_t) getpid();
             int we = 0;
             if (!pwrite_all(fd, &hdr, sizeof hdr, 0, we)) {
                 if (ftruncate(fd, 0) != 0) {}
-                close(fd);
-                note = "cannot write shared arena header " + shared_file + ": " + std::strerror(we);
-                return nullptr;
+                return refuse("cannot write shared arena header " + shared_file + ": " + std::strerror(we));
+            }
+            // The header must reach the file before the lock drops, and the
+            // directory entry with it, or a crash leaves a sized file with no
+            // identity for the next process to refuse on.
+            if (fsync(fd) != 0) {
+                const int e = errno;
+                if (ftruncate(fd, 0) != 0) {}
+                return refuse("cannot sync shared arena header " + shared_file + ": " + std::strerror(e));
+            }
+            const size_t slash = shared_file.find_last_of('/');
+            const std::string dir = slash == std::string::npos ? "." : shared_file.substr(0, slash ? slash : 1);
+            const int dfd = open(dir.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+            if (dfd >= 0) {
+                (void) fsync(dfd);
+                close(dfd);
             }
         } else {
-            if (st.st_size < 0 || (uint64_t) st.st_size != file_bytes) {
-                close(fd);
-                note = "shared arena " + shared_file + " is " +
-                       std::to_string((unsigned long long) st.st_size) + " B, expected " +
-                       std::to_string((unsigned long long) file_bytes) + " B including its header";
-                return nullptr;
-            }
-            SharedArenaHeader hdr{};
+            if (st.st_size < 0 || (uint64_t) st.st_size != file_bytes)
+                return refuse("shared arena " + shared_file + " is " +
+                              std::to_string((unsigned long long) st.st_size) + " B, expected " +
+                              std::to_string((unsigned long long) file_bytes) + " B including its header");
+            SharedArenaHeader hdr {};
             if (!pread_exact(fd, &hdr, sizeof hdr, 0) ||
-                std::memcmp(hdr.magic, kSharedArenaMagic, sizeof hdr.magic) != 0 ||
-                hdr.version != 1 || hdr.header_bytes != kSharedArenaHeaderBytes || hdr.arena_bytes != bytes) {
-                close(fd);
-                note = "shared arena " + shared_file + " has an incompatible or missing header";
-                return nullptr;
-            }
-            if (hdr.arena_hash != shared_hash) {
-                close(fd);
-                char b[256];
-                std::snprintf(b, sizeof b,
-                              "shared arena %s was written for model hash %016llx, expected %016llx",
-                              shared_file.c_str(), (unsigned long long) hdr.arena_hash,
-                              (unsigned long long) shared_hash);
-                note = b;
-                return nullptr;
+                std::memcmp(hdr.magic, kSharedArenaMagic, sizeof hdr.magic) != 0 || hdr.version != 2 ||
+                hdr.header_bytes != kSharedArenaHeaderBytes || hdr.arena_bytes != bytes)
+                return refuse("shared arena " + shared_file +
+                              " has an incompatible or missing header (delete it to recreate it)");
+            if (hdr.owner_uid != (uint64_t) geteuid())
+                return refuse("shared arena " + shared_file + " was created by uid " +
+                              std::to_string((unsigned long long) hdr.owner_uid) +
+                              ", not this user; refusing to map another user's arena");
+            if (std::memcmp(hdr.arena_id, shared_id.data(), sizeof hdr.arena_id) != 0) {
+                auto hex8 = [](const uint8_t* b) {
+                    char buf[24];
+                    std::snprintf(buf, sizeof buf, "%02x%02x%02x%02x...", b[0], b[1], b[2], b[3]);
+                    return std::string(buf);
+                };
+                return refuse("shared arena " + shared_file + " was written for model identity " + hex8(hdr.arena_id) +
+                              ", expected " + hex8(shared_id.data()) +
+                              " (the full pack contents differ; use a different arena file)");
             }
         }
 
         void* map = mmap(nullptr, (size_t) file_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         const int e = errno;
+        flock(fd, LOCK_UN);
         close(fd);
         if (map == MAP_FAILED) {
             note = "cannot map shared arena " + shared_file + ": " + std::strerror(e);
@@ -1651,7 +1902,7 @@ static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& n
         mapping_base = map;
         mapping_bytes = file_bytes;
         got = RegionBacking::NormalPages;
-        note = "MAP_SHARED file " + shared_file + " (model hash checked)";
+        note = "MAP_SHARED file " + shared_file + " (owner, permissions and model identity checked)";
         return (uint8_t*) map + kSharedArenaHeaderBytes;
     }
 
@@ -1746,8 +1997,8 @@ bool pin_budget(uint64_t&, std::string&, const char*, uint32_t, bool) { return f
 #endif
 
 void* alloc_region(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,
-                   uint64_t shared_hash, void*& mapping_base, uint64_t& mapping_bytes) {
-    void* p = alloc_region_raw(bytes, got, note, shared_file, shared_hash, mapping_base, mapping_bytes);
+                   const SharedArenaId& shared_id, void*& mapping_base, uint64_t& mapping_bytes) {
+    void* p = alloc_region_raw(bytes, got, note, shared_file, shared_id, mapping_base, mapping_bytes);
     if (p != nullptr && mapping_base == nullptr) {   // not a file mapping: the region is what gets released
         mapping_base = p;
         mapping_bytes = bytes;

@@ -202,6 +202,35 @@ the severity split is used here and the discrepancy is flagged, not hidden.
    CI, the images suite in the serve job. No AMD GPU in CI: the deepseek41
    device copies and the expert kernels are compile/skip-proven only,
    runtime-unproven; 9060 XT commands in docs/testing-amd.md.
+6c. **Theme 6, group 1: engine-core (6).** Status 2027-01-02 (phase 5
+   group 1): engine-core 10/20/22/25/27/32 closed (ledger: 22 distinct open
+   after theme 5, 16 distinct after this group). 10: the shared-arena
+   identity is SHA-256 over the geometry and the index, layout and experts
+   ranges in full (streamed), stored as a 32-byte identity in header v2; a
+   pack differing only outside the old three 64 KiB samples no longer
+   collides. 22: the Linux shared arena opens O_NOFOLLOW, must be a regular
+   file owned by this user with owner-only permissions, and creation plus
+   header validation run under flock (owner uid and creator pid recorded,
+   header and directory fsynced); a version-1 file is refused as
+   incompatible. 20: one strict dense-index parser now serves pool_bytes,
+   pool_bytes_by_layer, index_code_bits and load, refusing malformed rows,
+   duplicate names, overlapping or unaligned destinations, destinations
+   past the declared pool, out-of-range kind/file/flag fields, a header
+   tensor count that disagrees with the rows, and negative unsigned tokens
+   (the old sizing paths skipped malformed rows the loader refused).
+   25: DynLib::open_app takes a bare file name only and an absolute,
+   traversal-free prefer_dir. 27: lock/unlock_resident reference-count
+   locked pages as intervals; the OS lock and the Windows working-set quota
+   are taken only for newly held pages and released only when a page's
+   count reaches zero, so overlapping/unaligned ranges and double unlocks
+   cannot release a neighbour's pages. 32: HeadDraws validates
+   vocab/row/row-map/count/top/pointers at entry with named errors.
+   Proof: cpu-labelled `engine_core_highs_test` and `pinned_shared_test`
+   (plus platform_memory/system/region) executing in HIP CI, each crafted
+   input beside its legitimate counterpart. Runtime-unproven: the Windows
+   halves of 25/27 (no Windows runner) and a live shared-arena engine pair
+   plus HeadDraws draws on AMD hardware; 9060 XT commands in
+   docs/testing-amd.md.
 7. **Converter integrity.** weight_map path traversal (one path deletes the
    traversed file), trust_remote_code=True in qwen4_expert_stats, mtp_fetch
    hash verification dropped on pinned-revision 404 fallback, duplicate-alias

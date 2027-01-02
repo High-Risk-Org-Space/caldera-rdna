@@ -33,6 +33,8 @@ public:
     using Take = std::function<void*(size_t bytes)>;
 
     /// Before the first request: the vocabulary, and how the buffers below are taken (each once, at its first use).
+    /// A non-positive vocabulary is stored as given and refused by every call below with a named error, rather
+    /// than sizing an allocation from a negative count cast to a huge size_t.
     void init(int n_vocab, Take take) {
         n_vocab_ = n_vocab;
         take_ = std::move(take);
