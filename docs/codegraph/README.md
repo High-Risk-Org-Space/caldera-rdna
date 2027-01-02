@@ -26,13 +26,13 @@ files.
 | cuda | 283 | 5510 |
 | javascript | 22 | 543 |
 | powershell | 1 | 3 |
-| python | 360 | 6854 |
+| python | 361 | 6902 |
 | shell | 7 | 11 |
 
-Total: 2086 source files, 25598 function
-definitions. Call edges: 37416 resolved to one definition,
-52511 ambiguous (same name defined in several places; up to
-10 candidate ids recorded), 56973 external/unresolved
+Total: 2087 source files, 25646 function
+definitions. Call edges: 37474 resolved to one definition,
+52602 ambiguous (same name defined in several places; up to
+10 candidate ids recorded), 57102 external/unresolved
 (library, macro, or generated code). Declarations without bodies are not
 counted as functions. Vendored `serve/web/marked.js` is included and tagged
 `vendored`; tests are included and tagged `test`.
@@ -60,7 +60,7 @@ in `ANALYSIS.md`.
 
 | Subsystem | Functions | Files | GPU kernels |
 |---|---|---|---|
-| `serve/tests` | 3315 | 135 | 0 |
+| `serve/tests` | 3346 | 136 | 0 |
 | `engine/models/qwen4exp` | 3242 | 285 | 545 |
 | `engine/kernels` | 2281 | 128 | 356 |
 | `tools/convert` | 1493 | 78 | 1 |
@@ -72,7 +72,7 @@ in `ANALYSIS.md`.
 | `tests/kernels` | 676 | 79 | 11 |
 | `engine/prefill` | 633 | 26 | 182 |
 | `engine/models/hy4flash` | 617 | 28 | 65 |
-| `serve` | 545 | 15 | 0 |
+| `serve` | 560 | 15 | 0 |
 | `engine/models/mistral5` | 543 | 45 | 71 |
 | `engine/models/museglimmer` | 543 | 43 | 59 |
 | `tools` | 503 | 39 | 1 |
@@ -90,7 +90,7 @@ in `ANALYSIS.md`.
 | `engine/dense` | 236 | 6 | 0 |
 | `engine/gpu` | 203 | 9 | 0 |
 | `tests/vision` | 136 | 12 | 0 |
-| `serve/api` | 124 | 12 | 0 |
+| `serve/api` | 126 | 12 | 0 |
 | `serve/util` | 111 | 11 | 0 |
 | `engine/spec` | 89 | 10 | 0 |
 | `tests/platform` | 88 | 13 | 0 |

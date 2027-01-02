@@ -613,7 +613,7 @@ def main() -> int:
         fail(f"port {a.port} is in use (--port N)" if e.errno == errno.EADDRINUSE
              else f"can't listen on {a.host} port {a.port}: {e.strerror or e} (--host, --port)")
     if shared.allowed_hosts:
-        print(tagged("warning", "Host check off, any name is accepted (--allowed-host *)") if "*" in shared.allowed_hosts
+        print(tagged("warning", "Host check off, any name is accepted (--allowed-host *); control routes still need a known host name or an API key") if "*" in shared.allowed_hosts
               else tagged("hosts", ",".join(shared.allowed_hosts)), flush=True)
     if shared.cors_origins:
         print(tagged("cors", ",".join(shared.cors_origins)), flush=True)

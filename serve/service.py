@@ -66,6 +66,7 @@ ANSWER_ROOM_MIN_CAP = 32
 ANSWER_RESERVE_MIN = 512
 WRAP_SOFT_MAX = 32          # tokens a budget wrap that stops the engine softly may keep past the budget
 QUOTE_CONTINUE_MAX = 8      # markers the answer may end on inside a quote that the reply goes on past
+MEDIA_ITEMS_MAX = 128           # images and videos in one request
 QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep-alive this often
 KEEPALIVE_S = 10.0          # a stream quiet this long (a held-back tool argument) gets a keep-alive
 # why the engine ended a reply itself (its DONE line's finish), as the client is told: an error, not a short reply
@@ -336,24 +337,36 @@ class Service:
                 if file_val is not None and isinstance(file_val, (int, float)):
                     setattr(self, field, float(file_val))
 
-    def _save_totals(self) -> None:
-        """Write the lifetime counters to disk after a request finishes.  Call with status_lock held."""
+    def _totals_snapshot(self) -> dict | None:
+        """The lifetime counters as they will be written, or None when there is nothing to write.
+        Call with status_lock held; the disk write itself (_write_totals) runs after it is released."""
         if not self.totals_path or self._totals_broken:
+            return None
+        from serve.totals import totals_with_cost
+        snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
+        totals_with_cost(snap, self.cost_input_per_million, self.cost_output_per_million,
+                         self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
+        # Save the raw cache rates, not the resolved ones: a None rate stays null in the
+        # file so it does not override "same as input" on reload.
+        snap["cost_cache_write_per_million"] = self.cost_cache_write_per_million
+        snap["cost_cache_hit_per_million"] = self.cost_cache_hit_per_million
+        return snap
+
+    def _write_totals(self, snap: dict | None) -> None:
+        """Write a _totals_snapshot to disk. No lock held: a slow disk must not wedge status."""
+        if snap is None:
             return
-        from serve.totals import totals_write_file, totals_with_cost
+        from serve.totals import totals_write_file
         try:
-            snap = {"since": int(self.started_at), "requests": self.requests_done, **self.totals}
-            totals_with_cost(snap, self.cost_input_per_million, self.cost_output_per_million,
-                             self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
-            # Save the raw cache rates, not the resolved ones: a None rate stays null in the
-            # file so it does not override "same as input" on reload.
-            snap["cost_cache_write_per_million"] = self.cost_cache_write_per_million
-            snap["cost_cache_hit_per_million"] = self.cost_cache_hit_per_million
             totals_write_file(self.totals_path, snap)
         except OSError as e:
             if not self._totals_broken:
                 self._totals_broken = True
                 print(f"[server] warning: could not write totals to {self.totals_path}: {e}", flush=True)
+
+    def _save_totals(self) -> None:
+        """Snapshot and write the lifetime counters. Call with status_lock held (control routes)."""
+        self._write_totals(self._totals_snapshot())
 
     def reasoning_budget(self, req, *, use_default: bool = True) -> int | None:
         """The request's thinking budget in tokens, or None (0 or less: none); ValueError for a non-integer.
@@ -1501,30 +1514,43 @@ class Service:
                 self.ensure_loaded()
         if videos:
             self._video_state_check()
-        try:                                            # before the fifo: a slow source must not hold the turn
-            read = iter(self.vision.read(images, image_access)) if images else iter(())
-            datas, video_bytes = [], 0
-            for item in media:
-                if item["type"] == "image":
-                    datas.append(next(read))
-                else:
-                    data = self.vision.read_video(item["source"], image_access)
-                    video_bytes += len(data)
-                    if video_bytes > VIDEO_REQUEST_BYTES:
-                        raise ValueError(f"the request's videos are larger than {VIDEO_REQUEST_BYTES >> 20} MiB")
-                    datas.append(data)
-        except ImageRefused as e:
-            print(f"[server] error: {e.log_line}", flush=True)
-            raise
-        except ValueError as e:
-            print(f"[server] error: {e}", flush=True)
-            raise
-        held = sum(len(d) for d in {id(d): d for d in datas}.values())
-        with self.images_lock:
-            if self.images_waiting + held > IMAGE_WAITING_BYTES:
-                raise ModelBusy("too many images are waiting to be encoded; try again shortly")
-            self.images_waiting += held
+        if len(media) > MEDIA_ITEMS_MAX:
+            raise ValueError(f"at most {MEDIA_ITEMS_MAX} images and videos in one request")
+        # Reserve the waiting-bytes budget as each item is read, refusing before the next item is
+        # materialized: checking only after the whole set is in RAM bounds nothing at peak.
+        datas, reserved, seen_ids = [], 0, set()
+
+        def reserve(data: bytes) -> None:
+            nonlocal reserved
+            if id(data) in seen_ids:
+                return                              # a repeated source is held once
+            with self.images_lock:
+                if self.images_waiting + len(data) > IMAGE_WAITING_BYTES:
+                    raise ModelBusy("too many images are waiting to be encoded; try again shortly")
+                self.images_waiting += len(data)
+            seen_ids.add(id(data))
+            reserved += len(data)
+
         try:
+            try:                                        # before the fifo: a slow source must not hold the turn
+                read = iter(self.vision.read(images, image_access)) if images else iter(())
+                video_bytes = 0
+                for item in media:
+                    if item["type"] == "image":
+                        data = next(read)
+                    else:
+                        data = self.vision.read_video(item["source"], image_access)
+                        video_bytes += len(data)
+                        if video_bytes > VIDEO_REQUEST_BYTES:
+                            raise ValueError(f"the request's videos are larger than {VIDEO_REQUEST_BYTES >> 20} MiB")
+                    reserve(data)
+                    datas.append(data)
+            except ImageRefused as e:
+                print(f"[server] error: {e.log_line}", flush=True)
+                raise
+            except ValueError as e:
+                print(f"[server] error: {e}", flush=True)
+                raise
             # encode under the fifo: the encoder and a running engine must not use the GPU together
             with self.fifo:
                 if getattr(self.vision, "in_engine", False) or self._vision_down():
@@ -1544,7 +1570,7 @@ class Service:
                     raise
         finally:
             with self.images_lock:
-                self.images_waiting -= held
+                self.images_waiting -= reserved
         tokens = sum(r for r in results if isinstance(r, int))
         print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
               f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)
@@ -2284,86 +2310,96 @@ class Service:
                     raise
                 finally:
                     # settle status and history under the fifo, before the next request sets its own
+                    deferred = []               # totals write + done lines, after the lock
                     with self.status_lock:
-                        if st.get("busy"):
-                            # same object as before: no DONE arrived
-                            last = dict(getattr(self.engine, "last", {}) or {}) \
-                                if getattr(self.engine, "last", None) is not engine_last0 else {}
-                            if (st.get("passes") or 0) > 1 and last.get("decode_ms") is not None:
-                                last["decode_ms"], last["generated"] = st["decode_ms"], st["decoded"]
-                            if reused0 is not None and last.get("reused") is not None:
-                                last["reused"] = reused0
-                                if prompt_ms0 is not None:
-                                    last["prompt_ms"] = prompt_ms0
-                            started = st.get("started", time.time())
-                            hit_rate = round(last["hits"] / last["lookups"], 3) if last.get("lookups") else None
-                            # experts read over PCIe or computed elsewhere are not in the hit rate's lookups
-                            routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
-                            pcie_share = round(last["offloaded"] / routed, 3) \
-                                if last.get("offloaded") is not None and routed else None
-                            ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
-                            seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
-                            account = self.accounting
-                            account.requests_done += 1
-                            for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
-                                             ("prompt_ms", last.get("prompt_ms") or 0.0),
-                                             ("decode_ms", last.get("decode_ms") or 0.0)):
-                                account.totals[key] += add
-                            account._save_totals()
-                            if st.get("slot") is not None:
-                                self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
-                                                              "accepted": last.get("drafts_accepted"), "at": time.time()}
-                            ft = st.get("first_token")
-                            ttft = ft - st["started"] if ft and st.get("started") else None
-                            now_done = time.time()
-                            account.prom.record(
-                                finish=finish,
-                                ttft_s=(ft - arrived) if ft else None,
-                                duration_s=now_done - arrived,
-                                decode_ms=last.get("decode_ms"), output_tokens=n,
-                                drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"),
-                            )
-                            windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
-                            dl = window_tokens / windows if windows else None
-                            self.history.append({
-                                "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
-                                "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
-                                "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
-                                "prompt_ms": last.get("prompt_ms"),
-                                "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
-                                if n and last.get("generated") and last.get("decode_ms") else None,
-                                "hit_rate": hit_rate, "pcie_share": pcie_share, "ssd_share": ssd_share,
-                                "drafts_offered": last.get("drafts_offered"),
-                                "drafts_accepted": last.get("drafts_accepted"),
-                                "ttft_s": round(ttft, 2) if ttft is not None else None,
-                                "draft_len": round(dl, 2) if dl is not None else None})
-                            self._note_best(self.history[-1])
-                            fresh = getattr(self.engine, "last", None)
-                            if fresh is not None and fresh is not before:      # a DONE line arrived for this request
-                                timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
-                                self.last_timings = dict(timings, at=int(time.time())) if timings else None
-                            self.last_request_at = time.time()
-                            now = time.time()
-                            rate = n / max(1e-6, now - ft) if ft else 0.0
-                            print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
-                                            dl, hit_rate, pcie_share, ssd_share), flush=True)
-                            if finish == "length" and parser.state == "reasoning":
-                                print("[server] warning: max tokens reached while thinking, no answer "
-                                      "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
-                                      flush=True)
-                            if DEBUG and raw_ids:
-                                print(f"[server] raw: {self.tok.decode(raw_ids)!r}", flush=True)
-                        st["busy"] = False
-                        st.pop("tail", None)                     # drop the tail once done
-                        st.pop("tool", None)
-                        if par:
-                            self.live_reqs.pop(id(st), None)
-                            if self.live_reqs:              # the newest request still running
-                                self.status.update(list(self.live_reqs.values())[-1][0])
-                            else:
-                                self.status.update(busy=False)
-                                self.status.pop("tail", None)
-                                self.status.pop("tool", None)
+                        try:
+                            if st.get("busy"):
+                                # same object as before: no DONE arrived
+                                last = dict(getattr(self.engine, "last", {}) or {}) \
+                                    if getattr(self.engine, "last", None) is not engine_last0 else {}
+                                if (st.get("passes") or 0) > 1 and last.get("decode_ms") is not None:
+                                    last["decode_ms"], last["generated"] = st["decode_ms"], st["decoded"]
+                                if reused0 is not None and last.get("reused") is not None:
+                                    last["reused"] = reused0
+                                    if prompt_ms0 is not None:
+                                        last["prompt_ms"] = prompt_ms0
+                                started = st.get("started", time.time())
+                                hit_rate = round(last["hits"] / last["lookups"], 3) if last.get("lookups") else None
+                                # experts read over PCIe or computed elsewhere are not in the hit rate's lookups
+                                routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
+                                pcie_share = round(last["offloaded"] / routed, 3) \
+                                    if last.get("offloaded") is not None and routed else None
+                                ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
+                                seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
+                                account = self.accounting
+                                account.requests_done += 1
+                                for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
+                                                 ("prompt_ms", last.get("prompt_ms") or 0.0),
+                                                 ("decode_ms", last.get("decode_ms") or 0.0)):
+                                    account.totals[key] += add
+                                deferred.append((account, account._totals_snapshot()))
+                                if st.get("slot") is not None:
+                                    self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
+                                                                  "accepted": last.get("drafts_accepted"), "at": time.time()}
+                                ft = st.get("first_token")
+                                ttft = ft - st["started"] if ft and st.get("started") else None
+                                now_done = time.time()
+                                account.prom.record(
+                                    finish=finish,
+                                    ttft_s=(ft - arrived) if ft else None,
+                                    duration_s=now_done - arrived,
+                                    decode_ms=last.get("decode_ms"), output_tokens=n,
+                                    drafts_offered=last.get("drafts_offered"), drafts_accepted=last.get("drafts_accepted"),
+                                )
+                                windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
+                                dl = window_tokens / windows if windows else None
+                                self.history.append({
+                                    "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
+                                    "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
+                                    "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
+                                    "prompt_ms": last.get("prompt_ms"),
+                                    "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
+                                    if n and last.get("generated") and last.get("decode_ms") else None,
+                                    "hit_rate": hit_rate, "pcie_share": pcie_share, "ssd_share": ssd_share,
+                                    "drafts_offered": last.get("drafts_offered"),
+                                    "drafts_accepted": last.get("drafts_accepted"),
+                                    "ttft_s": round(ttft, 2) if ttft is not None else None,
+                                    "draft_len": round(dl, 2) if dl is not None else None})
+                                self._note_best(self.history[-1])
+                                fresh = getattr(self.engine, "last", None)
+                                if fresh is not None and fresh is not before:      # a DONE line arrived for this request
+                                    timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
+                                    self.last_timings = dict(timings, at=int(time.time())) if timings else None
+                                self.last_request_at = time.time()
+                                now = time.time()
+                                rate = n / max(1e-6, now - ft) if ft else 0.0
+                                deferred.append(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
+                                                dl, hit_rate, pcie_share, ssd_share))
+                                if finish == "length" and parser.state == "reasoning":
+                                    deferred.append("[server] warning: max tokens reached while thinking, no answer "
+                                          "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
+                                          flush=True)
+                                if DEBUG and raw_ids:
+                                    deferred.append(f"[server] raw: {self.tok.decode(raw_ids)!r}")
+                        except Exception as e:  # noqa: BLE001 - accounting must not wedge status
+                            print(f"[server] warning: request accounting failed: {e}", flush=True)
+                        finally:
+                            st["busy"] = False
+                            st.pop("tail", None)                     # drop the tail once done
+                            st.pop("tool", None)
+                            if par:
+                                self.live_reqs.pop(id(st), None)
+                                if self.live_reqs:              # the newest request still running
+                                    self.status.update(list(self.live_reqs.values())[-1][0])
+                                else:
+                                    self.status.update(busy=False)
+                                    self.status.pop("tail", None)
+                                    self.status.pop("tool", None)
+                    for item in deferred:
+                        if isinstance(item, tuple):
+                            item[0]._write_totals(item[1])
+                        else:
+                            print(item, flush=True)
         finally:
             if emb:
                 Path(emb).unlink(missing_ok=True)
@@ -2568,68 +2604,78 @@ class Service:
                     finish = "disconnect"
                     raise
                 finally:
+                    deferred = []               # totals write + done lines, after the lock
                     with self.status_lock:
-                        if st.get("busy"):
-                            last = dict(getattr(self.engine, "last", {}) or {}) \
-                                if getattr(self.engine, "last", None) is not engine_last0 else {}
-                            if reused0 is not None and last.get("reused") is not None:
-                                last["reused"] = reused0
-                                if prompt_ms0 is not None:
-                                    last["prompt_ms"] = prompt_ms0
-                            started = st.get("started", time.time())
-                            hit_rate = round(last["hits"] / last["lookups"], 3) if last.get("lookups") else None
-                            routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
-                            pcie_share = round(last["offloaded"] / routed, 3) \
-                                if last.get("offloaded") is not None and routed else None
-                            ssd_share = round(last["file_reads"] / routed, 3) \
-                                if last.get("file_reads") and routed else None
-                            seen = prompt_tokens_seen(len(ids), last)
-                            account = self.accounting
-                            account.requests_done += 1
-                            for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
-                                             ("prompt_ms", last.get("prompt_ms") or 0.0),
-                                             ("decode_ms", last.get("decode_ms") or 0.0)):
-                                account.totals[key] += add
-                            account._save_totals()
-                            if st.get("slot") is not None:
-                                self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
-                                                              "accepted": last.get("drafts_accepted"),
-                                                              "at": time.time()}
-                            ft = st.get("first_token")
-                            ttft = ft - st["started"] if ft and st.get("started") else None
-                            windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
-                            dl = window_tokens / windows if windows else None
-                            self.history.append({
-                                "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
-                                "time": started, "duration_s": round(time.time() - started, 1), "finish": finish,
-                                "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
-                                "prompt_ms": last.get("prompt_ms"),
-                                "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
-                                if n and last.get("generated") and last.get("decode_ms") else None,
-                                "hit_rate": hit_rate, "pcie_share": pcie_share, "ssd_share": ssd_share,
-                                "drafts_offered": last.get("drafts_offered"),
-                                "drafts_accepted": last.get("drafts_accepted"),
-                                "ttft_s": round(ttft, 2) if ttft is not None else None,
-                                "draft_len": round(dl, 2) if dl is not None else None})
-                            self._note_best(self.history[-1])
-                            fresh = getattr(self.engine, "last", None)
-                            if fresh is not None and fresh is not before:
-                                timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
-                                self.last_timings = dict(timings, at=int(time.time())) if timings else None
-                            self.last_request_at = time.time()
-                            now = time.time()
-                            rate = n / max(1e-6, now - ft) if ft else 0.0
-                            print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft,
-                                            rate, dl, hit_rate, pcie_share, ssd_share), flush=True)
-                        st["busy"] = False
-                        st.pop("tail", None)
-                        if par:
-                            self.live_reqs.pop(id(st), None)
-                            if self.live_reqs:
-                                self.status.update(list(self.live_reqs.values())[-1][0])
-                            else:
-                                self.status.update(busy=False)
-                                self.status.pop("tail", None)
+                        try:
+                            if st.get("busy"):
+                                last = dict(getattr(self.engine, "last", {}) or {}) \
+                                    if getattr(self.engine, "last", None) is not engine_last0 else {}
+                                if reused0 is not None and last.get("reused") is not None:
+                                    last["reused"] = reused0
+                                    if prompt_ms0 is not None:
+                                        last["prompt_ms"] = prompt_ms0
+                                started = st.get("started", time.time())
+                                hit_rate = round(last["hits"] / last["lookups"], 3) if last.get("lookups") else None
+                                routed = (last.get("lookups") or 0) + (last.get("offloaded") or 0)
+                                pcie_share = round(last["offloaded"] / routed, 3) \
+                                    if last.get("offloaded") is not None and routed else None
+                                ssd_share = round(last["file_reads"] / routed, 3) \
+                                    if last.get("file_reads") and routed else None
+                                seen = prompt_tokens_seen(len(ids), last)
+                                account = self.accounting
+                                account.requests_done += 1
+                                for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
+                                                 ("prompt_ms", last.get("prompt_ms") or 0.0),
+                                                 ("decode_ms", last.get("decode_ms") or 0.0)):
+                                    account.totals[key] += add
+                                deferred.append((account, account._totals_snapshot()))
+                                if st.get("slot") is not None:
+                                    self.slot_last[st["slot"]] = {"ctx": seen + n, "offered": last.get("drafts_offered"),
+                                                                  "accepted": last.get("drafts_accepted"),
+                                                                  "at": time.time()}
+                                ft = st.get("first_token")
+                                ttft = ft - st["started"] if ft and st.get("started") else None
+                                windows, window_tokens = st.get("windows") or 0, st.get("window_tokens") or 0
+                                dl = window_tokens / windows if windows else None
+                                self.history.append({
+                                    "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
+                                    "time": started, "duration_s": round(time.time() - started, 1), "finish": finish,
+                                    "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
+                                    "prompt_ms": last.get("prompt_ms"),
+                                    "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
+                                    if n and last.get("generated") and last.get("decode_ms") else None,
+                                    "hit_rate": hit_rate, "pcie_share": pcie_share, "ssd_share": ssd_share,
+                                    "drafts_offered": last.get("drafts_offered"),
+                                    "drafts_accepted": last.get("drafts_accepted"),
+                                    "ttft_s": round(ttft, 2) if ttft is not None else None,
+                                    "draft_len": round(dl, 2) if dl is not None else None})
+                                self._note_best(self.history[-1])
+                                fresh = getattr(self.engine, "last", None)
+                                if fresh is not None and fresh is not before:
+                                    timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
+                                    self.last_timings = dict(timings, at=int(time.time())) if timings else None
+                                self.last_request_at = time.time()
+                                now = time.time()
+                                rate = n / max(1e-6, now - ft) if ft else 0.0
+                                deferred.append(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft,
+                                                rate, dl, hit_rate, pcie_share, ssd_share))
+                        except Exception as e:  # noqa: BLE001 - accounting must not wedge status
+                            print(f"[server] warning: request accounting failed: {e}", flush=True)
+                        finally:
+                            st["busy"] = False
+                            st.pop("tail", None)
+                            if par:
+                                self.live_reqs.pop(id(st), None)
+                                if self.live_reqs:
+                                    self.status.update(list(self.live_reqs.values())[-1][0])
+                                else:
+                                    self.status.update(busy=False)
+                                    self.status.pop("tail", None)
+                    for item in deferred:
+                        if isinstance(item, tuple):
+                            item[0]._write_totals(item[1])
+                        else:
+                            print(item, flush=True)
         finally:
             if emb:
                 Path(emb).unlink(missing_ok=True)

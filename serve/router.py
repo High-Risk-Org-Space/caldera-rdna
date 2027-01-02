@@ -5,7 +5,9 @@ ends. Turns follow one rule, so mixed traffic cannot starve or thrash:
   * A request for the loaded model goes at once while nothing waits. Once a request for another model waits, later
     arrivals queue behind it, whatever their model.
   * The queue's head decides the next model. Its swap starts when every running request has finished.
-  * A loaded model takes all the requests queued for it at that moment, in one batch.
+  * A loaded model takes the requests queued for it up to its generation slots plus a bounded
+    admission allowance (the engine's own admission queue holds those, with their prompt state);
+    the rest wait in the router queue, which is bounded: past QUEUE_MAX a new turn is refused.
   * A failed load fails that batch with the load's error and the queue moves on; the next request for it tries again.
 
 With a model cache (`model-cache-mib`) a model swapped away from is not ended but put to sleep, its state kept in RAM
@@ -33,6 +35,8 @@ GUARD_BEAT_S = 2.0          # how often the RAM floor is checked while models ar
 POOL_SESSION_LIMIT = 1024
 POOL_PREFIX_LIMIT = 16
 POOL_PREFIX_CHARS = 4096
+QUEUE_MAX = 128             # turns waiting at once; a turn past this is refused (503), not queued
+ADMISSION_ALLOWANCE = 32    # generation turns granted past the slots, to wait in the engine admission queue
 
 
 def prefix_length(prompt: str, previous: str) -> int:
@@ -96,6 +100,7 @@ class Router:
         self.cv = threading.Condition()
         self.queue: collections.deque[Turn] = collections.deque()
         self.running = 0                                # granted requests that have not left
+        self.running_gen = 0                            # granted generation turns (the slot-capped kind)
         self.swap = None                                # the swap under way: {"from", "to", "phase", "since"}
         self._unloading = None                          # active service being unloaded; holds new turns and swaps
         self._sleep_control = False                     # reject arrivals during an external ownership transition
@@ -277,8 +282,11 @@ class Router:
                 turn.state, turn.error = FAILED, EngineDied("the server is stopping")
             elif self.external_sleep is not None or self._sleep_control:
                 turn.state, turn.error = FAILED, GpuBusy("GPU control is held; POST /wake before using the model")
-            elif self.current is svc and not self.swap and not self._unloading and not self.queue:
+            elif self.current is svc and not self.swap and not self._unloading and not self.queue \
+                    and self._room_for(turn):
                 self._grant(turn)
+            elif len(self.queue) >= QUEUE_MAX:
+                turn.state, turn.error = FAILED, GpuBusy("the request queue is full; try again shortly")
             else:
                 self.queue.append(turn)
                 self._start_worker()
@@ -290,6 +298,8 @@ class Router:
         with self.cv:
             if self.external_sleep is not None or self._sleep_control:
                 raise GpuBusy("GPU control is held; POST /wake before loading a model")
+            if len(self.queue) >= QUEUE_MAX:
+                raise GpuBusy("the request queue is full; try again shortly")
             self.queue.append(Turn(svc, holds=False))
             self._start_worker()
             self.cv.notify_all()
@@ -307,11 +317,15 @@ class Router:
         with self.cv:
             if turn.state == GRANTED and turn.holds:
                 self.running -= 1
+                if turn.generation:
+                    self.running_gen -= 1
                 if turn.generation and turn.svc in self.pools:
                     self.in_flight[turn.replica] -= 1
-            elif turn.state == WAITING:
+            elif turn.state == WAITING and turn in self.queue:
                 self.queue.remove(turn)
             turn.state = LEFT
+            if self.queue and not self.stopping:
+                self._start_worker()                # a dead worker must not wedge the queue
             self.cv.notify_all()
 
     def stop(self) -> None:
@@ -496,9 +510,18 @@ class Router:
             sampler.stop()
 
     def _start_worker(self) -> None:
-        if self.worker is None:
+        """Start the queue worker when none is alive. Caller holds the lock, so two callers cannot
+        both start one."""
+        if self.worker is None or not self.worker.is_alive():
             self.worker = threading.Thread(target=self._run, daemon=True, name="router")
             self.worker.start()
+
+    def _room_for(self, turn: Turn) -> bool:
+        """Whether a generation turn fits the loaded model's slots plus admission allowance now. Non-generation turns (load,
+        embeddings, speech) take no slot and always fit. Caller holds the lock."""
+        if not turn.generation or not turn.holds:
+            return True
+        return self.running_gen < sum(self._replica_slots(r) for r in self.replicas_for(turn.svc)) + ADMISSION_ALLOWANCE
 
     def _grant(self, turn: Turn) -> None:
         replicas = self.pools.get(turn.svc)
@@ -532,6 +555,7 @@ class Router:
             self.in_flight[turn.replica] += 1
         turn.state = GRANTED
         self.running += bool(turn.holds)
+        self.running_gen += bool(turn.holds and turn.generation)
 
     def _affinity_takes(self, preferred, least) -> bool:
         """Whether the replica a session or a prompt head prefers takes the turn from the least loaded one. It does
@@ -546,12 +570,19 @@ class Router:
         batch = getattr(getattr(replica, "engine", None), "batch", 0)
         return batch if isinstance(batch, int) and batch > 0 else 1
 
-    def _grant_batch(self, svc) -> None:
-        """Every queued request for `svc` goes now. Caller holds the lock."""
+    def _grant_batch(self, svc) -> int:
+        """Queued requests for `svc` go now, in order, up to its generation slots; the rest stay
+        queued for the next leave. Returns how many were granted. Caller holds the lock."""
+        granted = 0
         for turn in [t for t in self.queue if t.svc is svc]:
+            if not self._room_for(turn):
+                break                               # slots full: this and later turns for svc wait
             self.queue.remove(turn)
             self._grant(turn)
-        self.cv.notify_all()
+            granted += 1
+        if granted:
+            self.cv.notify_all()
+        return granted
 
     def _fail_batch(self, svc, error: Exception) -> None:
         for turn in [t for t in self.queue if t.svc is svc]:
@@ -561,32 +592,44 @@ class Router:
 
     def _run(self) -> None:
         while True:
-            with self.cv:
-                while True:
-                    if self.stopping:
-                        return
-                    head = self.queue[0].svc if self.queue else None
-                    if head is not None and head is self.current and not self._unloading:
+            try:
+                with self.cv:
+                    while True:
+                        if self.stopping:
+                            return
+                        head = self.queue[0].svc if self.queue else None
+                        if head is not None and head is self.current and not self._unloading:
+                            if not self._grant_batch(head):
+                                self.cv.wait()      # slots full: a leave notifies
+                        elif head is not None and self.running == 0 and not self._unloading:
+                            break
+                        else:
+                            self.cv.wait()
+                    self.swap = {"svc": head, "from": self.current.model if self.current else None,
+                                 "phase": "unloading" if self.current else "loading", "since": time.time()}
+                    old, waiting = self.current, len(self.queue)
+                failure = self._swap(old, head, waiting)
+                with self.cv:
+                    if failure is None:
+                        self.current = head
+                        self.swaps += 1
+                        self.errors.pop(id(head), None)
                         self._grant_batch(head)
-                    elif head is not None and self.running == 0 and not self._unloading:
-                        break
                     else:
-                        self.cv.wait()
-                self.swap = {"svc": head, "from": self.current.model if self.current else None,
-                             "phase": "unloading" if self.current else "loading", "since": time.time()}
-                old, waiting = self.current, len(self.queue)
-            failure = self._swap(old, head, waiting)
-            with self.cv:
-                if failure is None:
-                    self.current = head
-                    self.swaps += 1
-                    self.errors.pop(id(head), None)
-                    self._grant_batch(head)
-                else:
-                    self.errors[id(head)] = str(failure)
-                    self._fail_batch(head, load_failure(head.model, failure))
-                self.swap = None
-                self.cv.notify_all()
+                        self.errors[id(head)] = str(failure)
+                        self._fail_batch(head, load_failure(head.model, failure))
+                    self.swap = None
+                    self.cv.notify_all()
+            except Exception as e:                  # noqa: BLE001 - the only worker must not die
+                # Bookkeeping outside _swap's own guard (grant affinity, prune, logging) can raise;
+                # fail what waits, clear the swap, and keep serving instead of wedging the queue.
+                print(f"[server] error: router worker recovered from {type(e).__name__}: {e}", flush=True)
+                with self.cv:
+                    self.swap = None
+                    for turn in list(self.queue):
+                        turn.state, turn.error = FAILED, EngineDied("the model router failed; try again")
+                    self.queue.clear()
+                    self.cv.notify_all()
 
     def _swap(self, old, new, waiting: int) -> Exception | None:
         """End `old` (park it, with a cache), start `new` (wake it, when parked); the failure, or None."""

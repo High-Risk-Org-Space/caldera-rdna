@@ -111,13 +111,26 @@ def _offered(tools) -> list:
     return out
 
 
+def _bounded_json(value) -> tuple[str, bool]:
+    """`value` as indented JSON, cut at CHARS: the encoder is consumed chunk by chunk and stopped
+    once the cap is passed, so a request near the payload cap is never dumped whole to be truncated.
+    (text, truncated)."""
+    parts, total = [], 0
+    try:
+        for chunk in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(value):
+            parts.append(chunk)
+            total += len(chunk)
+            if total > CHARS:
+                return "".join(parts)[:CHARS], True
+    except (TypeError, ValueError):
+        return f"<request value of type {type(value).__name__} is not JSON>", False
+    return "".join(parts), False
+
+
 def _argument_text(value) -> str:
     if isinstance(value, str):
         return value
-    try:
-        return json.dumps(value, ensure_ascii=False, indent=2)
-    except (TypeError, ValueError):
-        return repr(value)
+    return _bounded_json(value)[0]
 
 
 class Monitor:
@@ -131,11 +144,7 @@ class Monitor:
 
     # ------------------------------------------------------------------ lifecycle
     def begin(self, path: str, req: dict):
-        try:
-            raw = json.dumps(req, ensure_ascii=False, indent=2)
-        except (TypeError, ValueError):
-            raw = repr(req)
-        text, cut = _truncate(raw)
+        text, cut = _bounded_json(req)
         fmt = req.get("response_format")
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
                   "started_at": time.time(), "finished_at": None, "state": "queued",

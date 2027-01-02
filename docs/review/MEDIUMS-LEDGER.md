@@ -4,7 +4,7 @@ Every Medium finding from the batch files (`docs/review/batch*/`),
 enumerated 2027-01-02 against `dev` 18f9e19 (PRs #9-#40 merged; all 89
 Highs closed per `HIGHS-LEDGER.md`), with its disposition. Sweep lanes
 update the Status column and the counts; the total must always reconcile:
-open + already-fixed = 261 deduped mediums.
+open + already-fixed + fixed in phase 6 = 261 deduped mediums.
 
 Method: headings/bullets carrying a Medium severity were extracted from the
 17 findings-bearing batch files and reconciled per file. The same extraction
@@ -44,10 +44,12 @@ tests compile/skip only; no row below claims AMD runtime proof.
 | Deduped mediums enumerated | 261 |
 | Already fixed (verified in current tree) | 13 |
 | Open at phase 6 start | 248 |
+| Fixed in phase 6 so far | 10 |
+| Open now | 238 |
 | Low / Info (count only, out of scope) | 170 low + 14 info = 184 |
-| Check: 248 open + 13 already-fixed | 261 |
+| Check: 238 open + 13 already-fixed + 10 fixed | 261 |
 
-By area (deduped / open): serve-core 10/10; serve-engine-models 14/14; convert-a 7/3; convert-b 10/9; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
+By area (deduped / open): serve-core 10/0; serve-engine-models 14/14; convert-a 7/3; convert-b 10/9; native-parsing 17/16; engine-core 26/26; engine-misc 19/19; kernels-a 15/15; kernels-b 13/11; qwen4exp-a 20/19; qwen4exp-b 9/8; models-a 10/9; models-b 54/54; tools-ui-build 14/14; tests-serve 8/8; tests-native-a 7/5; tests-native-b 8/8.
 
 By theme (deduped, one primary theme per row, assigned from the finding title): correctness-robustness 51; bounds-overflow 43; hip-arch 36; concurrency-lifetime 33; pack-parsing 33; silent-fallback 24; tests 23; unchecked-errors 11; security 7.
 
@@ -60,7 +62,7 @@ already fixed), then fixes what remains item by item.
 
 | Lane | Open | Scope |
 |---|---:|---|
-| L01 | 10 | serve-core (serve/api, router, monitor) |
+| L01 | 0 | serve-core (serve/api, router, monitor) — done, 10 fixed |
 | L02 | 14 | serve-engine-models (serve/engine, serve/models) |
 | L03 | 12 | convert-a + convert-b remaining (tools/convert) |
 | L04 | 8 | native-parsing: GGUF/pack_json/tokenizer/grammar arena |
@@ -84,22 +86,22 @@ already fixed), then fixes what remains item by item.
 | L22 | 14 | tools/UI/build |
 | L23 | 13 | tests-serve + tests-native-a |
 | L24 | 8 | tests-native-b |
-| **Total open** | **248** | |
+| **Total open** | **238** | |
 
-## serve-core (10 deduped, 10 open)
+## serve-core (10 deduped, 0 open)
 
 | ID | Theme | Finding | Source | Status | Disposition |
 |---|---|---|---|---|---|
-| serve-core 2 | concurrency-lifetime | [security] No API-key rate limiting, delay or lockout | batch1/serve-core-findings.md:29 | open | L01 |
-| serve-core 3 | security | [security] Own-page control routes pass under DNS rebinding when --allowed-host * is set without a key | batch1/serve-core-findings.md:49 | open | L01 |
-| serve-core 4 | correctness-robustness | [memory-safety] Monitor dumps the entire request JSON before truncating it | batch1/serve-core-findings.md:87 | open | L01 |
-| serve-core 5 | concurrency-lifetime | [concurrency] Router worker thread has no exception guard and is never restarted | batch1/serve-core-findings.md:104 | open | L01 |
-| serve-core 6 | concurrency-lifetime | [concurrency] Router queue is unbounded and grants are all-at-once | batch1/serve-core-findings.md:150 | open | L01 |
-| serve-core 7 | hip-arch | [concurrency] No cap on HTTP handler threads; refusal drain holds threads | batch1/serve-core-findings.md:167 | open | L01 |
-| serve-core 8 | correctness-robustness | [memory-safety] PDF document cache is entry-counted, not byte-budgeted | batch1/serve-core-findings.md:194 | open | L01 |
-| serve-core 9 | concurrency-lifetime | [performance] Tokenize/detokenize/template/count routes bypass the turn queue and model load | batch1/serve-core-findings.md:225 | open | L01 |
-| serve-core 10 | correctness-robustness | [memory-safety] Request images are fully read into RAM before the waiting-bytes budget is checked | batch1/serve-core-findings.md:271 | open | L01 |
-| serve-core 11 | concurrency-lifetime | [concurrency] run() accounting runs under status_lock, including a disk write; an accounting error wedges status | batch1/serve-core-findings.md:305 | open | L01 |
+| serve-core 2 | concurrency-lifetime | [security] No API-key rate limiting, delay or lockout | batch1/serve-core-findings.md:29 | fixed | fixed L01: AuthThrottle per-peer 30 failures/60s then 429+Retry-After, success clears, wrong Bearer falls back to x-api-key; serve/tests/test_phase6_l01.py |
+| serve-core 3 | security | [security] Own-page control routes pass under DNS rebinding when --allowed-host * is set without a key | batch1/serve-core-findings.md:49 | fixed | fixed L01: _own_page same-host requires a known host name (host_allowed without '*') or an authorized API key; startup warning names the interaction |
+| serve-core 4 | correctness-robustness | [memory-safety] Monitor dumps the entire request JSON before truncating it | batch1/serve-core-findings.md:87 | fixed | fixed L01: monitor _bounded_json consumes JSONEncoder.iterencode and stops past CHARS; argument text bounded the same way |
+| serve-core 5 | concurrency-lifetime | [concurrency] Router worker thread has no exception guard and is never restarted | batch1/serve-core-findings.md:104 | fixed | fixed L01: router worker loop guarded (fail waiting batch, clear swap, continue); _start_worker checks is_alive and leave() restarts a dead worker |
+| serve-core 6 | concurrency-lifetime | [concurrency] Router queue is unbounded and grants are all-at-once | batch1/serve-core-findings.md:150 | fixed | fixed L01: router queue bounded QUEUE_MAX=128 (503 past it); grants capped at generation slots + 32 admission allowance, preserving engine admission-queue semantics |
+| serve-core 7 | hip-arch | [concurrency] No cap on HTTP handler threads; refusal drain holds threads | batch1/serve-core-findings.md:167 | fixed | fixed L01: handler threads bounded HANDLER_THREADS_MAX=128 with raw 503 on saturation; refusal drain capped 10s/16MiB |
+| serve-core 8 | correctness-robustness | [memory-safety] PDF document cache is entry-counted, not byte-budgeted | batch1/serve-core-findings.md:194 | fixed | fixed L01: PDF cache byte-budgeted (128MiB extracted, LRU, oversize not kept) and single-flight per document |
+| serve-core 9 | concurrency-lifetime | [performance] Tokenize/detokenize/template/count routes bypass the turn queue and model load | batch1/serve-core-findings.md:225 | fixed | fixed L01: tokenize/detokenize/template/count/tokencount share a 4-place semaphore; text capped 4Mi chars, token ids 1Mi, template/count strings walked and capped |
+| serve-core 10 | correctness-robustness | [memory-safety] Request images are fully read into RAM before the waiting-bytes budget is checked | batch1/serve-core-findings.md:271 | fixed | fixed L01: media waiting-bytes reserved per item as read (refuse before reading the rest), repeated source held once, 128 items/request cap |
+| serve-core 11 | concurrency-lifetime | [concurrency] run() accounting runs under status_lock, including a disk write; an accounting error wedges status | batch1/serve-core-findings.md:305 | fixed | fixed L01: run/run_raw accounting guarded, busy/live cleanup in finally, totals snapshot under lock with disk write + done lines after it |
 
 ## serve-engine-models (14 deduped, 14 open)
 
